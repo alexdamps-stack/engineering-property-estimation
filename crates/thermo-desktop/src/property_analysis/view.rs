@@ -4,14 +4,18 @@ use eframe::egui::{
     pos2, vec2,
 };
 use engineering_desktop_style::{fields, theme::ValueRole};
-use flowsheet_project::{PackageChoice, PreparedPackage};
+use flowsheet_project::PreparedPackage;
 use property_packages::{AminePackage, EquilibriumState};
-use thermo_types::{COMPOSITION_SUM_TOLERANCE, Phase, ValidityStatus};
+use thermo_types::{COMPOSITION_SUM_TOLERANCE, CompositionBasis, Phase, ValidityStatus};
 
-use super::{Condition, Draft, MAX_SAMPLES, PropertyAnalysis, Report};
+use super::{
+    Calculation, Condition, Draft, MAX_SAMPLES, PropertyAnalysis, Report, basis_label,
+    fraction_name,
+};
 use crate::app::commands::{AnalysisAction, CommandId};
 use crate::component_display::ComponentDisplay;
-use crate::dropdown::dropdown;
+use crate::dropdown::{dropdown, standalone_dropdown};
+use crate::editor::{Editor, ItemStatus};
 use crate::panels::{
     accessibility_bounds, composition_fraction, finish_row, interaction_source, project_section,
     set_cell_role,
@@ -23,16 +27,16 @@ use crate::ui_style::{
 use crate::units::{Quantity, UnitDisplay, format_quantity};
 
 impl PropertyAnalysis {
-    pub(crate) fn show(
-        &mut self,
-        ui: &mut Ui,
-        units: UnitDisplay,
-        package: &Result<PreparedPackage, String>,
-    ) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, editor: &mut Editor) {
+        let Some(selection) = &editor.package else {
+            return;
+        };
+        let package = editor.package_cache.get(selection).built.clone();
+        let units = editor.display();
         let theme = Theme::for_ui(ui);
         let mut submitted = false;
-        let run_reason = self.command_reason(AnalysisAction::Run, Some(package));
-        match package {
+        let run_reason = self.command_reason(AnalysisAction::Run, Some(&package));
+        match &package {
             Ok(package)
                 if package
                     .package()
@@ -41,13 +45,63 @@ impl PropertyAnalysis {
                 self.show_amine(ui, units, package);
                 return;
             }
-            Ok(package) if package.selection().variant == PackageChoice::EosCg2021 => {
+            Ok(package) if self.calculations(package).is_empty() => {
                 if let Some(reason) = &run_reason {
                     ui.label(reason);
                 }
             }
             Ok(package) => {
-                ui.label("Calculate at fixed absolute pressure with the project's default property model. Inputs and results stay in this session.");
+                self.sync_calculation(package);
+                self.draft.set_units(units);
+                let selected = ui
+                    .horizontal_wrapped(|ui| {
+                        dropdown(
+                            ui,
+                            "calculation_type",
+                            "Calculation type",
+                            self.draft.calculation,
+                            Calculation::label,
+                            self.calculations(package)
+                                .iter()
+                                .copied()
+                                .map(|kind| (kind, None)),
+                        )
+                    })
+                    .inner;
+                if let Some(selected) = selected.filter(|&kind| kind != self.draft.calculation) {
+                    self.draft.calculation = selected;
+                    self.draft.attempted = false;
+                    self.inputs_changed();
+                }
+                self.show_copy_stream(ui, editor, package);
+                let basis = ui
+                    .horizontal_wrapped(|ui| {
+                        let mass_reason = package
+                            .package()
+                            .component_molar_masses_kg_mol()
+                            .err()
+                            .map(|_| {
+                                "Molar masses are unavailable for this property package.".into()
+                            });
+                        dropdown(
+                            ui,
+                            "composition_basis",
+                            "Composition basis",
+                            self.draft.basis,
+                            basis_label,
+                            [
+                                (CompositionBasis::Mole, None),
+                                (CompositionBasis::Mass, mass_reason),
+                            ],
+                        )
+                    })
+                    .inner;
+                if let Some(basis) = basis {
+                    match self.draft.change_basis(basis, package) {
+                        Ok(()) => self.error = None,
+                        Err(error) => self.error = Some(error),
+                    }
+                }
                 if self.draft.show(
                     ui,
                     units,
@@ -85,6 +139,49 @@ impl PropertyAnalysis {
         }
         if let Some(report) = &self.result {
             report.show(ui, units, self.is_current(report), &mut self.plot_quantity);
+        }
+    }
+
+    fn show_copy_stream(&mut self, ui: &mut Ui, editor: &mut Editor, package: &PreparedPackage) {
+        let mut streams = Vec::new();
+        if editor.results.is_some() {
+            let fingerprints = editor.fingerprints();
+            let mut tags = crate::canvas::stream_tag_names(&editor.fs);
+            for stream in editor.fs.material_streams() {
+                let result = editor.stream_presentation(stream.id, &fingerprints);
+                if matches!(
+                    result.status,
+                    Some(ItemStatus::Solved | ItemStatus::Warning)
+                ) && let Some(state) = result.material.and_then(|result| result.state.as_ref())
+                    && state.mole_fractions.len() == package.selection().components.len()
+                {
+                    let label =
+                        crate::canvas::stream_label(tags.remove(&stream.id).unwrap(), &stream.name);
+                    streams.push((label, state));
+                }
+            }
+        }
+        if streams.is_empty() {
+            let reason = "Solve a material stream with a thermodynamic state first.";
+            let button = ui
+                .add_enabled(false, egui::Button::new("Copy from stream"))
+                .on_disabled_hover_text(reason);
+            ui.ctx()
+                .accesskit_node_builder(button.id, |node| node.set_description(reason));
+            return;
+        }
+        if let Some(Some(index)) = standalone_dropdown(
+            ui,
+            "analysis_copy_stream",
+            "Copy from stream",
+            None,
+            |index| index.map_or("Copy from stream", |i: usize| streams[i].0.as_str()),
+            (0..streams.len()).map(|i| (Some(i), None)),
+        ) {
+            match self.draft.copy_stream(streams[index].1, package) {
+                Ok(()) => self.inputs_changed(),
+                Err(error) => self.error = Some(error),
+            }
         }
     }
 
@@ -184,14 +281,15 @@ impl Draft {
         roster: &[String],
         generation: u64,
     ) -> bool {
-        self.set_units(units);
-        let mut changed = ui
-            .horizontal_wrapped(|ui| {
-                let point = ui.radio_value(&mut self.sweep, false, "Single point");
-                let sweep = ui.radio_value(&mut self.sweep, true, "Temperature sweep");
-                point.changed() || sweep.changed()
-            })
-            .inner;
+        let tp = self.calculation == Calculation::Tp;
+        let mut changed = tp
+            && ui
+                .horizontal_wrapped(|ui| {
+                    let point = ui.radio_value(&mut self.sweep, false, "Single point");
+                    let sweep = ui.radio_value(&mut self.sweep, true, "Temperature sweep");
+                    point.changed() || sweep.changed()
+                })
+                .inner;
         inspector_grid(ui, ("analysis_conditions", generation)).show(ui, |ui| {
             changed |= measurement_row(
                 ui,
@@ -201,19 +299,24 @@ impl Draft {
                 Quantity::Pressure,
                 self.attempted,
             );
-            changed |= measurement_row(
-                ui,
-                if self.sweep {
-                    "Start temperature"
-                } else {
-                    "Temperature"
-                },
-                &mut self.first_temperature,
-                units,
-                Quantity::Temperature,
-                self.attempted,
-            );
-            if self.sweep {
+            if let Some((quantity, mut name)) = self.calculation.condition() {
+                let condition = match quantity {
+                    Quantity::MolarEnthalpy => &mut self.enthalpy,
+                    Quantity::MolarEntropy => &mut self.entropy,
+                    _ => &mut self.first_temperature,
+                };
+                if tp && self.sweep {
+                    name = "Start temperature";
+                }
+                changed |= measurement_row(ui, name, condition, units, quantity, self.attempted);
+            } else {
+                ui.label(match self.calculation {
+                    Calculation::Bubble => "Enter the liquid composition.",
+                    _ => "Enter the vapor composition.",
+                });
+                ui.end_row();
+            }
+            if tp && self.sweep {
                 changed |= measurement_row(
                     ui,
                     "End temperature",
@@ -248,24 +351,44 @@ impl Draft {
 
     fn composition(&mut self, ui: &mut Ui, roster: &[String], generation: u64) -> bool {
         let units = self.units;
-        let symbol = units.mole_fraction_symbol();
+        let basis = self.basis;
+        let symbol = units.composition_fraction_symbol(basis);
+        let name = fraction_name(basis);
+        let fraction_value = |value| units.composition_fraction_value(value, basis);
         let before = self.composition_snapshot();
         let mut invalid = None;
-        ui.strong(format!("Mole fractions ({symbol})"));
+        ui.strong(format!("{} fractions ({symbol})", basis_label(basis)));
         ui.label("Enter a value for every component, including 0 for absent components.");
-        inspector_grid(ui, ("analysis_composition", generation, roster)).show(ui, |ui| {
+        inspector_grid(
+            ui,
+            (
+                "analysis_composition",
+                generation,
+                roster,
+                name,
+                self.composition_version,
+            ),
+        )
+        .show(ui, |ui| {
             for (index, (id, value)) in roster.iter().zip(&mut self.fractions).enumerate() {
                 let component = ComponentDisplay::new(id);
-                let name = format!("{} mole fraction ({symbol})", component.name);
+                let field_name = format!("{} {name} fraction ({symbol})", component.name);
                 let label = ui.add(Label::new(component.label()).wrap());
                 let focus = !ui.is_sizing_pass() && self.reveal_fraction == Some(index);
                 let show_missing_error = self.attempted || self.edited_fractions.contains(id);
-                let (response, field_invalid) =
-                    composition_fraction(ui, label.id, value, units, focus, show_missing_error);
+                let (response, field_invalid) = composition_fraction(
+                    ui,
+                    label.id,
+                    value,
+                    units,
+                    basis,
+                    focus,
+                    show_missing_error,
+                );
                 if response.changed() && self.edited_fractions.insert(id.clone()) {
                     ui.request_repaint();
                 }
-                response.accessible_name(name);
+                response.accessible_name(field_name);
                 if focus {
                     self.reveal_fraction = None;
                 }
@@ -279,7 +402,7 @@ impl Draft {
                 if self.new_fractions.contains(id) {
                     ui.label("");
                     ui.weak(format!(
-                        "New component. Enter a mole fraction for {}.",
+                        "New component. Enter a {name} fraction for {}.",
                         component.name
                     ));
                     ui.end_row();
@@ -290,7 +413,7 @@ impl Draft {
         let sum: Option<f64> = self.fractions.iter().copied().sum();
         let mut undo = false;
         ui.horizontal_wrapped(|ui| {
-            let label = format!("Sum {}", units.mole_fraction_value(sum));
+            let label = format!("Sum {}", fraction_value(sum));
             let off = sum.filter(|sum| (sum - 1.0).abs() > COMPOSITION_SUM_TOLERANCE);
             if let Some(sum) = off {
                 ui.colored_label(Theme::for_ui(ui).warning, format!("! {label}"));
@@ -300,12 +423,9 @@ impl Draft {
                         .small_button("Normalize")
                         .accessible_name(format!(
                             "Normalize composition to {}",
-                            units.mole_fraction_value(Some(1.0))
+                            fraction_value(Some(1.0))
                         ))
-                        .on_hover_text(format!(
-                            "Normalize to {}",
-                            units.mole_fraction_value(Some(1.0))
-                        ))
+                        .on_hover_text(format!("Normalize to {}", fraction_value(Some(1.0))))
                         .clicked()
                 {
                     for value in &mut self.fractions {
@@ -342,7 +462,9 @@ impl Draft {
         if self.review_sum {
             ui.colored_label(
                 Theme::for_ui(ui).warning,
-                "A removed component had a nonzero mole fraction. Review the composition sum.",
+                format!(
+                    "A removed component had a nonzero {name} fraction. Review the composition sum."
+                ),
             );
         }
         changed
@@ -368,13 +490,16 @@ fn measurement_row(
         condition.edited = true;
         condition.measurement.parse(units, quantity);
     }
-    let (field, unit) = if quantity == Quantity::Pressure {
-        ("Absolute pressure", "Pa(a)")
-    } else {
-        (name, "K")
+    let validation = match quantity {
+        Quantity::Pressure => condition.positive("Absolute pressure", "Pa(a)"),
+        Quantity::Temperature => condition.positive(name, "K"),
+        _ => condition
+            .measurement
+            .si
+            .ok_or_else(|| format!("{name} must be finite.")),
     };
     if (attempted || condition.edited)
-        && let Err(error) = condition.positive(field, unit)
+        && let Err(error) = validation
     {
         field_error(ui, &response, role, &error);
     }
@@ -449,29 +574,38 @@ impl Report {
         }
         let package = self.package.selection();
         let prov = self.package.provenance();
-        let temperatures = &self.input.temperatures_k;
-        let requested = temperatures.len();
-        let completed = self.points.len();
-        let first = format_quantity(units, Quantity::Temperature, temperatures[0]);
-        let range = if requested == 1 {
-            first
-        } else {
-            let last = format_quantity(units, Quantity::Temperature, temperatures[requested - 1]);
-            format!("{first} to {last}")
+        let calculation = self.input.calculation;
+        let values = &self.input.values;
+        let requested = values.len().max(1);
+        let completed = self.points.len() + usize::from(self.saturation.is_some());
+        let condition = |value| {
+            calculation
+                .condition()
+                .map_or_else(String::new, |(quantity, _)| {
+                    format_quantity(units, quantity, value)
+                })
+        };
+        let range = match values.as_slice() {
+            [] => String::new(),
+            [first] => format!(" · {}", condition(*first)),
+            [first, .., last] => format!(" · {} to {}", condition(*first), condition(*last)),
         };
         let pressure = format_quantity(units, Quantity::Pressure, self.input.pressure_pa);
         ui.label(format!(
-            "TP flash · {} · {pressure} · {range}",
+            "{} · {} · {pressure}{range}",
+            calculation.label(),
             package.variant.label()
         ));
         ui.label(format!(
             "Completed {completed} of {requested} requested points."
         ));
         if let Some(failure) = &self.failure {
-            let temperature = format_quantity(units, Quantity::Temperature, failure.temperature_k);
+            let at = failure
+                .value
+                .map_or_else(String::new, |value| format!(" ({})", condition(value)));
             ui.colored_label(
                 theme.error,
-                format!("Stopped at point {} of {requested} ({temperature}). {} Check the package scope, composition and conditions before retrying.", completed + 1, failure.error),
+                format!("Stopped at point {} of {requested}{at}. {} Check the package scope, composition and conditions before retrying.", completed + 1, crate::solve::plain_diagnostic(&failure.error)),
             );
         }
         if self.failure.is_some() && requested > completed + 1 {
@@ -511,10 +645,18 @@ impl Report {
                 ));
             }
         });
+        if let Some(state) = &self.saturation {
+            super::tables::saturation(ui, state, &package.components, units, current);
+            return;
+        }
         if self.points.is_empty() {
             return;
         }
         self.diagnostics(ui, &theme);
+        if calculation == Calculation::Transport {
+            super::tables::transport(ui, &self.points[0], units, current);
+            return;
+        }
         if self.points.len() > 1 {
             ui.horizontal_wrapped(|ui| {
                 if let Some(selected) = dropdown(
@@ -539,7 +681,12 @@ impl Report {
         {
             ui.label("Vapor mole fraction is unavailable for supercritical states.");
         }
-        results_table(ui, &self.points, units, &theme, current);
+        let caloric = if calculation == Calculation::Ps {
+            PlotQuantity::Entropy
+        } else {
+            PlotQuantity::Enthalpy
+        };
+        results_table(ui, &self.points, units, &theme, current, caloric);
     }
 
     fn diagnostics(&self, ui: &mut Ui, theme: &Theme) {
@@ -589,6 +736,7 @@ pub(super) enum PlotQuantity {
     #[default]
     Enthalpy,
     VaporFraction,
+    Entropy,
 }
 
 impl PlotQuantity {
@@ -596,6 +744,7 @@ impl PlotQuantity {
         match self {
             Self::Enthalpy => "Molar enthalpy",
             Self::VaporFraction => "Vapor mole fraction",
+            Self::Entropy => "Molar entropy",
         }
     }
 
@@ -603,12 +752,14 @@ impl PlotQuantity {
         match self {
             Self::Enthalpy => units.symbol(Quantity::MolarEnthalpy),
             Self::VaporFraction => units.mole_fraction_symbol(),
+            Self::Entropy => units.symbol(Quantity::MolarEntropy),
         }
     }
 
     fn displayed(self, point: &EquilibriumState, units: UnitDisplay) -> Option<f64> {
         match self {
             Self::Enthalpy => Some(units.si_to_display(Quantity::MolarEnthalpy, point.enthalpy())),
+            Self::Entropy => Some(units.si_to_display(Quantity::MolarEntropy, point.entropy())),
             Self::VaporFraction => point
                 .vapor_fraction()
                 .map(|value| units.si_to_display(Quantity::Fraction, value)),
@@ -701,7 +852,7 @@ fn chart(
 
 const PREVIOUS_RUN: &str = "Previous run. Recalculation needed.";
 
-fn result_status(current: bool) -> &'static str {
+pub(super) fn result_status(current: bool) -> &'static str {
     if current {
         ""
     } else {
@@ -724,13 +875,13 @@ fn results_table(
     units: UnitDisplay,
     theme: &Theme,
     current: bool,
+    caloric: PlotQuantity,
 ) {
     if !current {
         ui.strong("Previous-run table");
     }
     let temperature_unit = units.symbol(Quantity::Temperature);
     let vapor = PlotQuantity::VaporFraction;
-    let enthalpy = PlotQuantity::Enthalpy;
     let t =
         |point: &EquilibriumState| units.si_to_display(Quantity::Temperature, point.temperature_k);
     let t_decimals = units.table_decimals(points.iter().map(t));
@@ -742,7 +893,7 @@ fn results_table(
     let h_decimals = units.table_decimals(
         points
             .iter()
-            .filter_map(|point| enthalpy.displayed(point, units)),
+            .filter_map(|point| caloric.displayed(point, units)),
     );
     let grid = egui::Grid::new("analysis_results")
         .striped(true)
@@ -752,7 +903,7 @@ fn results_table(
             format!("Temperature ({temperature_unit})"),
             "Phase".into(),
             format!("Vapor mole fraction ({})", vapor.symbol(units)),
-            format!("Molar enthalpy ({})", enthalpy.symbol(units)),
+            format!("{} ({})", caloric.label(), caloric.symbol(units)),
         ]
         .map(|title| {
             ui.add(Label::new(RichText::new(&title).strong()).wrap())
@@ -774,10 +925,17 @@ fn results_table(
                 })
                 .collect::<Vec<_>>()
                 .join(" + ");
-            let fraction = vapor
+            let fraction = vapor.displayed(point, units).map_or_else(
+                || "Unavailable".into(),
+                |value| units.table_value(value, v_decimals),
+            );
+            let h = caloric
                 .displayed(point, units)
-                .map_or_else(|| "Unavailable".into(), |value| units.table_value(value, v_decimals));
-            let h = units.table_value(units.si_to_display(Quantity::MolarEnthalpy, point.enthalpy()), h_decimals);
+                .filter(|value| value.is_finite())
+                .map_or_else(
+                    || "Unavailable".into(),
+                    |value| units.table_value(value, h_decimals),
+                );
             let heading = ui
                 .add(
                     Label::new(calculated_cell_text(ui, &temperature, !current))
@@ -795,17 +953,19 @@ fn results_table(
             };
             ui.ctx().accesskit_node_builder(heading.id, |node| {
                 node.set_description(format!(
-                    "{}Phase {phase}. Vapor mole fraction {fraction_readout}. Molar enthalpy {h} {}.",
+                    "{}Phase {phase}. Vapor mole fraction {fraction_readout}. {} {h} {}.",
                     result_status(current),
-                    enthalpy.symbol(units)
+                    caloric.label(),
+                    caloric.symbol(units)
                 ));
             });
             let cells = [
                 heading,
                 ui.label(phase),
-                ui.label(calculated_cell_text(ui, &fraction, !current)).accessible_name(fraction_readout),
+                ui.label(calculated_cell_text(ui, &fraction, !current))
+                    .accessible_name(fraction_readout),
                 ui.label(calculated_cell_text(ui, &h, !current))
-                    .accessible_name(format!("{h} {}", enthalpy.symbol(units))),
+                    .accessible_name(format!("{h} {}", caloric.symbol(units))),
             ];
             let row = index + 1;
             for (column, cell) in cells.iter().enumerate() {
@@ -821,14 +981,20 @@ fn results_table(
                 );
                 ui.ctx().accesskit_node_builder(cell.id, |node| {
                     node.set_labelled_by(vec![headers[column].id.accesskit_id()]);
-                    if !current && column != 0 { node.set_description(PREVIOUS_RUN); }
+                    if !current && column != 0 {
+                        node.set_description(PREVIOUS_RUN);
+                    }
                 });
             }
             rows.push(finish_row(ui, row, &cells));
         }
         ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
             node.set_role(Role::Table);
-            node.set_label(if current { "Property analysis results" } else { "Previous property analysis results" });
+            node.set_label(if current {
+                "Property analysis results"
+            } else {
+                "Previous property analysis results"
+            });
             node.set_bounds(accessibility_bounds(ui.min_rect()));
             node.set_row_count(rows.len());
             node.set_column_count(headers.len());

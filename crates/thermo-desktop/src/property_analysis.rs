@@ -1,9 +1,12 @@
-//! Session-only analysis with the selected model in the Properties workspace.
+//! Session-only analysis with the active property package.
 
+mod calculation;
+mod tables;
 #[cfg(test)]
 mod tests;
 mod view;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc,
@@ -12,12 +15,16 @@ use std::sync::{
 };
 
 use eframe::egui::Context;
-use flowsheet_project::{PackageChoice, PackageSelection, PreparedPackage};
-use property_packages::{EquilibriumCo2PartialPressure, EquilibriumState};
-use thermo_types::COMPOSITION_SUM_TOLERANCE;
+use flowsheet_project::{PackageSelection, PreparedPackage, StateResult};
+use property_packages::{EquilibriumCo2PartialPressure, EquilibriumState, SaturationState};
+use thermo_types::{
+    COMPOSITION_SUM_TOLERANCE, ComponentId, Composition, CompositionBasis, MolarMass,
+    NormalizationPolicy,
+};
 
 use crate::app::commands::AnalysisAction;
 use crate::units::{Measurement, Quantity, UnitDisplay};
+use calculation::Calculation;
 
 const MAX_SAMPLES: usize = 41;
 
@@ -25,6 +32,7 @@ const MAX_SAMPLES: usize = 41;
 pub(crate) struct PropertyAnalysis {
     project_generation: u64,
     selection: Option<PackageSelection>,
+    calculations: OnceCell<Vec<Calculation>>,
     revision: u64,
     draft: Draft,
     plot_quantity: view::PlotQuantity,
@@ -53,13 +61,35 @@ impl PropertyAnalysis {
             .package()
             .supports_equilibrium_co2_partial_pressure();
         match action {
-            AnalysisAction::Run if amine => Some("Use Estimate CO₂ partial pressure for this model.".into()),
-            AnalysisAction::Run if package.selection().variant == PackageChoice::EosCg2021 => {
-                Some("EOS-CG-2021 provides gas-branch properties only. Select an equilibrium property model to run TP analysis.".into())
+            AnalysisAction::Run if amine => {
+                Some("Use Estimate CO₂ partial pressure for this model.".into())
             }
-            AnalysisAction::Run if self.job.is_some() => Some("A property analysis is running.".into()),
-            AnalysisAction::Estimate if !amine => Some("Select the Amine property model first.".into()),
+            AnalysisAction::Run if self.calculations(package).is_empty() => {
+                Some("This property package has no supported calculations here.".into())
+            }
+            AnalysisAction::Run if self.job.is_some() => {
+                Some("A property analysis is running.".into())
+            }
+            AnalysisAction::Estimate if !amine => {
+                Some("Select the Amine property model first.".into())
+            }
             _ => None,
+        }
+    }
+
+    fn calculations(&self, package: &PreparedPackage) -> &[Calculation] {
+        self.calculations
+            .get_or_init(|| Calculation::available(package.package()))
+    }
+
+    fn sync_calculation(&mut self, package: &PreparedPackage) {
+        let calculations = self.calculations(package);
+        if let Some(&first) = calculations.first()
+            && !calculations.contains(&self.draft.calculation)
+        {
+            self.draft.calculation = first;
+            self.draft.attempted = false;
+            self.inputs_changed();
         }
     }
 
@@ -69,6 +99,9 @@ impl PropertyAnalysis {
         package: &PreparedPackage,
         ctx: &Context,
     ) {
+        if matches!(action, AnalysisAction::Run) {
+            self.sync_calculation(package);
+        }
         self.draft.attempted = true;
         ctx.request_repaint();
         if let Some(index) = self.draft.first_invalid_fraction() {
@@ -88,9 +121,7 @@ impl PropertyAnalysis {
                     .first_temperature
                     .positive("Temperature", "K")
                     .and_then(|temperature| {
-                        let fractions = self
-                            .draft
-                            .parse_fractions(&package.selection().components)?;
+                        let fractions = self.draft.mole_fractions(package)?;
                         package
                             .package()
                             .equilibrium_co2_partial_pressure(&fractions, temperature)
@@ -115,6 +146,27 @@ impl PropertyAnalysis {
             };
         }
         if self.selection.as_ref() != selection {
+            if self.draft.basis == CompositionBasis::Mass
+                && selection
+                    .and_then(|s| s.prepare().ok())
+                    .is_some_and(|p| p.package().component_molar_masses_kg_mol().is_err())
+            {
+                let converted = self
+                    .selection
+                    .as_ref()
+                    .and_then(|s| s.prepare().ok())
+                    .is_some_and(|previous| {
+                        self.draft
+                            .change_basis(CompositionBasis::Mole, &previous)
+                            .is_ok()
+                    });
+                if !converted {
+                    self.draft.basis = CompositionBasis::Mole;
+                    self.draft.fractions.fill(None);
+                    self.draft.composition_history.clear();
+                    self.draft.invalid_draft = None;
+                }
+            }
             let previous = self
                 .selection
                 .as_ref()
@@ -124,6 +176,7 @@ impl PropertyAnalysis {
                 self.draft.reconcile_fractions(previous, roster);
             }
             self.selection = selection.cloned();
+            self.calculations.take();
             self.inputs_changed();
         }
     }
@@ -136,7 +189,7 @@ impl PropertyAnalysis {
     fn start(&mut self, package: &PreparedPackage, ctx: &Context) {
         let job = self
             .draft
-            .validate(&package.selection().components)
+            .validate(package)
             .and_then(|input| Job::spawn(self.revision, input, package.clone(), ctx.clone()));
         match job {
             Ok(job) => {
@@ -168,6 +221,9 @@ impl PropertyAnalysis {
 }
 
 struct Draft {
+    calculation: Calculation,
+    basis: CompositionBasis,
+    composition_version: u64,
     fractions: Vec<Option<f64>>,
     new_fractions: BTreeSet<String>,
     review_sum: bool,
@@ -179,6 +235,8 @@ struct Draft {
     pressure: Condition,
     first_temperature: Condition,
     last_temperature: Condition,
+    enthalpy: Condition,
+    entropy: Condition,
     sweep: bool,
     samples: String,
     samples_edited: bool,
@@ -210,6 +268,9 @@ struct CompositionSnapshot {
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            calculation: Calculation::Tp,
+            basis: CompositionBasis::Mole,
+            composition_version: 0,
             fractions: Vec::new(),
             new_fractions: BTreeSet::new(),
             review_sum: false,
@@ -221,6 +282,8 @@ impl Default for Draft {
             pressure: Condition::default(),
             first_temperature: Condition::default(),
             last_temperature: Condition::default(),
+            enthalpy: Condition::default(),
+            entropy: Condition::default(),
             sweep: false,
             samples: "11".into(),
             samples_edited: false,
@@ -256,10 +319,11 @@ impl Draft {
     }
 
     fn fraction_error(&self, component: &str) -> String {
+        let basis = fraction_name(self.basis);
         let max = self.units.si_to_display(Quantity::Fraction, 1.0);
-        let symbol = self.units.mole_fraction_symbol();
+        let symbol = self.units.composition_fraction_symbol(self.basis);
         let name = crate::component_display::ComponentDisplay::new(component).name;
-        format!("Enter a mole fraction from 0 to {max} {symbol} for {name}.")
+        format!("Enter a {basis} fraction from 0 to {max} {symbol} for {name}.")
     }
 
     fn reconcile_fractions(&mut self, previous: &[String], roster: &[String]) {
@@ -297,6 +361,12 @@ impl Draft {
             self.last_temperature
                 .measurement
                 .redisplay(units, Quantity::Temperature);
+            self.enthalpy
+                .measurement
+                .redisplay(units, Quantity::MolarEnthalpy);
+            self.entropy
+                .measurement
+                .redisplay(units, Quantity::MolarEntropy);
             self.units = units;
         }
     }
@@ -311,11 +381,21 @@ impl Draft {
     }
 
     fn conditions_valid(&self, action: AnalysisAction) -> bool {
-        self.first_temperature.is_valid()
-            && (matches!(action, AnalysisAction::Estimate)
-                || (self.pressure.is_valid()
-                    && (!self.sweep
-                        || (self.last_temperature.is_valid() && self.sample_count().is_ok()))))
+        if matches!(action, AnalysisAction::Estimate) {
+            return self.first_temperature.is_valid();
+        }
+        self.pressure.is_valid()
+            && match self.calculation {
+                Calculation::Tp => {
+                    self.first_temperature.is_valid()
+                        && (!self.sweep
+                            || (self.last_temperature.is_valid() && self.sample_count().is_ok()))
+                }
+                Calculation::Transport => self.first_temperature.is_valid(),
+                Calculation::Ph => self.enthalpy.measurement.si.is_some(),
+                Calculation::Ps => self.entropy.measurement.si.is_some(),
+                Calculation::Bubble | Calculation::Dew => true,
+            }
     }
 
     fn parse_fractions(&self, roster: &[String]) -> Result<Vec<f64>, String> {
@@ -330,20 +410,114 @@ impl Draft {
         let total: f64 = fractions.iter().sum();
         if (total - 1.0).abs() > COMPOSITION_SUM_TOLERANCE {
             return Err(format!(
-                "Mole fractions must add up to {}. Sum {}.",
-                self.units.mole_fraction_value(Some(1.0)),
-                self.units.mole_fraction_value(Some(total)),
+                "{} fractions must add up to {}. Sum {}.",
+                basis_label(self.basis),
+                self.units.composition_fraction_value(Some(1.0), self.basis),
+                self.units
+                    .composition_fraction_value(Some(total), self.basis),
             ));
         }
 
         Ok(fractions)
     }
 
-    fn validate(&self, roster: &[String]) -> Result<Input, String> {
-        let fractions = self.parse_fractions(roster)?;
+    fn mole_fractions(&self, package: &PreparedPackage) -> Result<Vec<f64>, String> {
+        let fractions = self.parse_fractions(&package.selection().components)?;
+        convert_fractions(package, fractions, self.basis, CompositionBasis::Mole)
+    }
+
+    fn change_basis(
+        &mut self,
+        selected: CompositionBasis,
+        package: &PreparedPackage,
+    ) -> Result<(), String> {
+        if selected == self.basis {
+            return Ok(());
+        }
+        if self.fractions.iter().any(Option::is_some) || self.invalid_draft.is_some() {
+            let fractions = self.parse_fractions(&package.selection().components);
+            let fractions = fractions
+                .ok()
+                .filter(|_| self.invalid_draft.is_none())
+                .ok_or("Complete and normalize the composition before changing its basis.")?;
+            self.fractions = convert_fractions(package, fractions, self.basis, selected)?
+                .into_iter()
+                .map(Some)
+                .collect();
+        }
+        self.basis = selected;
+        self.composition_history.clear();
+        Ok(())
+    }
+
+    fn copy_stream(
+        &mut self,
+        state: &StateResult,
+        package: &PreparedPackage,
+    ) -> Result<(), String> {
+        let fractions = convert_fractions(
+            package,
+            state.mole_fractions.clone(),
+            CompositionBasis::Mole,
+            self.basis,
+        )?;
+        self.composition_history.push(self.composition_snapshot());
+        self.composition_version = self.composition_version.wrapping_add(1);
+        self.fractions = fractions.into_iter().map(Some).collect();
+        self.invalid_draft = None;
+        self.reveal_fraction = None;
+        self.new_fractions.clear();
+        self.review_sum = false;
+        self.first_temperature = Condition {
+            measurement: Measurement::from_si(
+                Some(state.temperature_k),
+                self.units,
+                Quantity::Temperature,
+            ),
+            edited: true,
+        };
+        self.pressure = Condition {
+            measurement: Measurement::from_si(
+                Some(state.pressure_pa),
+                self.units,
+                Quantity::Pressure,
+            ),
+            edited: true,
+        };
+        Ok(())
+    }
+
+    fn validate(&self, package: &PreparedPackage) -> Result<Input, String> {
+        let fractions = self.mole_fractions(package)?;
         let pressure_pa = self.pressure.positive("Absolute pressure", "Pa(a)")?;
+        let values = match self.calculation {
+            Calculation::Tp => self.temperatures()?,
+            Calculation::Transport => vec![self.first_temperature.positive("Temperature", "K")?],
+            Calculation::Ph => vec![
+                self.enthalpy
+                    .measurement
+                    .si
+                    .ok_or("Enter a finite molar enthalpy.")?,
+            ],
+            Calculation::Ps => vec![
+                self.entropy
+                    .measurement
+                    .si
+                    .ok_or("Enter a finite molar entropy.")?,
+            ],
+            Calculation::Bubble | Calculation::Dew => Vec::new(),
+        };
+        Ok(Input {
+            calculation: self.calculation,
+            pressure_pa,
+            values,
+            fractions,
+        })
+    }
+
+    fn temperatures(&self) -> Result<Vec<f64>, String> {
         let first = self.first_temperature.positive("Temperature", "K")?;
-        let temperatures_k = if self.sweep {
+        if self.sweep {
             let last = self.last_temperature.positive("End temperature", "K")?;
             if last <= first {
                 return Err("End temperature must be above start temperature.".into());
@@ -357,26 +531,72 @@ impl Draft {
             if temperatures.windows(2).any(|pair| pair[0] >= pair[1]) {
                 return Err("Increase the temperature range or reduce the sample count.".into());
             }
-            temperatures
+            Ok(temperatures)
         } else {
-            vec![first]
-        };
-        Ok(Input {
-            pressure_pa,
-            temperatures_k,
-            fractions,
-        })
+            Ok(vec![first])
+        }
     }
 }
 
+fn basis_label(basis: CompositionBasis) -> &'static str {
+    match basis {
+        CompositionBasis::Mole => "Mole",
+        CompositionBasis::Mass => "Mass",
+    }
+}
+
+fn fraction_name(basis: CompositionBasis) -> &'static str {
+    match basis {
+        CompositionBasis::Mole => "mole",
+        CompositionBasis::Mass => "mass",
+    }
+}
+
+fn convert_fractions(
+    package: &PreparedPackage,
+    fractions: Vec<f64>,
+    from: CompositionBasis,
+    to: CompositionBasis,
+) -> Result<Vec<f64>, String> {
+    if from == to {
+        return Ok(fractions);
+    }
+    let convert = || {
+        let ids = package
+            .package()
+            .component_ids()
+            .into_iter()
+            .map(ComponentId::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        let masses = package.package().component_molar_masses_kg_mol()?;
+        let masses = ids
+            .iter()
+            .cloned()
+            .zip(masses.into_iter().map(MolarMass::new))
+            .map(|(id, mass)| Ok((id, mass?)))
+            .collect::<Result<Vec<_>, thermo_types::InputError>>()?;
+        let converted = Composition::new(
+            from,
+            ids.into_iter().zip(fractions).collect(),
+            NormalizationPolicy::RequireUnitSum,
+        )?
+        .convert(to, &masses)?;
+        Ok::<_, thermo_types::CalculationError>(
+            converted.entries().iter().map(|(_, f)| *f).collect(),
+        )
+    };
+    convert().map_err(|error| error.to_string())
+}
+
 struct Input {
+    calculation: Calculation,
     pressure_pa: f64,
-    temperatures_k: Vec<f64>,
+    values: Vec<f64>,
     fractions: Vec<f64>,
 }
 
 struct PointFailure {
-    temperature_k: f64,
+    value: Option<f64>,
     error: String,
 }
 
@@ -385,6 +605,7 @@ struct Report {
     input: Input,
     package: PreparedPackage,
     points: Vec<EquilibriumState>,
+    saturation: Option<SaturationState>,
     failure: Option<PointFailure>,
 }
 
@@ -395,20 +616,41 @@ impl Report {
         package: PreparedPackage,
         cancelled: &AtomicBool,
     ) -> Self {
-        let mut points = Vec::with_capacity(input.temperatures_k.len());
+        let mut points = Vec::with_capacity(input.values.len());
         let mut failure = None;
-        let _ = thermo_types::parallel::ordered(
-            input.temperatures_k.len(),
-            |i| {
-                if cancelled.load(Ordering::Relaxed) {
-                    return None;
+        let mut saturation = None;
+        let backend = package.package();
+        if let Some(kind) = input.calculation.saturation() {
+            if !cancelled.load(Ordering::Relaxed) {
+                match backend.saturation_temperature(&input.fractions, input.pressure_pa, kind) {
+                    Ok(state) => saturation = Some(state),
+                    Err(error) => {
+                        failure = Some(PointFailure {
+                            value: None,
+                            error: error.to_string(),
+                        })
+                    }
                 }
-                Some(
-                    package
-                        .package()
-                        .tp(&input.fractions, input.temperatures_k[i], input.pressure_pa)
+            }
+        } else {
+            let _ = thermo_types::parallel::ordered(
+                input.values.len(),
+                |i| {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let z = &input.fractions;
+                    let p = input.pressure_pa;
+                    let value = input.values[i];
+                    Some(
+                        match input.calculation {
+                            Calculation::Tp | Calculation::Transport => backend.tp(z, value, p),
+                            Calculation::Ph => backend.ph(z, p, value),
+                            Calculation::Ps => backend.ps(z, p, value),
+                            Calculation::Bubble | Calculation::Dew => unreachable!(),
+                        }
                         .map_err(|error| error.to_string())
-                        .and_then(|state| {
+                        .and_then(|mut state| {
                             if state.phases.is_empty() || !state.enthalpy().is_finite() {
                                 Err("The package returned no usable molar enthalpy.".into())
                             } else if state
@@ -417,31 +659,36 @@ impl Report {
                             {
                                 Err("The package returned a nonfinite vapor mole fraction.".into())
                             } else {
+                                if input.calculation == Calculation::Transport {
+                                    property_packages::annotate_transport(backend, &mut state);
+                                }
                                 Ok(state)
                             }
                         }),
-                )
-            },
-            |i, result| match result {
-                None => std::ops::ControlFlow::Break(()),
-                Some(Ok(point)) => {
-                    points.push(point);
-                    std::ops::ControlFlow::Continue(())
-                }
-                Some(Err(error)) => {
-                    failure = Some(PointFailure {
-                        temperature_k: input.temperatures_k[i],
-                        error,
-                    });
-                    std::ops::ControlFlow::Break(())
-                }
-            },
-        );
+                    )
+                },
+                |i, result| match result {
+                    None => std::ops::ControlFlow::Break(()),
+                    Some(Ok(point)) => {
+                        points.push(point);
+                        std::ops::ControlFlow::Continue(())
+                    }
+                    Some(Err(error)) => {
+                        failure = Some(PointFailure {
+                            value: Some(input.values[i]),
+                            error,
+                        });
+                        std::ops::ControlFlow::Break(())
+                    }
+                },
+            );
+        }
         Self {
             revision,
             input,
             package,
             points,
+            saturation,
             failure,
         }
     }

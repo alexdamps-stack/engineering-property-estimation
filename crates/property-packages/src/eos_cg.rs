@@ -163,6 +163,11 @@ impl FlowsheetPackage for EosCgPackage {
     fn component_ids(&self) -> Vec<&str> {
         self.components.iter().map(String::as_str).collect()
     }
+    fn component_molar_masses_kg_mol(&self) -> Result<Vec<f64>, Error> {
+        let mut seed = vec![0.0; self.components.len()];
+        seed[0] = 1.0; // Construction validates the component roster is nonempty.
+        Ok(self.model(&seed)?.component_molar_masses_kg_mol())
+    }
     fn temperature_interval(&self) -> [f64; 2] {
         self.temperature
     }

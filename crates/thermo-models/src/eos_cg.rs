@@ -497,6 +497,15 @@ impl EosCg2021 {
         })
     }
 
+    /// Pure-component molar masses in the active component order, kg/mol.
+    pub fn component_molar_masses_kg_mol(&self) -> Vec<f64> {
+        let table = parameters();
+        self.indices
+            .iter()
+            .map(|&index| table.components[index].molar_mass)
+            .collect()
+    }
+
     fn residual(x: &[Jet; 16], density: Jet, inverse_temperature: Jet) -> Jet {
         let table = parameters();
         let mut reducing_temperature = Jet::default();
