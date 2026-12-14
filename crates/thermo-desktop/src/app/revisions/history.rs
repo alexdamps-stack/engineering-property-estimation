@@ -25,7 +25,7 @@ impl RevisionDialog {
             Theme::for_ui(ui).focus_outline(ui, &refresh, -2.0);
             if refresh.on_hover_text("Refresh history").clicked() {
                 Some(Action::Refresh)
-            } else if ui.button("Recorded Runs").clicked() {
+            } else if ui.button("Recorded runs").clicked() {
                 Some(Action::Runs(None))
             } else {
                 None
@@ -145,15 +145,17 @@ impl RevisionDialog {
                                     .as_ref()
                                     .is_some_and(|scope| scope.subject_revision != number)
                                 {
-                                    Badge::Comparison
+                                    Some(Badge::Comparison)
                                 } else if current_issue == Some(number) {
-                                    Badge::Current
+                                    Some(Badge::Current)
                                 } else if issued.contains(&number) {
-                                    Badge::Superseded
+                                    Some(Badge::Superseded)
                                 } else {
-                                    Badge::Unissued
+                                    None
                                 };
-                                badge(ui, status, &theme);
+                                if let Some(status) = status {
+                                    badge(ui, status, &theme);
+                                }
                                 if history.review_scope.is_none() && history.head() == Some(number)
                                 {
                                     badge(ui, Badge::Latest, &theme);
@@ -253,7 +255,7 @@ impl RevisionDialog {
                     button_action(
                         ui,
                         &mut action,
-                        Button::new("Feedback"),
+                        Button::new("Review"),
                         Action::Review(number),
                         None,
                     );
@@ -440,7 +442,6 @@ fn action_menu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
 enum Badge {
     Current,
     Superseded,
-    Unissued,
     Latest,
     Comparison,
 }
@@ -449,8 +450,7 @@ impl Badge {
     fn style(self, theme: &Theme, visuals: &egui::Visuals) -> (&'static str, Color32, Color32) {
         let (label, ink) = match self {
             Self::Current => ("Issued · current", theme.ok),
-            Self::Superseded => ("Superseded", theme.warning),
-            Self::Unissued => ("Unissued", theme.stale),
+            Self::Superseded => ("Superseded", theme.stale),
             Self::Latest => ("Latest", theme.numeric_ink),
             Self::Comparison => ("Comparison snapshot", theme.method_ink),
         };
@@ -491,7 +491,6 @@ mod tests {
             for badge in [
                 Badge::Current,
                 Badge::Superseded,
-                Badge::Unissued,
                 Badge::Latest,
                 Badge::Comparison,
             ] {

@@ -104,7 +104,10 @@ pub(in crate::panels) fn extent_form(
             };
             fields::field(ui, role, |ui| {
                 ComboBox::from_id_salt("key")
-                    .selected_text(semibold(ui, key.as_deref().unwrap_or("Required")))
+                    .selected_text(
+                        key.as_deref()
+                            .map_or_else(|| fields::required_text(ui), |key| semibold(ui, key)),
+                    )
                     .show_ui(ui, |ui| {
                         for id in reactants {
                             ui.selectable_value(key, Some(id.clone()), id.as_str());

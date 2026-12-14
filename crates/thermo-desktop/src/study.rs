@@ -267,7 +267,7 @@ impl StudyMode {
     fn label(self) -> &'static str {
         match self {
             Self::Independent => "Independent points",
-            Self::OrderedContinuation { .. } => "Ordered Continuation",
+            Self::OrderedContinuation { .. } => "Ordered continuation",
         }
     }
 }

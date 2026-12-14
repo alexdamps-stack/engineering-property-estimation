@@ -69,10 +69,15 @@ impl PropertyAnalysis {
         package: &PreparedPackage,
         ctx: &Context,
     ) {
+        self.draft.attempted = true;
+        ctx.request_repaint();
         if let Some(index) = self.draft.first_invalid_fraction() {
             self.draft.reveal_fraction = Some(index);
             self.error = None;
-            ctx.request_repaint();
+            return;
+        }
+        if !self.draft.conditions_valid(action) {
+            self.error = None;
             return;
         }
         match action {
@@ -169,13 +174,31 @@ struct Draft {
     composition_history: Vec<CompositionSnapshot>,
     invalid_draft: Option<usize>,
     reveal_fraction: Option<usize>,
-    pressure: Measurement,
-    first_temperature: Measurement,
-    last_temperature: Measurement,
+    attempted: bool,
+    edited_fractions: BTreeSet<String>,
+    pressure: Condition,
+    first_temperature: Condition,
+    last_temperature: Condition,
     sweep: bool,
     samples: String,
     samples_edited: bool,
     units: UnitDisplay,
+}
+
+#[derive(Default)]
+struct Condition {
+    measurement: Measurement,
+    edited: bool,
+}
+
+impl Condition {
+    fn positive(&self, field: &str, unit: &str) -> Result<f64, String> {
+        self.measurement.positive(field, unit)
+    }
+
+    fn is_valid(&self) -> bool {
+        self.measurement.si.is_some_and(|value| value > 0.0)
+    }
 }
 
 struct CompositionSnapshot {
@@ -193,9 +216,11 @@ impl Default for Draft {
             composition_history: Vec::new(),
             invalid_draft: None,
             reveal_fraction: None,
-            pressure: Measurement::default(),
-            first_temperature: Measurement::default(),
-            last_temperature: Measurement::default(),
+            attempted: false,
+            edited_fractions: BTreeSet::new(),
+            pressure: Condition::default(),
+            first_temperature: Condition::default(),
+            last_temperature: Condition::default(),
             sweep: false,
             samples: "11".into(),
             samples_edited: false,
@@ -245,6 +270,7 @@ impl Draft {
             .zip(std::mem::take(&mut self.fractions))
             .collect();
         self.new_fractions.retain(|id| roster.contains(id));
+        self.edited_fractions.retain(|id| roster.contains(id));
         self.fractions = roster
             .iter()
             .map(|id| {
@@ -261,13 +287,34 @@ impl Draft {
 
     fn set_units(&mut self, units: UnitDisplay) {
         if units != self.units {
-            self.pressure.redisplay(units, Quantity::Pressure);
+            self.pressure
+                .measurement
+                .redisplay(units, Quantity::Pressure);
             self.first_temperature
+                .measurement
                 .redisplay(units, Quantity::Temperature);
             self.last_temperature
+                .measurement
                 .redisplay(units, Quantity::Temperature);
             self.units = units;
         }
+    }
+
+    fn sample_count(&self) -> Result<usize, String> {
+        self.samples
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|count| (2..=MAX_SAMPLES).contains(count))
+            .ok_or_else(|| format!("Enter a whole sample count from 2 to {MAX_SAMPLES}."))
+    }
+
+    fn conditions_valid(&self, action: AnalysisAction) -> bool {
+        self.first_temperature.is_valid()
+            && (matches!(action, AnalysisAction::Estimate)
+                || (self.pressure.is_valid()
+                    && (!self.sweep
+                        || (self.last_temperature.is_valid() && self.sample_count().is_ok()))))
     }
 
     fn parse_fractions(&self, roster: &[String]) -> Result<Vec<f64>, String> {
@@ -300,13 +347,7 @@ impl Draft {
             if last <= first {
                 return Err("End temperature must be above start temperature.".into());
             }
-            let count = self
-                .samples
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .filter(|count| (2..=MAX_SAMPLES).contains(count))
-                .ok_or_else(|| format!("Enter a whole sample count from 2 to {MAX_SAMPLES}."))?;
+            let count = self.sample_count()?;
             let step = (last - first) / (count - 1) as f64;
             let mut temperatures: Vec<_> = (0..count - 1)
                 .map(|index| step.mul_add(index as f64, first))

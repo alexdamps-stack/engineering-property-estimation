@@ -25,10 +25,11 @@ fn revision_ui_feedback_uses_the_shared_history_navigation() {
         .unwrap();
 
     let mut h = draft.window();
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     assert!(h.query_by_label("← Revision history").is_none());
-    button(&mut h, "Feedback");
-    h.get_by_role_and_label(Role::Dialog, "Revision Feedback");
+    button(&mut h, "Review");
+    h.get_by_role_and_label(Role::Dialog, "Revision review");
+    h.get_by_role_and_label(Role::Button, "Refresh review comments");
     back(&mut h);
     h.get_by_label("Revision 1 details");
     assert!(h.query_by_label("← Revision history").is_none());
@@ -52,13 +53,13 @@ fn revision_ui_frame_supports_keyboard_navigation_in_each_theme() {
             FlowsheetApp::with_file(draft.0.clone()).with_saved_workspace_layout(Some(&storage)),
             preset.base(),
         );
-        menu(&mut h, "Save Revision…");
+        menu(&mut h, "Save revision…");
         h.get_by_role_and_label(Role::Link, "← Revision history")
             .focus();
         h.run();
         key(&mut h, Key::Enter);
-        h.get_by_role_and_label(Role::Dialog, "Revision History");
-        h.get_by_role_and_label(Role::Button, "Feedback").focus();
+        h.get_by_role_and_label(Role::Dialog, "Revision history");
+        h.get_by_role_and_label(Role::Button, "Review").focus();
         h.run();
         key(&mut h, Key::Enter);
         h.get_by_label("Review comments · 0 open");
@@ -69,7 +70,7 @@ fn revision_ui_frame_supports_keyboard_navigation_in_each_theme() {
         h.get_by_role_and_label(Role::MultilineTextInput, "Review instructions");
         key(&mut h, Key::Escape);
         assert!(
-            h.query_by_role_and_label(Role::Dialog, "Revision Feedback")
+            h.query_by_role_and_label(Role::Dialog, "Revision review")
                 .is_none()
         );
     }
@@ -115,17 +116,17 @@ fn revision_ui_feedback_search_narrows_over_a_hundred_anchors() {
     add_request(&ReviewStore::new(&store), &revision);
 
     let mut h = draft.window();
-    menu(&mut h, "Revision History…");
-    button(&mut h, "Feedback");
+    menu(&mut h, "Revision history…");
+    button(&mut h, "Review");
     button(&mut h, "Share");
     h.get_by_label("Export review package…");
-    h.get_by_label("Export feedback…");
-    h.get_by_label("Import feedback…");
+    h.get_by_label("Export review comments…");
+    h.get_by_label("Import review comments…");
     key(&mut h, Key::Escape);
 
     button(&mut h, "New comment");
     h.get_by_role_and_label(Role::ComboBox, "Comparison revision");
-    h.get_by_role_and_label(Role::ComboBox, "Feedback anchor")
+    h.get_by_role_and_label(Role::ComboBox, "Comment anchor")
         .focus();
     h.run();
     key(&mut h, Key::Enter);
@@ -147,7 +148,7 @@ fn revision_ui_feedback_search_narrows_over_a_hundred_anchors() {
     );
     key(&mut h, Key::Enter);
     let anchor = h
-        .get_by_role_and_label(Role::ComboBox, "Feedback anchor")
+        .get_by_role_and_label(Role::ComboBox, "Comment anchor")
         .accesskit_node();
     assert_eq!(anchor.value(), Some(target_label));
     assert!(h.query_by_label("Search anchors").is_none());
@@ -233,8 +234,8 @@ fn snapshot_feedback(theme: Theme, name: &str) {
     app.editor_mut().status = None;
     let mut h = harness(app, theme);
     fix_snapshot_clock(&h.ctx);
-    menu(&mut h, "Revision History…");
-    button(&mut h, "Feedback");
+    menu(&mut h, "Revision history…");
+    button(&mut h, "Review");
     h.get_by_label_contains("Open · Alex Rivera · Confirm the cooling duty margin")
         .click();
     h.run();

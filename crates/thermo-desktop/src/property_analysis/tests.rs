@@ -12,7 +12,7 @@ fn binary() -> PackageSelection {
     )
 }
 
-fn measure(text: &str, units: impl Into<UnitDisplay>, quantity: Quantity) -> Measurement {
+fn measure(text: &str, units: impl Into<UnitDisplay>, quantity: Quantity) -> Condition {
     let mut field = Measurement {
         text: text.into(),
         si: None,
@@ -23,7 +23,10 @@ fn measure(text: &str, units: impl Into<UnitDisplay>, quantity: Quantity) -> Mea
     } else {
         field.parse(units, quantity);
     }
-    field
+    Condition {
+        measurement: field,
+        edited: false,
+    }
 }
 
 fn binary_draft() -> Draft {
@@ -212,7 +215,7 @@ fn property_analysis_redisplays_units_and_versions_only_analysis_inputs() {
         &AtomicBool::new(false),
     ));
     analysis.draft.set_units(DisplayUnits::ProcessMetric.into());
-    assert_eq!(analysis.draft.pressure.text, "30");
+    assert_eq!(analysis.draft.pressure.measurement.text, "30");
     let converted = analysis.draft.validate(&selection.components).unwrap();
     assert_eq!(converted.temperatures_k, [250.0, 260.0, 270.0]);
     assert_eq!(converted.pressure_pa, 3.0e6);
@@ -240,12 +243,12 @@ fn property_analysis_redisplays_units_and_versions_only_analysis_inputs() {
     analysis.sync_project(1, Some(&expanded));
     assert!(analysis.draft.review_sum);
     assert_eq!(analysis.draft.fractions[0], Some(0.5));
-    assert_eq!(analysis.draft.pressure.text, "30");
+    assert_eq!(analysis.draft.pressure.measurement.text, "30");
     assert_eq!(
         analysis.result.as_ref().unwrap().package.selection(),
         &selection
     );
     analysis.sync_project(2, Some(&reordered));
     assert!(analysis.result.is_none());
-    assert!(analysis.draft.pressure.text.is_empty());
+    assert!(analysis.draft.pressure.measurement.text.is_empty());
 }

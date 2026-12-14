@@ -218,7 +218,7 @@ mod tests {
         );
         assert_eq!(
             first.state,
-            "Interrupted · Only Ordered Continuation runs can resume."
+            "Interrupted · Only ordered continuation runs can resume."
         );
         assert!(second.details.starts_with("Source project not recorded"));
     }

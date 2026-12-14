@@ -173,12 +173,7 @@ fn draft_value(ui: &mut Ui, edit: egui::TextEdit<'_>, blank: bool, required: boo
         (true, true) => ValueRole::Required,
         (true, false) => ValueRole::Plain,
     };
-    fields::field(ui, role, |ui| {
-        ui.add(
-            edit.hint_text(role.cue().unwrap_or_default())
-                .font(ui.style().drag_value_text_style.clone()),
-        )
-    })
+    fields::number_edit(ui, role, edit)
 }
 
 fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
@@ -574,7 +569,7 @@ pub(crate) fn bottom_panel(
         let show_messages = if ui_style::short_workspace(ui) {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let clicked = ui.link("Show Messages").clicked();
+                    let clicked = ui.link("Show messages").clicked();
                     ui.add(Label::new(warning).truncate());
                     clicked
                 })
@@ -584,7 +579,7 @@ pub(crate) fn bottom_panel(
         } else {
             ui.horizontal_wrapped(|ui| {
                 ui.label(warning);
-                ui.link("Show Messages").clicked()
+                ui.link("Show messages").clicked()
             })
             .inner
         };

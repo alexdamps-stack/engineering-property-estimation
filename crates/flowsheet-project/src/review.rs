@@ -115,7 +115,7 @@ impl Artifact {
         }
         if self.lineage != expected {
             return Err(ReviewError(
-                "Feedback belongs to a different project lineage.".into(),
+                "Review comments belong to a different project lineage.".into(),
             ));
         }
         Ok(())
@@ -175,7 +175,7 @@ impl<'a> ReviewStore<'a> {
     pub fn export_revision_feedback(&self, revision: u64, path: &Path) -> Result<(), ReviewError> {
         let bytes = self
             .filtered_artifact(Some(revision), true, true)?
-            .ok_or_else(|| ReviewError("This revision has no review feedback to export.".into()))?;
+            .ok_or_else(|| ReviewError("This revision has no review comments to export.".into()))?;
         self.write_feedback(path, &bytes)
     }
 
@@ -196,7 +196,7 @@ impl<'a> ReviewStore<'a> {
             })
         {
             return Err(ReviewError(
-                "Choose a feedback file outside the project history and draft.".into(),
+                "Choose a review comments file outside the project history and draft.".into(),
             ));
         }
         write_atomically(path, bytes).map_err(|error| ReviewError(error.to_string()))
@@ -205,8 +205,12 @@ impl<'a> ReviewStore<'a> {
     /// Merges the incoming events in publication order. An identical event ID
     /// is idempotent. A conflict or invalid reference aborts the whole import.
     pub fn import_feedback(&self, path: &Path) -> Result<usize, ReviewError> {
-        let incoming = read_artifact(path)?
-            .ok_or_else(|| ReviewError(format!("Feedback file is missing: {}.", path.display())))?;
+        let incoming = read_artifact(path)?.ok_or_else(|| {
+            ReviewError(format!(
+                "Review comments file is missing: {}.",
+                path.display()
+            ))
+        })?;
         let _lock = self.lock()?;
         let history = self.history()?;
         incoming.check_lineage(require_lineage(&history)?)?;
@@ -363,7 +367,7 @@ impl<'a> ReviewStore<'a> {
             .map_err(|error| ReviewError(error.to_string()))?
         {
             return Err(ReviewError(
-                "Save a revision before managing feedback.".into(),
+                "Save a revision before managing review comments.".into(),
             ));
         }
         let path = self.store.directory().join(LOCK_FILE);
@@ -552,7 +556,7 @@ fn require_lineage(history: &RevisionHistory) -> Result<&str, ReviewError> {
         .lineage
         .as_ref()
         .map(|lineage| lineage.id.as_str())
-        .ok_or_else(|| ReviewError("Save a revision before managing feedback.".into()))
+        .ok_or_else(|| ReviewError("Save a revision before managing review comments.".into()))
 }
 
 fn check_text(name: &str, value: &str, limit: usize, required: bool) -> Result<(), ReviewError> {

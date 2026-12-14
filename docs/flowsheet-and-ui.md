@@ -101,15 +101,15 @@ the project. Open it from the **Tools** menu to run or resume it.
 
 ### 2.7 Revision history
 
-Use **File → Save Revision** to checkpoint the current draft. The note can
+Use **File → Save revision…** to checkpoint the current draft. The note can
 be blank. **Save** and **Ctrl+S** keep saving the editable project file.
-Open **Revision History** from **File**. After saving the draft, you can
+Open **Revision history…** from **File**. After saving the draft, you can
 also open it from the revision link in the status bar. The link shows
 **No revisions** or the revision number with
 **modified** when the draft differs from that revision. History shows the
 newest revision first. **Latest** marks the most recent checkpoint, and issue
-status identifies **Issued · current**, **Superseded**, and **Unissued**
-revisions. Dates show local time, with UTC in the tooltip.
+status marks issued revisions as **Issued · current** or **Superseded**.
+Dates show local time, with UTC in the tooltip.
 
 Select a row to read its note, creator, and issue records. Use **Compare**
 with the current draft or another revision. **Open copy** offers
@@ -120,9 +120,9 @@ details exports JSON with UTC timestamps, the verified snapshot, and matching
 completed runs for filing.
 
 A revisioned project has an adjacent `<project filename>.revisions` directory.
-**File → Back Up Project…** packages the saved draft, revision history,
-recorded runs, and review feedback. Save first to include current draft edits.
-**File → Open Project Package…** verifies the package and creates a new
+**File → Back up project…** packages the saved draft, revision history,
+recorded runs, and review comments. Save first to include current draft edits.
+**File → Open project package…** verifies the package and creates a new
 project folder. When copying the files manually, close all editor windows
 and keep the draft and its revision directory together.
 Each snapshot is checked against its SHA-256 digest when opened.
@@ -131,34 +131,35 @@ issued record under the organization's quality procedures.
 
 On revisioned projects, an explicit **Solve** or **Run study** captures the
 inputs then present in the editor, including unsaved edits. The saved run
-references those inputs and records its outcome. Open **Recorded Runs** in
-Revision History for all runs or **Runs** for the selected revision. Inspect the
+references those inputs and records its outcome. Open **Recorded runs** in
+Revision history for all runs or **Runs** for the selected revision. Inspect the
 baseline and outcome or save the baseline as a
-revision. **Open Replay Trial** checks the engine and property data before
+revision. **Re-run in editable copy** checks the engine and property data before
 opening the captured inputs for a new calculation in a detached editor.
 An attempt interrupted before an outcome is written can still be
 inspected with its captured baseline.
 
-### 2.8 Reviewing changes and returning feedback
+### 2.8 Reviewing changes and exchanging comments
 
-Select a revision in **Revision History** to compare it with another saved
+Select a revision in **Revision history** to compare it with another saved
 revision or see its matching runs. Restored revisions can share a snapshot
-and therefore share matching runs. **Issue Revision** can cite one completed
-run against the exact snapshot. In a trial opened for review, **Return to
-Review** goes back to the selected evidence.
+and therefore share matching runs. **Issue revision** can cite one completed
+run against the exact snapshot. In a copy opened for review, **Return to
+review** goes back to the selected evidence.
 
-Open **Feedback** on a revision and choose **Request Review**. Include the
+Open **Review** on a revision and choose **Request review…**. Include the
 operating limits or other criteria the reviewer should check. A comment can
 refer to the whole revision, a particular engineering change, or a run
 outcome or result. Replies can cite a revision or a completed run. Resolution
 and reopening are recorded with the comment.
 
-**Export Review Package…** carries the selected snapshot, an optional
+**Export review package…** carries the selected snapshot, an optional
 comparison snapshot, run evidence, and the subject's review requests into a
-review copy. Open it with **Open Project Package…**. **Export Feedback…**
-sends the selected revision's discussion in either direction. **Import
-Feedback…** checks lineage and referenced records, and repeated imports keep
-one copy of each event. If a reply cites a successor the reviewer does not
+review copy. Open it with **Open project package…**. **Export review comments…**
+sends the selected revision's discussion in either direction as a
+`.flowfeedback` file. **Import review comments…** checks lineage and referenced
+records, and repeated imports keep one copy of each event. If a reply cites a
+successor the reviewer does not
 have, export a fresh review package for the original subject and select the
 successor as its comparison revision. Open that package before importing the
 reply. Issue and review status remain separate records.

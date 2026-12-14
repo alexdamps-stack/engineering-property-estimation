@@ -26,11 +26,11 @@ pub(in crate::panels) fn form(
     let modes = [
         ("Choose a mode", ""),
         (
-            "Custom Unit",
+            "Custom unit",
             "Map worksheet cells to outlet pressure, temperature or duty.",
         ),
         (
-            "Equation Model",
+            "Equation model",
             "Write equations for the outlet conditions and solve for unknowns.",
         ),
         (
@@ -134,13 +134,14 @@ fn equation_form(ui: &mut Ui, model: &mut EquationModelSpec) {
         ValueRole::Specified
     };
     fields::field(ui, role, |ui| {
-        ui.add(
+        ui.add(fields::required_hint(
+            ui,
+            role,
             TextEdit::multiline(&mut model.source)
                 .code_editor()
                 .desired_rows(9)
-                .desired_width(ui.available_width())
-                .hint_text(role.cue().unwrap_or_default()),
-        )
+                .desired_width(ui.available_width()),
+        ))
     })
     .labelled_by(label.id);
     crate::model_builder::source_limits(
@@ -264,7 +265,11 @@ fn cell_choice(
         };
         let choice = fields::field(ui, role, |ui| {
             ComboBox::from_id_salt(label.id)
-                .selected_text(value)
+                .selected_text(if role == ValueRole::Required && invalid.is_none() {
+                    fields::required_text(ui)
+                } else {
+                    egui::RichText::new(value)
+                })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(selected, None, unset);
                     for &address in sheet.cells.keys() {

@@ -1856,15 +1856,13 @@ fn contact_angle_field(ui: &mut Ui, angle_deg: &mut Option<f64>) {
     } else {
         ValueRole::Required
     };
-    let response = fields::field(ui, role, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut draft)
-                .id(id)
-                .font(ui.style().drag_value_text_style.clone())
-                .desired_width(crate::ui_style::NUMBER_WIDTH)
-                .hint_text("Required"),
-        )
-    })
+    let response = fields::number_edit(
+        ui,
+        role,
+        egui::TextEdit::singleline(&mut draft)
+            .id(id)
+            .desired_width(crate::ui_style::NUMBER_WIDTH),
+    )
     .labelled_by(caption.id);
     if response.gained_focus() {
         response.scroll_to_me(None);
@@ -2070,9 +2068,9 @@ fn key_field(ui: &mut Ui, label: &str, key: &mut Option<String>, components: &[S
         ValueRole::Required
     };
     let shown = match key.as_deref() {
-        None => "Required".to_owned(),
-        Some(id) if components.iter().any(|c| c == id) => id.to_owned(),
-        Some(id) => format!("{id} (outside package)"),
+        None => fields::required_text(ui),
+        Some(id) if components.iter().any(|c| c == id) => RichText::new(id),
+        Some(id) => RichText::new(format!("{id} (outside package)")),
     };
     let response = fields::field(ui, role, |ui| {
         ComboBox::from_id_salt(label)

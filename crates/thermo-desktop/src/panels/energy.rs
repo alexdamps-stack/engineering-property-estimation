@@ -126,7 +126,7 @@ pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) -> Optio
     let command = CommandId::Workbench(Workbench::Utilities);
     let button = super::inspector::handoff_button(
         ui,
-        "Open Utilities",
+        "Open utilities",
         ed.package
             .is_none()
             .then_some("Create or open a project first."),

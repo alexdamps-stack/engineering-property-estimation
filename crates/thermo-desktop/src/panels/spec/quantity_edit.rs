@@ -145,7 +145,7 @@ pub(crate) fn composition_fraction(
     value: &mut Option<f64>,
     units: UnitDisplay,
     focus: bool,
-    show_required: bool,
+    show_missing_error: bool,
 ) -> (Response, bool) {
     let field = Field {
         quantity: Quantity::Fraction,
@@ -154,13 +154,11 @@ pub(crate) fn composition_fraction(
         integer: None,
         role: if value.is_some() {
             ValueRole::Specified
-        } else if show_required {
-            ValueRole::Required
         } else {
-            ValueRole::Plain
+            ValueRole::Required
         },
     };
-    let (response, _, invalid) = field.number_row(ui, label, value, 0.0, focus, show_required);
+    let (response, _, invalid) = field.number_row(ui, label, value, 0.0, focus, show_missing_error);
     (response, invalid)
 }
 
@@ -245,7 +243,7 @@ impl Field {
         value: &mut Option<f64>,
         placeholder: f64,
         focus: bool,
-        show_required: bool,
+        show_missing_error: bool,
     ) -> (Response, bool, bool) {
         let symbol = if self.molar {
             self.units.mole_fraction_symbol()
@@ -292,7 +290,7 @@ impl Field {
             let control = row.inner;
             let mut field_rect = control.response.rect;
             let error = control.error.or_else(|| {
-                (show_required && value.is_none())
+                (show_missing_error && value.is_none())
                     .then(|| self.units.validate_mole_fraction("").unwrap_err())
             });
             let invalid = error.is_some() || value.is_none();
@@ -478,23 +476,22 @@ impl Field {
             redisplayed: None,
             edited: false,
         });
-        let hint = match (original, self.molar, self.role) {
-            (None, false, ValueRole::Required) if !placeholder.is_finite() => "Required".into(),
-            (None, false, _) => self.text(placeholder),
-            (None, true, ValueRole::Required) => "Required".into(),
-            _ => String::new(),
+        let hint = if original.is_none() && !self.molar && placeholder.is_finite() {
+            self.text(placeholder)
+        } else {
+            String::new()
         };
         let mut output = None;
         fields::field(ui, self.role, |ui| {
-            let field = TextEdit::singleline(&mut draft.text)
+            let edit = TextEdit::singleline(&mut draft.text)
                 .id(id)
                 .hint_text(hint)
                 .min_size(size)
                 .desired_width(size.x)
                 .align(ui.layout().align2())
                 .font(ui.style().drag_value_text_style.clone())
-                .return_key(None)
-                .show(ui);
+                .return_key(None);
+            let field = fields::required_hint(ui, self.role, edit).show(ui);
             let response = field.response.response.clone();
             output = Some(field);
             response

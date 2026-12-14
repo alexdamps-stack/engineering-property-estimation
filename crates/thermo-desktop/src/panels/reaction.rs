@@ -1059,7 +1059,11 @@ pub(super) fn set_picker(
     };
     let mut response = fields::field(ui, role, |ui| {
         ComboBox::from_id_salt("reaction_set_picker")
-            .selected_text(semibold(ui, current))
+            .selected_text(if role == ValueRole::Required {
+                fields::required_text(ui)
+            } else {
+                semibold(ui, current)
+            })
             .show_ui(ui, |ui| {
                 ui.selectable_value(selected, None, unselected);
                 for (&id, set) in library.sets() {
