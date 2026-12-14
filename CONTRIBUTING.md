@@ -66,6 +66,11 @@ repair the Windows shortcuts. Run its regression checks in Ubuntu with
 
 ## Numerical development
 
+For changes to formally modeled equations, compare the assumptions with the
+[Lean proofs](validation/lean/README.md), update affected statements and proofs,
+and run `lake build` in `validation/lean`. Pair new results with a Rust test
+or an independent reference that exercises the same conditions.
+
 The PR/PR-BM numerical APIs and TP/PH flash contracts are documented in the
 milestone status records. Keep GUI dependencies out of the calculation crates.
 

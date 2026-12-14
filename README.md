@@ -99,6 +99,10 @@ workspace, its quality gates and the `property-packages`, `engineering-units`,
 
 ## Checks
 
+The [Lean verification project](validation/lean/README.md) checks the recycle
+and methanol balance proofs in CI. With Lean managed by Elan, run
+`lake build` from `validation/lean`. The desktop build uses Cargo alone.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
