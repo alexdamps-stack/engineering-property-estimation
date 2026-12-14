@@ -47,7 +47,7 @@ fn binary_draft() -> Draft {
 fn property_analysis_reproduces_the_clapeyron_binary_split_and_includes_sweep_endpoints() {
     let selection = binary();
     let draft = binary_draft();
-    let input = draft.validate(&selection.components).unwrap();
+    let input = draft.validate(&selection.prepare().unwrap()).unwrap();
     let report = Report::calculate(
         0,
         input,
@@ -84,30 +84,30 @@ fn property_analysis_reproduces_the_clapeyron_binary_split_and_includes_sweep_en
 
 #[test]
 fn property_analysis_validates_mole_fractions_conditions_and_sample_count() {
-    let roster = binary().components;
+    let package = binary().prepare().unwrap();
     for bad in ["", "-0.01", "1.01", "NaN", "inf"] {
         let mut draft = binary_draft();
         draft.fractions[0] = draft.units.validate_mole_fraction(bad).ok();
-        assert!(draft.validate(&roster).err().unwrap().contains("methane"));
+        assert!(draft.validate(&package).err().unwrap().contains("methane"));
     }
     let mut draft = binary_draft();
     draft.fractions[1] = Some(0.4);
     assert!(
         draft
-            .validate(&roster)
+            .validate(&package)
             .err()
             .unwrap()
             .contains("Sum 0.9 mol/mol")
     );
     draft.fractions = vec![Some(0.0), Some(1.0)];
-    assert!(draft.validate(&roster).is_ok());
+    assert!(draft.validate(&package).is_ok());
 
     for bad in ["0", "-1", "inf", "NaN", "1e308"] {
         let mut draft = binary_draft();
         draft.pressure = measure(bad, DisplayUnits::ProcessMetric, Quantity::Pressure);
         assert!(
             draft
-                .validate(&roster)
+                .validate(&package)
                 .err()
                 .unwrap()
                 .contains("Absolute pressure")
@@ -119,27 +119,30 @@ fn property_analysis_validates_mole_fractions_conditions_and_sample_count() {
         DisplayUnits::ProcessMetric,
         Quantity::Temperature,
     );
-    assert!(draft.validate(&roster).err().unwrap().contains("above 0 K"));
+    assert!(
+        draft
+            .validate(&package)
+            .err()
+            .unwrap()
+            .contains("above 0 K")
+    );
     let mut draft = binary_draft();
     for bad in ["0", "1", "42", "3.5", "5000000000"] {
         draft.samples = bad.into();
         assert!(
             draft
-                .validate(&roster)
+                .validate(&package)
                 .err()
                 .unwrap()
                 .contains("whole sample count")
         );
     }
     draft.samples = MAX_SAMPLES.to_string();
-    assert_eq!(
-        draft.validate(&roster).unwrap().temperatures_k.len(),
-        MAX_SAMPLES
-    );
+    assert_eq!(draft.validate(&package).unwrap().values.len(), MAX_SAMPLES);
     draft.last_temperature = measure("249", draft.units, Quantity::Temperature);
     assert!(
         draft
-            .validate(&roster)
+            .validate(&package)
             .err()
             .unwrap()
             .contains("above start")
@@ -147,20 +150,22 @@ fn property_analysis_validates_mole_fractions_conditions_and_sample_count() {
     draft.last_temperature = measure("250.00000000000003", draft.units, Quantity::Temperature);
     assert!(
         draft
-            .validate(&roster)
+            .validate(&package)
             .err()
             .unwrap()
             .contains("reduce the sample count")
     );
     draft.sweep = false;
-    assert_eq!(draft.validate(&roster).unwrap().temperatures_k, [250.0]);
+    assert_eq!(draft.validate(&package).unwrap().values, [250.0]);
 }
 
 #[test]
 fn property_analysis_stops_at_first_backend_refusal_and_retains_the_completed_prefix() {
     let mut selection = binary();
     selection.ph_maximum_temperature_k = 250.0;
-    let input = binary_draft().validate(&selection.components).unwrap();
+    let input = binary_draft()
+        .validate(&selection.prepare().unwrap())
+        .unwrap();
     let report = Report::calculate(
         0,
         input,
@@ -170,7 +175,7 @@ fn property_analysis_stops_at_first_backend_refusal_and_retains_the_completed_pr
     assert_eq!(report.points.len(), 1);
     assert_eq!(report.points[0].temperature_k, 250.0);
     let failure = report.failure.unwrap();
-    assert_eq!(failure.temperature_k, 260.0);
+    assert_eq!(failure.value, Some(260.0));
     assert!(failure.error.contains("outside package search interval"));
 }
 
@@ -184,7 +189,9 @@ fn property_grid_matches_serial_results_and_failure_prefix() {
                 thermo_types::performance::measure_work(|| {
                     let report = Report::calculate(
                         0,
-                        binary_draft().validate(&selection.components).unwrap(),
+                        binary_draft()
+                            .validate(&selection.prepare().unwrap())
+                            .unwrap(),
                         selection.prepare().unwrap(),
                         &AtomicBool::new(false),
                     );
@@ -192,7 +199,7 @@ fn property_grid_matches_serial_results_and_failure_prefix() {
                         format!("{:?}", report.points),
                         report
                             .failure
-                            .map(|failure| (failure.temperature_k.to_bits(), failure.error)),
+                            .map(|failure| (failure.value.map(f64::to_bits), failure.error)),
                     )
                 })
             })
@@ -207,7 +214,10 @@ fn property_analysis_redisplays_units_and_versions_only_analysis_inputs() {
     let mut analysis = PropertyAnalysis::default();
     analysis.sync_project(1, Some(&selection));
     analysis.draft = binary_draft();
-    let input = analysis.draft.validate(&selection.components).unwrap();
+    let input = analysis
+        .draft
+        .validate(&selection.prepare().unwrap())
+        .unwrap();
     analysis.result = Some(Report::calculate(
         analysis.revision,
         input,
@@ -216,8 +226,11 @@ fn property_analysis_redisplays_units_and_versions_only_analysis_inputs() {
     ));
     analysis.draft.set_units(DisplayUnits::ProcessMetric.into());
     assert_eq!(analysis.draft.pressure.measurement.text, "30");
-    let converted = analysis.draft.validate(&selection.components).unwrap();
-    assert_eq!(converted.temperatures_k, [250.0, 260.0, 270.0]);
+    let converted = analysis
+        .draft
+        .validate(&selection.prepare().unwrap())
+        .unwrap();
+    assert_eq!(converted.values, [250.0, 260.0, 270.0]);
     assert_eq!(converted.pressure_pa, 3.0e6);
     assert!(analysis.is_current(analysis.result.as_ref().unwrap()));
 
@@ -251,4 +264,42 @@ fn property_analysis_redisplays_units_and_versions_only_analysis_inputs() {
     analysis.sync_project(2, Some(&reordered));
     assert!(analysis.result.is_none());
     assert!(analysis.draft.pressure.measurement.text.is_empty());
+}
+
+#[test]
+fn composition_basis_changes_preserve_the_mixture_and_copy_uses_the_selected_basis() {
+    let package = binary().prepare().unwrap();
+    let mut draft = binary_draft();
+    draft
+        .change_basis(CompositionBasis::Mass, &package)
+        .unwrap();
+    let masses = package.package().component_molar_masses_kg_mol().unwrap();
+    let methane_mass_fraction = masses[0] / (masses[0] + masses[1]);
+    assert!((draft.fractions[0].unwrap() - methane_mass_fraction).abs() < 1e-14);
+    for fraction in draft.mole_fractions(&package).unwrap() {
+        assert!((fraction - 0.5).abs() < 1e-14);
+    }
+
+    draft.fractions[1] = None;
+    assert!(
+        draft
+            .change_basis(CompositionBasis::Mole, &package)
+            .is_err()
+    );
+    assert_eq!(draft.basis, CompositionBasis::Mass);
+    assert!(draft.fractions[1].is_none());
+}
+
+#[test]
+fn brine_offers_tp_and_ph_without_saturation_ps_or_transport() {
+    let package = PackageSelection::default_for(
+        PackageChoice::KclBrine,
+        property_packages::KclBrinePackage::COMPONENTS
+            .map(String::from)
+            .to_vec(),
+        "",
+    )
+    .prepare()
+    .unwrap();
+    assert!(Calculation::available(package.package()) == [Calculation::Tp, Calculation::Ph]);
 }

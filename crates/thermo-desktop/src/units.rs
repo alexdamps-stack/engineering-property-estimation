@@ -3,6 +3,7 @@
 //! editing only.
 
 use std::collections::BTreeMap;
+use thermo_types::CompositionBasis;
 
 pub(crate) use engineering_desktop_style::numbers::{decimal_drag, decimal_for_context};
 pub(crate) use engineering_units::{
@@ -215,6 +216,22 @@ impl UnitDisplay {
     }
 
     pub(crate) fn mole_fraction_value(self, value: Option<f64>) -> String {
+        self.composition_fraction_value(value, CompositionBasis::Mole)
+    }
+
+    pub(crate) fn composition_fraction_symbol(self, basis: CompositionBasis) -> &'static str {
+        match basis {
+            CompositionBasis::Mole => self.mole_fraction_symbol(),
+            CompositionBasis::Mass if self.symbol(Quantity::Fraction) == "%" => "wt%",
+            CompositionBasis::Mass => "kg/kg",
+        }
+    }
+
+    pub(crate) fn composition_fraction_value(
+        self,
+        value: Option<f64>,
+        basis: CompositionBasis,
+    ) -> String {
         let value = value.map_or_else(
             || "–".to_owned(),
             |value| {
@@ -224,7 +241,29 @@ impl UnitDisplay {
                     .format(text.trim_end_matches('0').trim_end_matches('.').to_owned())
             },
         );
-        format!("{value} {}", self.mole_fraction_symbol())
+        format!("{value} {}", self.composition_fraction_symbol(basis))
+    }
+
+    pub(crate) fn validate_mass_fraction(self, text: &str) -> Result<f64, String> {
+        let text = text.trim();
+        let value = if let Some(number) = text.strip_suffix("wt%") {
+            self.decimal()
+                .parse(number.trim())
+                .map(|value| value / 100.0)
+        } else if let Some(number) = text.strip_suffix("kg/kg") {
+            self.decimal().parse(number.trim())
+        } else {
+            self.parse_quantity_si(Quantity::Fraction, text)
+        };
+        value
+            .filter(|value| (0.0..=1.0).contains(value))
+            .ok_or_else(|| {
+                let max = self.si_to_display(Quantity::Fraction, 1.0);
+                format!(
+                    "Enter a mass fraction from 0 to {max} {}.",
+                    self.composition_fraction_symbol(CompositionBasis::Mass)
+                )
+            })
     }
 
     pub(crate) fn validate_mole_fraction(self, text: &str) -> Result<f64, String> {

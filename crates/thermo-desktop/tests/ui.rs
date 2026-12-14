@@ -18254,6 +18254,198 @@ fn property_analysis_harness(
 }
 
 #[test]
+fn property_analysis_calculation_types_show_their_inputs_and_results() {
+    use egui::accesskit::Role;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+    use thermo_desktop::units::DisplayUnits;
+
+    let selection = PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["propane".into()],
+        "Pure propane fixture",
+    );
+    let prepared = selection.prepare().unwrap();
+    let state = prepared.package().tp(&[1.0], 300.0, 100_000.0).unwrap();
+    let mut app = FlowsheetApp::default();
+    app.editor_mut().new_project(selection);
+    app.editor_mut().units = DisplayUnits::Si;
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    select_property_section(&mut h, "Property analysis");
+
+    let enter = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.step();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(value.into()));
+        h.step();
+    };
+    h.get_by_role_and_label(Role::SpinButton, "propane mole fraction (mol/mol)")
+        .focus();
+    h.run();
+    type_and_accept(&mut h, "1");
+    enter(&mut h, "Absolute pressure (Pa(a))", "100000");
+    for (calculation, input, value, header) in [
+        (
+            "TP flash",
+            Some("Temperature (K)"),
+            "300".into(),
+            "Vapor mole fraction (mol/mol)",
+        ),
+        (
+            "PH flash",
+            Some("Molar enthalpy (J/mol)"),
+            state.enthalpy().to_string(),
+            "Temperature (K)",
+        ),
+        (
+            "PS flash",
+            Some("Molar entropy (J/(mol K))"),
+            state.entropy().to_string(),
+            "Molar entropy (J/(mol K))",
+        ),
+        ("Bubble point", None, String::new(), "Liquid (mol/mol)"),
+        ("Dew point", None, String::new(), "Vapor (mol/mol)"),
+        (
+            "Transport properties",
+            Some("Temperature (K)"),
+            "300".into(),
+            "Thermal conductivity (W/(m K))",
+        ),
+    ] {
+        dropdown_trigger(&h, "Calculation type").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.get_by_role_and_label(Role::ListBoxOption, calculation)
+            .click_accesskit();
+        h.run();
+        if let Some(input) = input {
+            enter(&mut h, input, &value);
+        } else {
+            assert!(
+                h.query_by_role_and_label(Role::TextInput, "Temperature (K)")
+                    .is_none()
+            );
+        }
+        h.get_by_label("Run analysis").click_accesskit();
+        let started = std::time::Instant::now();
+        loop {
+            h.step();
+            if let Some(table) = h.query_by_role_and_label(Role::Table, "Property analysis results")
+            {
+                table.get_by_role_and_label(Role::ColumnHeader, header);
+                if matches!(calculation, "Bubble point" | "Dew point") {
+                    table.get_by_role_and_label(Role::RowHeader, "propane (C₃H₈)");
+                }
+                break;
+            }
+            if let Some(error) = h.query_by_label_contains("Stopped at point") {
+                panic!("{calculation}: {error:?}");
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "{calculation} did not return results"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn property_analysis_copies_a_current_stream_in_either_basis() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+
+    for preset in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{preset:?}"),
+        )]));
+        let mut app =
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        solve_now(&mut app);
+        let baseline = app.editor().to_project().unwrap();
+        let mut h = harness(app, preset.base());
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        select_property_section(&mut h, "Property analysis");
+
+        for (basis, field, sum) in [
+            (
+                "Mole",
+                "carbon dioxide mole fraction (mol%)",
+                "Sum 100 mol%",
+            ),
+            ("Mass", "carbon dioxide mass fraction (wt%)", "Sum 100 wt%"),
+        ] {
+            dropdown_trigger(&h, "Composition basis").click_accesskit();
+            h.run();
+            h.get_by_role_and_label(Role::ListBoxOption, basis)
+                .click_accesskit();
+            h.run();
+            h.get_by_role_and_label(Role::SpinButton, field);
+            dropdown_trigger(&h, "Copy from stream").focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            h.get_by_role_and_label(Role::ListBoxOption, "A")
+                .click_accesskit();
+            h.run();
+            h.get_by_label(sum);
+            for (label, expected) in [
+                ("Absolute pressure (bar(a))", 50.0),
+                ("Temperature (°C)", 56.85),
+            ] {
+                let field = h.get_by_role_and_label(Role::TextInput, label);
+                let actual = field
+                    .accesskit_node()
+                    .data()
+                    .value()
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap();
+                assert!((actual - expected).abs() < 1e-8, "{label}: {actual}");
+            }
+        }
+        assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+        let ed = h.state_mut().editor_mut();
+        let feed = ed
+            .fs
+            .material_streams()
+            .find(|stream| stream.name == "A")
+            .unwrap()
+            .from
+            .unit;
+        ed.fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(331.0),
+                pressure_pa: Some(5e6),
+                molar_flow_mol_s: Some(100.0),
+            },
+        );
+        h.run();
+        dropdown_trigger(&h, "Copy from stream").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        assert!(
+            h.query_by_role_and_label(Role::ListBoxOption, "A")
+                .is_none()
+        );
+        h.get_by_role_and_label(Role::ListBoxOption, "B");
+        key(&mut h, Key::Escape);
+        h.state_mut().editor_mut().results = None;
+        h.run();
+        assert!(
+            h.get_by_role_and_label(Role::Button, "Copy from stream")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+}
+
+#[test]
 fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_results() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -18948,8 +19140,17 @@ fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
             .is_none()
     );
     select_property_section(&mut h, "Property analysis");
-    h.get_by_label_contains("EOS-CG-2021 provides gas-branch properties only.");
-    assert!(h.query_by_label("Run analysis").is_none());
+    dropdown_trigger(&h, "Calculation type").click();
+    h.run();
+    for kind in ["TP flash", "PH flash", "PS flash"] {
+        h.get_by_role_and_label(Role::ListBoxOption, kind);
+    }
+    for kind in ["Bubble point", "Dew point", "Transport properties"] {
+        assert!(
+            h.query_by_role_and_label(Role::ListBoxOption, kind)
+                .is_none()
+        );
+    }
 }
 
 #[test]

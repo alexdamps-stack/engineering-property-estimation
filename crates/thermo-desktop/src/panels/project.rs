@@ -200,9 +200,7 @@ pub(crate) fn project_properties(
             None
         }
         PropertyAnalysis => {
-            let display = ed.display();
-            let cached = ed.package_cache.get(package);
-            analysis.show(ui, display, &cached.built);
+            analysis.show(ui, ed);
             None
         }
         Utilities => {

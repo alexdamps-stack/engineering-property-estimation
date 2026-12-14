@@ -6,6 +6,7 @@ use eframe::egui::{
     vec2,
 };
 use engineering_desktop_style::{fields, theme::ValueRole};
+use thermo_types::CompositionBasis;
 
 use crate::symbols::Theme;
 use crate::ui_style::{NUMBER_WIDTH, right_aligned};
@@ -30,7 +31,7 @@ struct Control {
 struct Field {
     quantity: Quantity,
     units: UnitDisplay,
-    molar: bool,
+    composition_basis: Option<CompositionBasis>,
     integer: Option<(u16, u16)>,
     role: ValueRole,
 }
@@ -58,7 +59,7 @@ pub(super) fn stage(
     let field = Field {
         quantity: Quantity::Factor,
         units: UnitDisplay::default(),
-        molar: false,
+        composition_basis: None,
         integer: Some((min, max)),
         role,
     };
@@ -110,7 +111,7 @@ pub(super) fn input_role(
     Field {
         quantity,
         units,
-        molar: false,
+        composition_basis: None,
         integer: None,
         role,
     }
@@ -128,7 +129,7 @@ pub(in crate::panels) fn mole_fraction(
     let response = Field {
         quantity: Quantity::Fraction,
         units,
-        molar: true,
+        composition_basis: Some(CompositionBasis::Mole),
         integer: None,
         role,
     }
@@ -138,19 +139,20 @@ pub(in crate::panels) fn mole_fraction(
     response
 }
 
-/// Draw the shared mole-fraction field and report whether it is missing or invalid.
+/// Draw the shared composition field and report whether it is missing or invalid.
 pub(crate) fn composition_fraction(
     ui: &mut Ui,
     label: Id,
     value: &mut Option<f64>,
     units: UnitDisplay,
+    basis: CompositionBasis,
     focus: bool,
     show_missing_error: bool,
 ) -> (Response, bool) {
     let field = Field {
         quantity: Quantity::Fraction,
         units,
-        molar: true,
+        composition_basis: Some(basis),
         integer: None,
         role: if value.is_some() {
             ValueRole::Specified
@@ -245,8 +247,8 @@ impl Field {
         focus: bool,
         show_missing_error: bool,
     ) -> (Response, bool, bool) {
-        let symbol = if self.molar {
-            self.units.mole_fraction_symbol()
+        let symbol = if let Some(basis) = self.composition_basis {
+            self.units.composition_fraction_symbol(basis)
         } else {
             self.units.symbol(self.quantity)
         };
@@ -290,8 +292,7 @@ impl Field {
             let control = row.inner;
             let mut field_rect = control.response.rect;
             let error = control.error.or_else(|| {
-                (show_missing_error && value.is_none())
-                    .then(|| self.units.validate_mole_fraction("").unwrap_err())
+                (show_missing_error && value.is_none()).then(|| self.parse_value("").unwrap_err())
             });
             let invalid = error.is_some() || value.is_none();
             let description = if let Some(message) = error {
@@ -346,7 +347,15 @@ impl Field {
         {
             return parsed.clone();
         }
-        parse_quantity(self.units, self.quantity, self.molar, &draft.text)
+        self.parse_value(&draft.text)
+    }
+
+    fn parse_value(self, text: &str) -> Result<f64, String> {
+        match self.composition_basis {
+            Some(CompositionBasis::Mole) => self.units.validate_mole_fraction(text),
+            Some(CompositionBasis::Mass) => self.units.validate_mass_fraction(text),
+            None => self.units.validate_quantity(self.quantity, text),
+        }
     }
 
     fn text(self, si: f64) -> String {
@@ -476,11 +485,12 @@ impl Field {
             redisplayed: None,
             edited: false,
         });
-        let hint = if original.is_none() && !self.molar && placeholder.is_finite() {
-            self.text(placeholder)
-        } else {
-            String::new()
-        };
+        let hint =
+            if original.is_none() && self.composition_basis.is_none() && placeholder.is_finite() {
+                self.text(placeholder)
+            } else {
+                String::new()
+            };
         let mut output = None;
         fields::field(ui, self.role, |ui| {
             let edit = TextEdit::singleline(&mut draft.text)
@@ -542,11 +552,12 @@ impl Field {
         });
         let changed =
             draft.text != initial_text || (self.role == ValueRole::Default && draft.edited);
-        let accepting =
-            enter || adjustment.is_some() || (blurred && (original.is_some() || self.molar));
+        let accepting = enter
+            || adjustment.is_some()
+            || (blurred && (original.is_some() || self.composition_basis.is_some()));
         let dismiss = cancel
             || (enter && (!changed || draft.text.trim().is_empty()))
-            || (blurred && (!changed || (original.is_none() && !self.molar)));
+            || (blurred && (!changed || (original.is_none() && self.composition_basis.is_none())));
         let parsed = changed.then(|| self.parse(&draft));
         let mut control = Control {
             response: field.response.response,

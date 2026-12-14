@@ -205,6 +205,14 @@ allocates less space to panels in smaller windows. **View → Toggle canvas only
 (`F11`) switches between Canvas only and the previous arrangement.
 **View → Reset layout** restores Inspect.
 
+In **Properties → Property analysis**, choose a calculation supported by the
+active property package. TP can run at one point or across a temperature sweep.
+PH and PS take molar enthalpy or entropy on the package's caloric reference.
+Bubble and dew points find the saturation temperature at the specified pressure,
+and transport properties are reported for each phase. **Copy from stream** fills
+temperature, pressure and overall composition from a current solved material
+stream. The composition can be entered in mole or mass fractions.
+
 Select **Amine Package — Experimental** for a water/MEA/CO₂ project and
 open **Properties → Property analysis** to evaluate equilibrium CO₂ partial
 pressure for an apparent liquid composition. The project saves the package
@@ -325,7 +333,7 @@ same legend.
 
 Study baseline inputs and case overrides use the specified role when entered.
 An empty case cell uses the captured baseline and shows **Baseline**.
-Property analysis marks missing conditions and mole fractions as required and
+Property analysis marks missing conditions and composition fractions as required and
 tags the initial sweep sample count as a default. Its results use the
 calculated role.
 
