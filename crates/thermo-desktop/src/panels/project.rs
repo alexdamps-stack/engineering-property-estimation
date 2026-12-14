@@ -12,8 +12,9 @@ use property_packages::{
 use thermo_data::{ComponentDatabase, LiquidDatabase};
 use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
 
-use super::ProjectAction;
+use super::{ProjectAction, accessibility_bounds, finish_row, set_cell_role};
 use crate::app::commands::CommandId;
+use crate::component_display::{ComponentDisplay, component_record, formula_subscripts};
 use crate::component_picker::component_database;
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
@@ -180,14 +181,13 @@ pub(crate) fn project_properties(
     ui.add_space(SECTION_SPACE);
     match section {
         Components => {
-            let edit = ui
-                .horizontal_wrapped(|ui| {
-                    ui.add(egui::Label::new(package.components.join(", ")).wrap());
-                    let command = CommandId::EditComponents.command();
-                    command.button(ui, command.label, None)
-                })
-                .inner;
+            let command = CommandId::EditComponents.command();
+            let edit = command.button(ui, command.label, None);
             reveal_control(&edit, reveal);
+            ui.add_space(SECTION_SPACE);
+            let units = ed.display();
+            let cached = ed.package_cache.get(package);
+            component_table(ui, package, cached.built.as_ref().ok(), units);
             edit.clicked().then_some(ProjectAction::SelectionCommand(
                 CommandId::EditComponents,
                 edit,
@@ -209,6 +209,121 @@ pub(crate) fn project_properties(
             utilities.show(ui, ed);
             None
         }
+    }
+}
+
+fn component_table(
+    ui: &mut Ui,
+    selection: &PackageSelection,
+    prepared: Option<&PreparedPackage>,
+    units: UnitDisplay,
+) {
+    let masses = prepared.and_then(|prepared| {
+        let package = prepared.package();
+        let values = package.component_molar_masses_kg_mol().ok()?;
+        Some(
+            package
+                .component_ids()
+                .into_iter()
+                .zip(values)
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        )
+    });
+    let column_width = ((ui.available_width() - 48.0) / 5.0).clamp(90.0, 220.0);
+    egui::ScrollArea::horizontal()
+        .id_salt("components_table")
+        .show(ui, |ui| {
+            egui::Grid::new("components")
+                .num_columns(5)
+                .spacing([12.0, 6.0])
+                .max_col_width(column_width)
+                .striped(true)
+                .show(ui, |ui| {
+                    let headers =
+                        ["Name", "Formula", "ID", "Source", "Molar mass (g/mol)"].map(|title| {
+                            ui.add(egui::Label::new(RichText::new(title).strong()).wrap())
+                                .accessible_name(title)
+                        });
+                    for (column, header) in headers.iter().enumerate() {
+                        set_cell_role(header, Role::ColumnHeader, 0, column);
+                    }
+                    let mut rows = vec![finish_row(ui, 0, &headers)];
+                    for (index, id) in selection.components.iter().enumerate() {
+                        let component = ComponentDisplay::new(id);
+                        let mass = masses
+                            .as_ref()
+                            .and_then(|values| values.get(id.as_str()).copied())
+                            .or_else(|| catalog_molar_mass(id, selection))
+                            .map_or_else(
+                                || "Unavailable".into(),
+                                |mass| units.compact_value(1e3 * mass),
+                            );
+                        let formula = if component.formula.is_empty() {
+                            "—".into()
+                        } else {
+                            formula_subscripts(component.formula)
+                        };
+                        let values = [
+                            component.name.as_ref(),
+                            &formula,
+                            id,
+                            component.source,
+                            &mass,
+                        ];
+                        let cells: [_; 5] = std::array::from_fn(|column| {
+                            let value = values[column];
+                            let text = RichText::new(value);
+                            let text = if matches!(column, 1 | 2 | 4) {
+                                text.monospace()
+                            } else {
+                                text
+                            };
+                            ui.add(egui::Label::new(text).wrap()).accessible_name(value)
+                        });
+                        let row = index + 1;
+                        for (column, cell) in cells.iter().enumerate() {
+                            let role = if column == 0 {
+                                Role::RowHeader
+                            } else {
+                                Role::Cell
+                            };
+                            set_cell_role(cell, role, row, column);
+                            ui.ctx().accesskit_node_builder(cell.id, |node| {
+                                node.set_labelled_by(vec![headers[column].id.accesskit_id()]);
+                            });
+                        }
+                        rows.push(finish_row(ui, row, &cells));
+                    }
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_role(Role::Table);
+                        node.set_label("Project components");
+                        node.set_bounds(accessibility_bounds(ui.min_rect()));
+                        node.set_row_count(rows.len());
+                        node.set_column_count(headers.len());
+                        node.set_children(rows);
+                    });
+                });
+        });
+}
+
+fn catalog_molar_mass(id: &str, selection: &PackageSelection) -> Option<f64> {
+    if let Some(record) = component_record(id) {
+        return Some(record.molar_mass().value());
+    }
+    match id {
+        thermo_data::kcl_water::KCL_COMPONENT_ID => {
+            Some(thermo_data::kcl_water::KCL_MOLAR_MASS_KG_MOL)
+        }
+        "monoethanolamine" => thermo_data::aqueous::solvent::mea_chemistry()
+            .ok()
+            .map(|data| data.solvent_molar_masses_kg_per_mol()[1]),
+        _ => selection
+            .pseudo_components
+            .iter()
+            .find(|input| input.id == id)?
+            .component()
+            .ok()
+            .map(|component| component.molar_mass().value()),
     }
 }
 

@@ -11,6 +11,7 @@ use flowsheet_project::{Currency, InputTarget};
 use super::stream_table::write_delimited_row;
 use super::{BottomPanelAction, status_style};
 use crate::canvas::stream_full_label;
+use crate::component_display::diagnostic_component_names;
 use crate::editor::{Editor, ItemStatus};
 use crate::solve::plain_diagnostic;
 use crate::symbols::Theme;
@@ -424,7 +425,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         });
     }
     for d in diagnostics {
-        let text = diagnostic_text(ed, &d);
+        let text = diagnostic_component_names(&diagnostic_text(ed, &d));
         if let DiagnosticKind::MissingSpecification(unit, fields) = &d.kind
             && fields.len() > 1
             && let Some(source) = ed.fs.unit(*unit).filter(|unit| {

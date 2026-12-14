@@ -15,6 +15,7 @@ pub mod app;
 mod appearance;
 pub mod canvas;
 mod canvas_dialog;
+mod component_display;
 mod component_edit;
 mod component_editor;
 mod component_picker;

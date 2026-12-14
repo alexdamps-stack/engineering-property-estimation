@@ -10,6 +10,7 @@ use thermo_types::{COMPOSITION_SUM_TOLERANCE, Phase, ValidityStatus};
 
 use super::{Condition, Draft, MAX_SAMPLES, PropertyAnalysis, Report};
 use crate::app::commands::{AnalysisAction, CommandId};
+use crate::component_display::ComponentDisplay;
 use crate::dropdown::dropdown;
 use crate::panels::{
     accessibility_bounds, composition_fraction, finish_row, interaction_source, project_section,
@@ -254,8 +255,9 @@ impl Draft {
         ui.label("Enter a value for every component, including 0 for absent components.");
         inspector_grid(ui, ("analysis_composition", generation, roster)).show(ui, |ui| {
             for (index, (id, value)) in roster.iter().zip(&mut self.fractions).enumerate() {
-                let name = format!("{id} mole fraction ({symbol})");
-                let label = ui.add(Label::new(&name).wrap());
+                let component = ComponentDisplay::new(id);
+                let name = format!("{} mole fraction ({symbol})", component.name);
+                let label = ui.add(Label::new(component.label()).wrap());
                 let focus = !ui.is_sizing_pass() && self.reveal_fraction == Some(index);
                 let show_missing_error = self.attempted || self.edited_fractions.contains(id);
                 let (response, field_invalid) =
@@ -276,7 +278,10 @@ impl Draft {
                 ui.end_row();
                 if self.new_fractions.contains(id) {
                     ui.label("");
-                    ui.weak(format!("New component. Enter a mole fraction for {id}."));
+                    ui.weak(format!(
+                        "New component. Enter a mole fraction for {}.",
+                        component.name
+                    ));
                     ui.end_row();
                 }
             }
@@ -500,7 +505,8 @@ impl Report {
             ));
             for (id, fraction) in package.components.iter().zip(&self.input.fractions) {
                 ui.label(format!(
-                    "{id} · {}",
+                    "{} · {}",
+                    ComponentDisplay::new(id).label(),
                     units.value(units.si_to_display(Quantity::Fraction, *fraction))
                 ));
             }

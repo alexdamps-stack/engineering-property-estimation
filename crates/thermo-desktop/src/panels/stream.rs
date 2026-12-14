@@ -73,7 +73,7 @@ pub(super) fn stream_properties(
         }
         let result = ed.stream_presentation(id, &fps);
         if let Some(reason) = result.diagnostic {
-            ui.label(reason);
+            ui.label(crate::component_display::diagnostic_component_names(reason));
             return;
         }
         let Some(r) = result.material else {
@@ -183,8 +183,13 @@ pub(super) fn stream_properties(
                     phase_readings(ui, u, s.phases.iter().map(property), "Unavailable", stale);
                     ui.end_row();
                 }
-                for (i, c) in components.iter().enumerate() {
-                    ui.label(format!("{c} mole fraction ({})", u.mole_fraction_symbol()));
+                for (i, id) in components.iter().enumerate() {
+                    let component = crate::component_display::ComponentDisplay::new(id);
+                    ui.label(format!(
+                        "{} mole fraction ({})",
+                        component.label(),
+                        u.mole_fraction_symbol()
+                    ));
                     phase_readings(
                         ui,
                         u,

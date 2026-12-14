@@ -13,6 +13,7 @@ use super::presentation::{
 };
 use super::status_style;
 use super::stream_rows::StreamRowKey;
+use crate::component_display::{ComponentDisplay, diagnostic_component_names, formula_subscripts};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
 use crate::ui_style::{describe_specified_cell, result_cell_text};
@@ -25,10 +26,14 @@ const HEADINGS: [&str; 2] = ["Quantity", "Units"];
 /// Stream table as tab-separated text, using the visible row layout and full
 /// precision in display units.
 pub fn stream_table_tsv(ed: &mut Editor) -> String {
-    stream_table_export(ed, '\t')
+    stream_table_export(ed, '\t', false)
 }
 
-pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
+pub(crate) fn stream_table_export(
+    ed: &mut Editor,
+    separator: char,
+    use_component_ids: bool,
+) -> String {
     let fps = ed.fingerprints();
     let cols = stream_columns(ed, &fps);
     let components = component_names(ed);
@@ -52,7 +57,10 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
     }
     let has_diagnostics = cols.iter().any(|(_, c)| c.result.diagnostic.is_some());
     for row in rows {
-        let quantity = row.label();
+        let quantity = match &row {
+            StreamRowKey::Fraction(id) if use_component_ids => format!("x {id}"),
+            _ => row.label(),
+        };
         let unit = row.unit(units);
         let values = cols
             .iter()
@@ -78,12 +86,21 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
                 .chain(values.iter().map(String::as_str)),
         );
         if row == StreamRowKey::Status && has_diagnostics {
+            let diagnostics = cols
+                .iter()
+                .map(|(_, c)| {
+                    c.result
+                        .diagnostic
+                        .map(diagnostic_component_names)
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>();
             write_delimited_row(
                 &mut out,
                 separator,
                 ["Diagnostic", ""]
                     .into_iter()
-                    .chain(cols.iter().map(|(_, c)| c.result.diagnostic.unwrap_or(""))),
+                    .chain(diagnostics.iter().map(String::as_str)),
             );
         }
     }
@@ -318,8 +335,12 @@ impl TableRow {
                 TableCell { text, role }
             })
             .collect();
+        let quantity = match &key {
+            StreamRowKey::Fraction(id) => format!("x {}", ComponentDisplay::new(id).label()),
+            _ => key.label(),
+        };
         Self {
-            quantity: key.label(),
+            quantity,
             units: key.unit(units),
             key,
             values,
@@ -424,16 +445,30 @@ fn frozen_columns(
                     }
                 },
             );
-            let name = if text.text() == "–" {
-                "dimensionless"
-            } else {
-                text.text()
-            }
-            .to_owned();
+            let name = match row {
+                Some(row) if col == 0 => row.key.label(),
+                _ if text.text() == "–" => "dimensionless".into(),
+                _ => text.text().to_owned(),
+            };
             let mut cell_ui = cell_ui(ui, rect, false);
             let cell = cell_ui
                 .add(Label::new(text).truncate())
                 .accessible_name(name);
+            let cell = match row.map(|row| &row.key) {
+                Some(StreamRowKey::Fraction(id)) if col == 0 => {
+                    let component = ComponentDisplay::new(id);
+                    if !component.formula.is_empty() {
+                        cell.ctx.accesskit_node_builder(cell.id, |node| {
+                            node.set_description(format!(
+                                "Formula {}",
+                                formula_subscripts(component.formula)
+                            ));
+                        });
+                    }
+                    cell.on_hover_text(component.label())
+                }
+                _ => cell,
+            };
             move_cell_to_grid(&cell_ui);
             let role = match (index, col) {
                 (0, _) => Role::ColumnHeader,
@@ -592,7 +627,7 @@ impl ValueColumns<'_> {
                 let cell = if let Some(reason) = column.result.diagnostic
                     && !matches!(row.key, StreamRowKey::From | StreamRowKey::To)
                 {
-                    cell.on_hover_text(format!("Failed. {reason}"))
+                    cell.on_hover_text(format!("Failed. {}", diagnostic_component_names(reason)))
                 } else {
                     cell
                 };
@@ -730,7 +765,7 @@ impl StreamRowKey {
             _ => "No result",
         };
         let failure = if let Some(reason) = c.result.diagnostic {
-            format!(". {reason}")
+            format!(". {}", diagnostic_component_names(reason))
         } else if solve_failed
             && !matches!(
                 c.result.status,
@@ -747,7 +782,9 @@ impl StreamRowKey {
             Self::From | Self::To => format!("Stream {stream}, {quantity}, {value}"),
             Self::Property(_) | Self::Fraction(_) => {
                 let quantity = match self {
-                    Self::Fraction(name) => format!("Mole fraction of {name}"),
+                    Self::Fraction(id) => {
+                        format!("Mole fraction of {}", ComponentDisplay::new(id).name)
+                    }
                     _ => quantity.into(),
                 };
                 let units = if units == "–" {
@@ -886,6 +923,18 @@ mod tests {
     }
 
     #[test]
+    fn csv_uses_catalog_names_unless_component_ids_are_selected() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        ed.package.as_mut().unwrap().components[0] = "carbon-dioxide".into();
+        let names = stream_table_export(&mut ed, ',', false);
+        let ids = stream_table_export(&mut ed, ',', true);
+        assert!(names.contains("\r\nx carbon dioxide,"));
+        assert_eq!(names.replace("x carbon dioxide,", "x carbon-dioxide,"), ids);
+        assert!(stream_table_tsv(&mut ed).contains("\nx carbon dioxide\t"));
+    }
+
+    #[test]
     fn csv_keeps_precision_and_escapes_cells_for_the_chosen_separator() {
         let mut ed = Editor::default();
         ed.load_demonstration();
@@ -907,7 +956,7 @@ mod tests {
             .unwrap()
             .temperature_k = value;
         for separator in [',', ';'] {
-            let csv = stream_table_export(&mut ed, separator);
+            let csv = stream_table_export(&mut ed, separator, false);
             assert!(csv.starts_with(&format!(
                 "\u{feff}Quantity{separator}Units{separator}\"{id} · comma, semicolon; quote\"\"\nnewline\"{separator}"
             )), "{csv}");
@@ -918,15 +967,15 @@ mod tests {
         }
         let comma = crate::units::DecimalPreference::Comma.resolve();
         ed.display_options.decimal = comma;
-        let csv = stream_table_export(&mut ed, comma.csv_separator());
+        let csv = stream_table_export(&mut ed, comma.csv_separator(), false);
         assert!(csv.contains("Temperature;K;321,1234567890123;"));
-        let csv = stream_table_export(&mut ed, ',');
+        let csv = stream_table_export(&mut ed, ',', false);
         assert!(csv.contains("Temperature,K,\"321,1234567890123\","));
 
         ed.units = crate::units::DisplayUnits::ProcessMetric;
         ed.fs.rename_stream(id, "Kühlung 2 m³");
         for separator in [comma.csv_separator(), ','] {
-            let csv = stream_table_export(&mut ed, separator);
+            let csv = stream_table_export(&mut ed, separator, false);
             assert!(csv.starts_with(&format!(
                 "\u{feff}Quantity{separator}Units{separator}{id} · Kühlung 2 m³{separator}"
             )));
@@ -976,7 +1025,7 @@ mod tests {
                 3,
             );
             for separator in [';', '\t'] {
-                let export = stream_table_export(&mut ed, separator);
+                let export = stream_table_export(&mut ed, separator, false);
                 let column = export
                     .lines()
                     .next()

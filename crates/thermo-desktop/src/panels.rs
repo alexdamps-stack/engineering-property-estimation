@@ -178,6 +178,7 @@ fn draft_value(ui: &mut Ui, edit: egui::TextEdit<'_>, blank: bool, required: boo
 
 fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
     let (glyph, label, color) = status_style(ItemStatus::Warning, &Theme::for_ui(ui));
+    let warning = crate::component_display::diagnostic_component_names(warning);
     result_value(
         ui,
         RichText::new(format!("{glyph} {label} · {warning}")).color(color),
@@ -626,7 +627,15 @@ fn table_tools(ui: &mut Ui, ed: &mut Editor, tab: BottomTab) -> Option<CommandId
         egui::ComboBox::from_id_salt("stream_csv_separator")
             .selected_text("CSV")
             .width(43.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
+                let mut use_ids = csv_component_ids(ui.ctx());
+                if ui
+                    .checkbox(&mut use_ids, "Use component IDs in CSV")
+                    .changed()
+                {
+                    ui.data_mut(|data| data.insert_temp(csv_component_ids_key(), use_ids));
+                }
                 for id in CsvSeparator::ALL.map(CommandId::ExportTable) {
                     if ui.button(id.command().label).clicked() {
                         ui.close();
@@ -639,4 +648,12 @@ fn table_tools(ui: &mut Ui, ed: &mut Editor, tab: BottomTab) -> Option<CommandId
         stream_rows::rows_menu(ui, ed);
     }
     command
+}
+
+fn csv_component_ids_key() -> egui::Id {
+    egui::Id::unique("csv_component_ids")
+}
+
+pub(crate) fn csv_component_ids(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.get_temp(csv_component_ids_key()).unwrap_or_default())
 }

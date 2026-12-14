@@ -4,6 +4,7 @@ use eframe::egui::{
 use serde::{Deserialize, Serialize};
 
 use super::presentation::{StreamProperty, component_names};
+use crate::component_display::ComponentDisplay;
 use crate::editor::Editor;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,7 +24,7 @@ impl StreamRowKey {
             Self::To => "To".into(),
             Self::Status => "Status".into(),
             Self::Property(property) => property.table_label().into(),
-            Self::Fraction(name) => format!("x {name}"),
+            Self::Fraction(id) => format!("x {}", ComponentDisplay::new(id).name),
         }
     }
 }
@@ -264,7 +265,7 @@ mod tests {
         ]);
         let separator = ed.display().decimal().csv_separator();
         assert_eq!(separator, ';');
-        let csv = stream_table_export(&mut ed, separator);
+        let csv = stream_table_export(&mut ed, separator, false);
         let rows: Vec<_> = csv
             .strip_prefix('\u{feff}')
             .unwrap()

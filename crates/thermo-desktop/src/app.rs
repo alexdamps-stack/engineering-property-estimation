@@ -499,8 +499,8 @@ impl FlowsheetApp {
         }
     }
 
-    fn export_stream_table(&mut self, path: &Path, separator: char) {
-        let csv = panels::stream_table_export(&mut self.editor, separator);
+    fn export_stream_table(&mut self, path: &Path, separator: char, use_component_ids: bool) {
+        let csv = panels::stream_table_export(&mut self.editor, separator, use_component_ids);
         let result = flowsheet_project::write_atomically(path, csv.as_bytes());
         self.set_project_feedback(
             FeedbackAction::ExportStreamTable,

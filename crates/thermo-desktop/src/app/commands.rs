@@ -822,7 +822,11 @@ impl Command {
                     .save_file()
                 {
                     let preferred = app.editor.display().decimal().csv_separator();
-                    app.export_stream_table(&path, separator.character(preferred));
+                    app.export_stream_table(
+                        &path,
+                        separator.character(preferred),
+                        panels::csv_component_ids(ctx),
+                    );
                     ctx.request_repaint();
                 }
             }
