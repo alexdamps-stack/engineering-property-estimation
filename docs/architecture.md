@@ -9,6 +9,8 @@ The workspace (`crates/*`) contains the shared calculation libraries, the
   embedded component data and native homogeneous calculations: PR/PR-BM
   ([A1–A3 status](a1-a3-status.md)), GERG-2008 ([A6](a6-status.md)) and the
   NRTL excess model with a gamma–phi package ([A7](a7-status.md)).
+  The [COSMO-SAC screen](cosmo-sac-status.md) evaluates liquid activity
+  coefficients on a frozen set of PySCF profiles.
   The aqueous catalog and [binary eNRTL model](enrtl-status.md) cover
   homogeneous water with fully dissociated NaCl.
   `thermo-data` also characterises petroleum pseudo-components from assay

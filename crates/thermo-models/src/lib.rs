@@ -3,6 +3,7 @@
 //! These are homogeneous evaluators; stability and flash live in `thermo-solvers`.
 mod activity;
 pub mod aqueous_glycol;
+pub mod cosmo_sac;
 mod cubic;
 mod derivatives;
 mod dry_air;

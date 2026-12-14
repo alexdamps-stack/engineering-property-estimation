@@ -5,6 +5,17 @@
   "comparison": "abs(actual-expected) <= atol + rtol*abs(expected); reject nonfinite values",
   "reference_sets": [
     {
+      "fixture": "validation/fixtures/cosmo-sac-pyscf-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "ln_gamma": 1e-08,
+        "contact_mole_fraction": 2e-07,
+        "h_e_j_mol": 0.04
+      },
+      "domain": "Nine frozen PySCF profiles, independent cCOSMO activity and excess enthalpy references, and numerical liquid contacts",
+      "rationale": "Fixed formulation-agreement budgets for activity, a numerical temperature derivative, and two-liquid compositions. Experimental recovery accuracy is assessed separately."
+    },
+    {
       "fixture": "validation/fixtures/utility-humid-air-v1.json",
       "budget_key": "tolerances",
       "budgets": {
