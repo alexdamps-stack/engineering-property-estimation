@@ -561,6 +561,9 @@ impl Command {
                 Some("Finish reviewing the property model first.".into())
             }
             Solve => solve_disabled_reason(editor),
+            AutoSolve => editor
+                .package_solve_blocker()
+                .map(|blocker| blocker.reason()),
             CancelSolve if !editor.is_solving() => Some("No calculation is running.".into()),
             CopyTable | CopyMessages | CopyEnergyStreams | StreamRows | ExportTable(_)
                 if in_builder =>
@@ -877,7 +880,7 @@ impl Command {
             }
             Solve => app.editor.start_solve(Some(ctx.clone())),
             CancelSolve => app.editor.cancel_solve(),
-            AutoSolve => app.editor.auto_solve = !app.editor.auto_solve,
+            AutoSolve => app.editor.set_auto_solve(!app.editor.auto_solve),
             RecycleMethod(solver) => app.editor.set_recycle_solver(solver),
             Equipment => app.canvas_dialog = Some(CanvasDialog::select(trigger())),
             Components => app.open_properties_section(PropertiesSection::Components),

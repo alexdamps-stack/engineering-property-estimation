@@ -24,7 +24,7 @@ use flowsheet_project::{
 
 use crate::inventory_control::InventoryControlSession;
 use crate::model_edit::ModelChange;
-use crate::solve::{PackageCache, SolveJob, SolveOutcome};
+use crate::solve::{PackageCache, SolveJob, SolveOutcome, plain_diagnostic};
 use crate::stream_phase::StreamPhase;
 use crate::units::{DisplayOptions, DisplayUnits, UnitDisplay};
 use crate::view::{Viewport, unit_block_rect};
@@ -47,6 +47,19 @@ pub enum SolveBlocker {
     Running,
     /// A project prerequisite needs attention.
     Prerequisite(String),
+}
+
+pub(crate) enum PackageSolveBlocker {
+    Prerequisite(String),
+    AnalysisOnly(String),
+}
+
+impl PackageSolveBlocker {
+    pub(crate) fn reason(self) -> String {
+        match self {
+            Self::Prerequisite(reason) | Self::AnalysisOnly(reason) => reason,
+        }
+    }
 }
 
 /// An in-progress pointer drag on the canvas.
@@ -357,15 +370,16 @@ impl Editor {
             units: self.units,
             display_options: self.display_options,
             stream_table_rows: std::mem::take(&mut self.stream_table_rows),
-            auto_solve: self.auto_solve,
             ..Self::default()
         };
     }
 
     /// Starts an empty project with the given package.
     pub fn new_project(&mut self, package: PackageSelection) {
+        let auto_solve = self.auto_solve;
         self.clear();
         self.package = Some(package);
+        self.set_auto_solve(auto_solve);
     }
 
     pub(crate) fn display(&self) -> UnitDisplay {
@@ -791,7 +805,6 @@ impl Editor {
         let auto_solve = self.auto_solve;
         *self = Self {
             project_generation: self.project_generation.wrapping_add(1),
-            auto_solve,
             display_options: self.display_options,
             stream_table_rows: std::mem::take(&mut self.stream_table_rows),
             ..Self::default()
@@ -820,6 +833,7 @@ impl Editor {
         self.control_valve_sizing = project.control_valve_sizing;
         self.units = project.display_units;
         self.fit_requested = true;
+        self.set_auto_solve(auto_solve);
     }
 
     /// The current project, or `None` before a package is chosen.
@@ -1316,19 +1330,30 @@ impl Editor {
                 .count()
     }
 
-    pub(crate) fn package_solve_blocker(&mut self) -> Option<String> {
+    pub(crate) fn package_solve_blocker(&mut self) -> Option<PackageSolveBlocker> {
         let Some(package) = &self.package else {
-            return Some("Choose components and a property package in Properties.".into());
+            return Some(PackageSolveBlocker::Prerequisite(
+                "Choose components and a property package in Properties.".into(),
+            ));
         };
         let prepared = match &self.package_cache.get(package).built {
             Ok(prepared) => prepared,
-            Err(error) => return Some(format!("The property package cannot be built: {error}")),
+            Err(error) => {
+                return Some(PackageSolveBlocker::Prerequisite(format!(
+                    "The property package cannot be built: {}",
+                    plain_diagnostic(error)
+                )));
+            }
         };
         prepared
             .package()
             .require_flowsheet_equilibrium()
             .err()
-            .map(|error| error.to_string())
+            .map(|error| PackageSolveBlocker::AnalysisOnly(plain_diagnostic(&error.to_string())))
+    }
+
+    pub(crate) fn set_auto_solve(&mut self, enabled: bool) {
+        self.auto_solve = enabled && self.package_solve_blocker().is_none();
     }
 
     /// Why a solve cannot start now, if it cannot.
@@ -1337,6 +1362,7 @@ impl Editor {
             return Some(SolveBlocker::Running);
         }
         self.package_solve_blocker()
+            .map(PackageSolveBlocker::reason)
             .or_else(|| {
                 self.fs
                     .recycle_diagnostics()

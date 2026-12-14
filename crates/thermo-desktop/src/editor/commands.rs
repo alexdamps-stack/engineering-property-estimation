@@ -115,7 +115,11 @@ impl Editor {
         } else {
             self.fs = inputs.flowsheet;
         }
+        let package_changed = self.package != inputs.package;
         self.package = inputs.package;
+        if package_changed {
+            self.set_auto_solve(self.auto_solve);
+        }
         self.recycle_solver = inputs.recycle_solver;
         self.feeds = inputs.feeds;
         self.layout = inputs

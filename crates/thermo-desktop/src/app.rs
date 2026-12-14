@@ -235,7 +235,7 @@ impl FlowsheetApp {
                 self.reaction_editor = panels::ReactionEditor::default();
                 self.editor.new_project(package);
                 self.editor.units = self.preferences.units.default_set;
-                self.editor.auto_solve = self.preferences.auto_solve;
+                self.editor.set_auto_solve(self.preferences.auto_solve);
                 self.project_setup = None;
                 self.component_editor = None;
                 self.model_editor = None;
@@ -1025,7 +1025,7 @@ impl FlowsheetApp {
                             },
                         );
                         self.editor.units = self.preferences.units.default_set;
-                        self.editor.auto_solve = self.preferences.auto_solve;
+                        self.editor.set_auto_solve(self.preferences.auto_solve);
                         self.project_setup = None;
                         self.select_workspace_tab(WorkspaceTab::Flowsheet);
                         dialog_focus::restore(ui.ctx(), self.project_setup_opener.take());
@@ -1355,9 +1355,15 @@ impl FlowsheetApp {
             self.reveal_target = Some(Selection::Unit(unit));
         }
         let palette_enabled = !dialog_open && !self.inventory_control_open;
+        let analysis_only = match ed.package_solve_blocker() {
+            Some(crate::editor::PackageSolveBlocker::AnalysisOnly(reason)) => Some(reason),
+            _ => None,
+        };
         let mut insert = None;
         self.workspace_layout.show_palette(ui, |ui| {
-            insert = self.palette.show(ui, palette_enabled);
+            insert = self
+                .palette
+                .show(ui, palette_enabled, analysis_only.as_deref());
         });
         if let Some(kind) = insert {
             CommandId::Insert(kind).command().execute(self, ctx, None);
@@ -1388,6 +1394,24 @@ impl FlowsheetApp {
         let show_minimap = self.minimap_visible();
         let canvas_response = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
+                if analysis_only.is_some() {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("This property package supports property analysis only.");
+                            let button = ui.add_enabled(
+                                palette_enabled,
+                                egui::Button::new("Open property analysis"),
+                            );
+                            Theme::for_ui(ui).focus_outline(ui, &button, -2.0);
+                            if button.clicked() {
+                                CommandId::Workbench(commands::Workbench::PropertyAnalysis)
+                                    .command()
+                                    .execute(self, ctx, Some(button.id));
+                                ctx.request_repaint();
+                            }
+                        });
+                    });
+                }
                 let (response, menu, connection_error) = canvas::show_revealing(
                     ui,
                     &mut self.editor,

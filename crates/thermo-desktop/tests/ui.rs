@@ -2112,6 +2112,110 @@ fn local_catalog_failures_keep_builtin_components_available() {
 }
 
 #[test]
+fn screening_package_keeps_drafting_available_with_auto_solve_off() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_project::{PackageChoice, PackageSelection, Project};
+
+    let package = PackageSelection::default_for(
+        PackageChoice::Amine,
+        ["water", "monoethanolamine", "carbon-dioxide"]
+            .map(str::to_owned)
+            .into(),
+        "",
+    );
+    let project = Project::new(package);
+    for theme in ThemePreset::ALL {
+        let mut storage = LayoutStorage(BTreeMap::from([
+            ("desktop_theme_v1".into(), format!("{theme:?}")),
+            ("desktop_behaviour_v1".into(), "true".into()),
+        ]));
+        let app = FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        let mut h = harness(app, theme.base());
+        h.get_by_label("Auto-solve").click_accesskit();
+        h.run();
+        assert!(h.state().editor().auto_solve);
+        h.state_mut().editor_mut().load_project(project.clone());
+        h.run();
+        assert!(!h.state().editor().auto_solve);
+
+        let solve = h.get_by_label("Solve (F5)");
+        assert!(solve.accesskit_node().is_disabled());
+        let reason = solve
+            .accesskit_node()
+            .data()
+            .description()
+            .unwrap()
+            .to_owned();
+        assert!(reason.contains("provides CO₂ partial-pressure screening only"));
+        assert!(!reason.starts_with("unsupported:"));
+        let auto = h.get_by_label("Auto-solve");
+        assert!(auto.accesskit_node().is_disabled());
+        assert_eq!(
+            auto.accesskit_node().data().description(),
+            Some(reason.as_str())
+        );
+        assert_eq!(auto.accesskit_node().data().toggled(), Some(Toggled::False));
+        auto.click();
+        h.run();
+        key(&mut h, Key::F5);
+        assert!(!h.state().editor().is_solving());
+        assert!(!h.state().editor().auto_solve);
+
+        open_menu_path(&mut h, &["Flowsheet"]);
+        let menu = h.get_by_role_and_label(Role::Menu, "Flowsheet");
+        let auto = menu.get_by_role_and_label(Role::MenuItemCheckBox, "Auto-solve after edits");
+        assert!(auto.accesskit_node().is_disabled());
+        assert_eq!(
+            auto.accesskit_node().data().description(),
+            Some(reason.as_str())
+        );
+        assert_eq!(auto.accesskit_node().data().toggled(), Some(Toggled::False));
+        auto.click();
+        h.run();
+        assert!(!h.state().editor().auto_solve);
+        key(&mut h, Key::Escape);
+
+        h.get_by_label(&format!("! {reason}"));
+        h.get_by_label("This property package supports property analysis only.");
+        let feed = h.get_by_role_and_label(Role::Button, "Feed");
+        assert!(!feed.accesskit_node().is_disabled());
+        assert_eq!(
+            feed.accesskit_node().data().description(),
+            Some(format!("Drawn only. {reason}").as_str())
+        );
+        feed.focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        unit_of_kind(&h, UnitKind::Feed);
+        let recent = h.get_by_role_and_label(Role::Button, "Recent Feed");
+        assert!(!recent.accesskit_node().is_disabled());
+        assert_eq!(
+            recent.accesskit_node().data().description(),
+            Some(format!("Drawn only. {reason}").as_str())
+        );
+
+        if theme == ThemePreset::DarkClassic {
+            h.event(Event::PointerGone);
+            h.run();
+            check_snapshot(&mut h, "screening_package_dark");
+        }
+        h.get_by_role_and_label(Role::Button, "Open property analysis")
+            .focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.get_by_role_and_label(Role::TabPanel, "Property analysis")
+            .get_by_label("Experimental CO₂ partial-pressure screening");
+        eframe::App::save(h.state_mut(), &mut storage);
+        assert_eq!(
+            storage.0.get("desktop_behaviour_v1").map(String::as_str),
+            Some("true")
+        );
+    }
+}
+
+#[test]
 fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
