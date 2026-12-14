@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::Ordering};
 
-use egui::{ComboBox, Context, Grid, Id, ScrollArea, TextEdit, Ui, Window};
+use egui::{ComboBox, Context, Grid, Id, ScrollArea, TextEdit, Ui};
 use engineering_desktop_style::{fields, theme::ValueRole};
 use flowsheet_project::SpreadsheetCsvDialect;
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
@@ -194,10 +194,8 @@ impl Studies {
         let escape_pressed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
         let size = ctx.content_rect().size();
         let height = (size.y - 32.0).max(0.0);
-        let window = Window::new(title)
-            .open(&mut open)
+        let window = crate::ui_style::tool_window(ctx, title, &mut open)
             .enabled(enabled)
-            .collapsible(false)
             .resizable(egui::Vec2b::new(true, false))
             .default_width((size.x - 24.0).clamp(120.0, 730.0))
             .default_height(height)
@@ -212,10 +210,9 @@ impl Studies {
         }
         if let Some(window) = window {
             dialog_focus::name_window(ctx, window.response.id, title);
-            if window.inner.as_ref().is_some_and(egui::Response::clicked)
-                || enabled
-                    && !text_edit_owned_escape
-                    && dialog_focus::window_escape(ctx, window.response.layer_id, popup_was_open)
+            if enabled
+                && !text_edit_owned_escape
+                && dialog_focus::window_escape(ctx, window.response.layer_id, popup_was_open)
             {
                 open = false;
             } else if enabled
@@ -226,9 +223,9 @@ impl Studies {
                             .and_then(|id| ctx.read_response(id))
                             .is_some_and(|response| response.layer_id == window.response.layer_id)))
                 && ctx.memory(|mem| mem.focused().is_none())
-                && let Some(close) = window.inner
+                && let Some(action) = window.inner
             {
-                close.request_focus();
+                action.request_focus();
             }
         }
         if !open {
@@ -260,7 +257,7 @@ impl Studies {
     fn content(&mut self, ui: &mut Ui, editor: &mut Editor) -> egui::Response {
         self.sync_project(editor);
         let running = self.job.is_some();
-        let close = ui
+        let action = ui
             .horizontal_wrapped(|ui| {
                 let primary = if running {
                     StudyAction::Cancel
@@ -275,13 +272,21 @@ impl Studies {
                 };
                 let primary_button = self.action_button(ui, editor, primary);
                 let open = self.action_button(ui, editor, StudyAction::Open);
+                let mut initial = if primary_button.enabled() {
+                    primary_button
+                } else {
+                    open
+                };
                 if primary == StudyAction::Resume {
                     self.action_button(ui, editor, StudyAction::Run);
                 } else if !running && self.run.as_ref().is_some_and(Run::is_ordered) {
                     self.action_button(ui, editor, StudyAction::Resume);
                 }
                 if self.run.is_some() {
-                    self.action_button(ui, editor, StudyAction::Export);
+                    let export = self.action_button(ui, editor, StudyAction::Export);
+                    if !initial.enabled() && export.enabled() {
+                        initial = export;
+                    }
                     let format = self.csv_format.unwrap_or_else(|| {
                         if editor.display().decimal().csv_separator() == ';' {
                             SpreadsheetCsvDialect::SemicolonComma
@@ -311,18 +316,10 @@ impl Studies {
                     name_control(ui, &picker.response, "Study CSV format".into());
                 }
                 if let Some(run) = &mut self.run {
-                    run.plot_picker(ui, editor.display());
+                    run.plot_picker(ui, editor.display().absolute_pressure());
                 }
-                let close = ui.button("Close study window");
-                let first = if primary_button.enabled() {
-                    &primary_button
-                } else if open.enabled() {
-                    &open
-                } else {
-                    &close
-                };
-                self.focus.initial(ui, first);
-                close
+                self.focus.initial(ui, &initial);
+                initial
             })
             .inner;
         ui.separator();
@@ -346,7 +343,7 @@ impl Studies {
                     });
                 } else {
                     egui::CollapsingHeader::new("Recent study runs").show(ui, |ui| {
-                        self.show_recent(ui);
+                        self.show_recent(ui, editor.display().absolute_pressure());
                     });
                     self.show_setup(ui, editor);
                 }
@@ -354,7 +351,7 @@ impl Studies {
                     run.show(ui, editor, self.job.is_some(), &mut self.error);
                 }
             });
-        close
+        action
     }
 
     fn show_setup(&mut self, ui: &mut Ui, editor: &mut Editor) {
@@ -370,10 +367,11 @@ impl Studies {
                     ui.selectable_value(&mut self.property, true, "Properties");
                 });
                 let property = self.property;
+                let units = editor.display().absolute_pressure();
                 if property {
-                    self.property_setup(ui, editor.display());
+                    self.property_setup(ui, units);
                 } else {
-                    self.flowsheet_draft.flowsheet_setup(ui, editor);
+                    self.flowsheet_draft.flowsheet_setup(ui, editor, units);
                 }
                 let draft = if property {
                     &mut self.property_draft
@@ -381,14 +379,14 @@ impl Studies {
                     &mut self.flowsheet_draft
                 };
                 let mode = draft.study_mode(property);
-                draft.show_plan(ui, mode, (!property).then_some(&*editor), editor.display());
+                draft.show_plan(ui, mode, (!property).then_some(&*editor), units);
                 if let Err(reason) = self.validated_plan(editor) {
                     ui.label(reason);
                 }
             });
     }
 
-    fn show_recent(&mut self, ui: &mut Ui) {
+    fn show_recent(&mut self, ui: &mut Ui, units: UnitDisplay) {
         let recent = self
             .recent
             .get_or_insert_with(|| recent::discover(self.recent_limit));
@@ -398,11 +396,12 @@ impl Studies {
         }
         for entry in &recent.entries {
             ui.push_id(&entry.path, |ui| {
-                let open = ui.button(&entry.title);
+                let title = entry.title(units);
+                let open = ui.button(&title);
                 name_control(
                     ui,
                     &open,
-                    format!("Open {} · {} · {}", entry.title, entry.details, entry.state),
+                    format!("Open {title} · {} · {}", entry.details, entry.state),
                 );
                 if open.clicked() {
                     selected = Some(entry.path.clone());
@@ -528,7 +527,7 @@ impl Studies {
             }
             StudyAction::Export => {
                 if let Some(run) = &self.run {
-                    let units = editor.display();
+                    let units = editor.display().absolute_pressure();
                     let decimal = match self.csv_format {
                         None => units.decimal(),
                         Some(SpreadsheetCsvDialect::CommaDot) => DecimalPreference::Dot.resolve(),
@@ -609,7 +608,10 @@ impl Studies {
         if draft.outputs.is_empty() {
             return Err("Add at least one output.".into());
         }
-        let rows = draft.rows((!self.property).then_some(editor), editor.display())?;
+        let rows = draft.rows(
+            (!self.property).then_some(editor),
+            editor.display().absolute_pressure(),
+        )?;
         draft.timeout_seconds()?;
         execution::check_selection(selection, self.property)?;
         let package = editor
@@ -787,8 +789,7 @@ impl Draft {
         });
     }
 
-    fn flowsheet_setup(&mut self, ui: &mut Ui, editor: &Editor) {
-        let units = editor.display();
+    fn flowsheet_setup(&mut self, ui: &mut Ui, editor: &Editor, units: UnitDisplay) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.ordered, false, "Independent points");
             ui.selectable_value(&mut self.ordered, true, "Ordered continuation");
@@ -864,9 +865,10 @@ impl Draft {
                     for (key, label) in [
                         (Output::StreamFlow(id), "Molar flow"),
                         (Output::StreamTemperature(id), "Temperature"),
-                        (Output::StreamPressure(id), units.pressure_label()),
+                        (Output::StreamPressure(id), "Absolute pressure"),
                     ] {
-                        self.offer_output(ui, key, label);
+                        let label = quantity_label(label, key.quantity(), units);
+                        self.offer_output(ui, key, &label);
                     }
                     if let Some(package) = &editor.package {
                         ui.menu_button("Mole fraction", |ui| {
@@ -874,7 +876,7 @@ impl Draft {
                                 self.offer_output(
                                     ui,
                                     Output::StreamFraction(id, component.clone()),
-                                    component,
+                                    &format!("{component} ({})", units.mole_fraction_symbol()),
                                 );
                             }
                         });
@@ -885,7 +887,11 @@ impl Draft {
                 self.offer_output(ui, Output::RecycleResidual, "Recycle closure residual");
                 for unit in editor.fs.units() {
                     ui.menu_button(&unit.name, |ui| {
-                        self.offer_output(ui, Output::Duty(unit.id.0), "Duty");
+                        self.offer_output(
+                            ui,
+                            Output::Duty(unit.id.0),
+                            &format!("Duty ({})", units.symbol(Quantity::Duty)),
+                        );
                         if let Some((_, Some(id))) = unit.spec.reaction_set()
                             && let Some(set) = editor.fs.reactions().sets().get(&id)
                         {
@@ -895,7 +901,11 @@ impl Draft {
                                     self.offer_output(
                                         ui,
                                         Output::ReactionExtent(unit.id.0, id.0),
-                                        &format!("{} extent", reaction.name),
+                                        &format!(
+                                            "{} extent ({})",
+                                            reaction.name,
+                                            units.symbol(Quantity::MolarFlow)
+                                        ),
                                     );
                                 }
                             }
@@ -1324,11 +1334,9 @@ mod tests {
                 DecimalPreference::Comma.resolve(),
                 4,
             ),
-        };
-        for (field, text) in [
-            (Field::Temperature, "26,85"),
-            (Field::Pressure, "50,0 kPa(a)"),
-        ] {
+        }
+        .absolute_pressure();
+        for (field, text) in [(Field::Temperature, "26,85"), (Field::Pressure, "0,5")] {
             let mut cell = QuantityText::default();
             cell.text = text.into();
             cell.parse_edit(units, field.quantity(), false);
@@ -1341,7 +1349,7 @@ mod tests {
         }
         let values = vec![vec![Some(300.0), Some(50_000.0)]];
         assert_eq!(draft.rows(None, units).unwrap(), values);
-        assert_eq!(units.si_to_display(Quantity::Pressure, 50_000.0), -0.5);
+        assert_eq!(units.symbol(Quantity::Pressure), "bar(a)");
 
         let mut editor = Editor::default();
         editor.load_demonstration();
@@ -1371,13 +1379,14 @@ mod tests {
             "26,85"
         );
         let pressure = input_value(&editor.fs, bindings[1].key).unwrap();
-        assert_eq!(units.si_to_display(Quantity::Pressure, pressure), -0.5);
+        assert_eq!(pressure, 50_000.0);
 
         let si = UnitDisplay::from(DisplayUnits::Si);
         for input in &mut draft.inputs {
             input.cells[0].redisplay(si, input.key.field().quantity());
         }
         assert_eq!(draft.inputs[0].cells[0].text, "300");
+        assert_eq!(draft.inputs[1].cells[0].text, "50000");
         assert_eq!(draft.rows(None, si).unwrap(), values);
         let field = &mut draft.inputs[0].cells[0];
         field.text = "baseline".into();
@@ -1494,7 +1503,7 @@ mod tests {
         assert_eq!(h.get_by_label("Cancel study").rect(), cancel_rect);
         assert_eq!(h.get_by_label("Output to plot").rect(), plot_rect);
 
-        h.get_by_label("Close study window").click_accesskit();
+        h.get_by_label("Close window").click_accesskit();
         h.run_steps(3);
         assert!(!h.state().0.open);
         assert!(!cancel.load(Ordering::Acquire));

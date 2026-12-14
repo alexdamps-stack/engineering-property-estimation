@@ -11,9 +11,20 @@ pub(super) struct Recent {
 
 pub(super) struct Entry {
     pub path: PathBuf,
-    pub title: String,
+    input: Option<Binding<Input>>,
+    captured: String,
     pub details: String,
     pub state: String,
+}
+
+impl Entry {
+    pub fn title(&self, units: UnitDisplay) -> String {
+        let name = self.input.as_ref().map_or_else(
+            || "Study".into(),
+            |input| quantity_label(&input.label, input.key.field().quantity(), units),
+        );
+        format!("{name} · {}", self.captured)
+    }
 }
 
 pub(super) fn discover(limit: usize) -> Recent {
@@ -52,10 +63,6 @@ fn discover_in(root: &Path, limit: usize) -> Recent {
         .map(|(stamp, _, path)| match Run::load(&path) {
             Ok(run) => {
                 let manifest = run.manifest();
-                let name = manifest
-                    .inputs
-                    .first()
-                    .map_or("Study", |input| &input.label);
                 let source = manifest
                     .source_project
                     .as_deref()
@@ -68,7 +75,8 @@ fn discover_in(root: &Path, limit: usize) -> Recent {
                     .unwrap_or_else(|| "Ready to resume.".into());
                 Entry {
                     path,
-                    title: format!("{name} · {}", capture_time(manifest.captured_at, stamp)),
+                    input: manifest.inputs.first().cloned(),
+                    captured: capture_time(manifest.captured_at, stamp),
                     details: format!(
                         "{source} · {} · {recorded}/{total} points recorded",
                         manifest.mode.label()
@@ -78,12 +86,10 @@ fn discover_in(root: &Path, limit: usize) -> Recent {
             }
             Err(error) => Entry {
                 path,
-                title: format!(
-                    "Study · {}",
-                    capture_time(
-                        u64::try_from(stamp / 1_000_000_000).unwrap_or(u64::MAX),
-                        stamp
-                    )
+                input: None,
+                captured: capture_time(
+                    u64::try_from(stamp / 1_000_000_000).unwrap_or(u64::MAX),
+                    stamp,
                 ),
                 details: "Saved study could not be inspected.".into(),
                 state: error,
@@ -209,8 +215,8 @@ mod tests {
         assert_eq!(first.path, newer.join(MANIFEST));
         assert!(
             first
-                .title
-                .contains("Temperature (K) · 1970-01-01 00:00:02.000 UTC")
+                .title(crate::units::DisplayUnits::ProcessMetric.into())
+                .contains("Temperature (°C) · 1970-01-01 00:00:02.000 UTC")
         );
         assert_eq!(
             first.details,

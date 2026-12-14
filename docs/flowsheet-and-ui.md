@@ -351,6 +351,30 @@ calculated role.
   such as specifications, placement and connections. **Edit** also offers
   cut, copy, paste, duplicate, delete, and rename.
 
+#### Dialogs and tool windows
+
+Use a modal for revisions and tasks that need a decision before work can
+continue. Use a movable, non-modal window for tools used alongside the
+flowsheet, such as **Sensitivity and case studies**, **PI inventory study**,
+and worksheets. Give each a sentence-case title in the top header. A modal
+uses a left-aligned heading and shows navigation beneath it. Tool windows
+center the title in the title bar and place the close button (×) at the right.
+
+Put a modal's primary action at the right of a fixed footer, with **Close**
+or **Cancel** at the left. Place tool commands such as **Run study** and
+**Replace cells from CSV** in the controls above the results or grid,
+alongside related secondary commands. Keep actions on a single result or
+cell next to that item. Use the title-bar button as the tool window's close
+control. Escape closes the focused window after any open menu or active
+editor handles it. Closing returns focus to the control that opened the
+window when it is still available.
+
+Keep the revision modal at the same size as users move between screens.
+Fit it to the viewport and scroll the body while keeping the footer visible.
+Give non-modal tools a default size suited to their content and the viewport.
+Users can move and resize them where the layout allows. Scroll content that
+exceeds the available space.
+
 ### 4.5 Preferences, language, and number format
 
 Open **File → Preferences…** (`Ctrl+,`). Appearance and number settings are
@@ -391,7 +415,9 @@ serial mode. The study **Concurrent workers** setting controls how many
 independent study points can run at once.
 
 Study setup and results use the project's display units, unit overrides and
-decimal preference. Results and plots use the configured significant figures.
+decimal preference. Study pressures are absolute. If the pressure override
+is bar(g), the study displays those pressures in bar(a). Results and plots
+use the configured significant figures.
 Study CSV identifies the display units and writes full-precision values with
 comma fields and decimal dots or semicolon fields and decimal commas. Saved
 study inputs and results use SI.

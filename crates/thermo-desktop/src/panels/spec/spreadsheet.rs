@@ -303,53 +303,38 @@ pub(crate) fn execute_command(
 
 pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let window_id = window_id(id);
-    let mut expanded = ui.data_mut(|data| data.get_temp::<bool>(window_id).unwrap_or(false));
+    let mut expanded = ui.data(|data| data.get_temp::<bool>(window_id).unwrap_or(false));
     let entering_id = window_id.with("entering");
     let mut entering = ui.data(|data| data.get_temp::<bool>(entering_id).unwrap_or(false));
     let was_expanded = expanded;
-    let tag = ed.fs.unit(id).expect("sheet").name.clone();
-    let opener = ui.button(if expanded {
-        "Close worksheet window"
-    } else {
-        WorksheetAction::Open.label()
-    });
+    let opener = ui.add_enabled(!expanded, Button::new(WorksheetAction::Open.label()));
     if opener.clicked() {
-        if expanded {
-            expanded = false;
-        } else {
-            execute_command(ed, ui.ctx(), id, WorksheetAction::Open);
-            expanded = true;
-            entering = true;
-        }
+        execute_command(ed, ui.ctx(), id, WorksheetAction::Open);
+        expanded = true;
+        entering = true;
     }
     if expanded {
         let view = ui.ctx().content_rect();
         let size = vec2(1300.0, 625.0).min(view.size() - vec2(32.0, 32.0));
-        let mut back = false;
+        let tag = &ed.fs.unit(id).expect("sheet").name;
+        let title = format!("Worksheet {tag}");
         let popup_was_open = egui::Popup::is_any_open(ui.ctx());
-        let window = egui::Window::new(&tag)
+        let window = crate::ui_style::tool_window(ui.ctx(), &title, &mut expanded)
             .id(window_id)
-            .open(&mut expanded)
             .default_size(size)
             .default_pos(view.center() - size / 2.0)
-            .collapsible(false)
             .vscroll(true)
             .show(ui.ctx(), |ui| {
-                let back_button = ui.button("Back to flowsheet");
-                dialog_focus::initial(ui, &back_button, &mut entering);
-                back = back_button.clicked();
-                worksheet_panel(ui, ed, id, true);
+                worksheet_panel(ui, ed, id, true, &mut entering)
             });
         if let Some(window) = window {
-            dialog_focus::name_window(ui.ctx(), window.response.id, &format!("Worksheet {tag}"));
-            if back
-                || dialog_focus::window_escape(ui.ctx(), window.response.layer_id, popup_was_open)
-            {
+            dialog_focus::name_window(ui.ctx(), window.response.id, &title);
+            if dialog_focus::window_escape(ui.ctx(), window.response.layer_id, popup_was_open) {
                 expanded = false;
             }
         }
     } else {
-        worksheet_panel(ui, ed, id, false);
+        worksheet_panel(ui, ed, id, false, &mut false);
     }
     if was_expanded && !expanded {
         dialog_focus::restore(ui.ctx(), Some(opener.id));
@@ -361,7 +346,7 @@ pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     show_csv_dialog(ui, ed, id);
 }
 
-fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
+fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool, entering: &mut bool) {
     let input = |ed: &Editor| {
         SpreadsheetSpec::of(&ed.fs.unit(id).expect("sheet").spec)
             .unwrap()
@@ -381,11 +366,13 @@ fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
         ] {
             let command = CommandId::Worksheet(action).command();
             let reason = worksheet_reason(ed, id, action);
-            if command
+            let button = command
                 .button(ui, command.label, reason.as_deref())
-                .on_hover_text(help)
-                .clicked()
-            {
+                .on_hover_text(help);
+            if button.enabled() {
+                dialog_focus::initial(ui, &button, entering);
+            }
+            if button.clicked() {
                 execute_command(ed, ui.ctx(), id, action);
             }
         }

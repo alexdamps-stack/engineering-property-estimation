@@ -379,6 +379,9 @@ fn pi_inventory_study_names_and_returns_focus_to_the_tools_menu() {
         node.data().max_numeric_value(),
         Some(study.spec().full_scale_inventory_mol.mol())
     );
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "pi_inventory_study_dark");
     key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
     assert!(
         h.get_by_role_and_label(Role::SpinButton, "Setpoint (mol)")
@@ -4373,7 +4376,7 @@ fn case_study_window_enters_and_returns_focus_from_tools_and_search() {
     h.run();
     key(&mut h, Key::Escape);
     h.get_by_role_and_label(Role::Dialog, title);
-    assert!(h.get_by_label("Close study window").is_focused());
+    assert!(h.get_by_label(open).is_focused());
     key(&mut h, Key::Escape);
     assert!(h.query_by_role_and_label(Role::Dialog, title).is_none());
     assert!(
@@ -4402,6 +4405,16 @@ fn case_study_window_enters_and_returns_focus_from_tools_and_search() {
     key(&mut h, Key::Escape);
     assert!(h.query_by_role_and_label(Role::Dialog, title).is_none());
     assert!(h.get_by_role_and_label(Role::Pane, canvas).is_focused());
+
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_role_and_label(Role::MenuItem, launcher).click();
+    h.run();
+    h.get_by_role_and_label(Role::Dialog, title)
+        .get_by_role_and_label(Role::Button, "Close window")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(h.query_by_role_and_label(Role::Dialog, title).is_none());
 }
 
 #[test]
@@ -4478,7 +4491,7 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
             ("desktop_theme_v1".into(), format!("{theme:?}")),
             (
                 "desktop_units_and_numbers_v1".into(),
-                "(overrides: {temperature: si, pressure: bar_gauge}, decimal: Comma)".into(),
+                "(overrides: {pressure: bar_gauge}, decimal: Comma)".into(),
             ),
         ]));
         let app = FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
@@ -4510,10 +4523,10 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
             let field = h.get_by_role_and_label(Role::TextInput, name);
             assert_eq!(field.accesskit_node().data().value(), Some(expected));
         };
-        let temperature = "Temperature (K)";
-        let pressure = "Gauge pressure (bar(g))";
-        type_value(&mut h, temperature, "300,25 K");
-        type_value(&mut h, pressure, "1,5 bar(g)");
+        let temperature = "Temperature (°C)";
+        let pressure = "Absolute pressure (bar(a))";
+        type_value(&mut h, temperature, "27,1");
+        type_value(&mut h, pressure, "1,5");
         let components = h
             .state()
             .editor()
@@ -4531,14 +4544,14 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         }
         choose(&mut h, "Add input…", temperature);
         choose(&mut h, "Add output…", "Molar enthalpy (kJ/kmol)");
-        type_value(&mut h, "Start", "300,25 K");
-        type_value(&mut h, "End", "320,5 K");
+        type_value(&mut h, "Start", "27,1");
+        type_value(&mut h, "End", "47,35");
         h.get_by_label("5 planned points");
-        h.get_by_label("Remove input Temperature (K)")
+        h.get_by_label("Remove input Temperature (°C)")
             .click_accesskit();
         h.run();
         choose(&mut h, "Add input…", pressure);
-        h.get_by_label("Grid input · Gauge pressure (bar(g))");
+        h.get_by_label("Grid input · Absolute pressure (bar(a))");
         assert_value(&h, "Start", "");
         assert_value(&h, "End", "");
         h.get_by_label("Enter a finite number for Grid start.");
@@ -4550,17 +4563,17 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         h.run();
         h.get_by_label("Add case").click_accesskit();
         h.run();
-        type_value(&mut h, "Case 1 · Gauge pressure (bar(g))", "1,5 bar(g)");
-        type_value(&mut h, "Case 1 · Temperature (K)", "300,25 K");
-        type_value(&mut h, "Case 2 · Temperature (K)", "320,5 K");
-        h.get_by_label("Remove input Gauge pressure (bar(g))")
+        type_value(&mut h, "Case 1 · Absolute pressure (bar(a))", "1,5");
+        type_value(&mut h, "Case 1 · Temperature (°C)", "27,1");
+        type_value(&mut h, "Case 2 · Temperature (°C)", "47,35");
+        h.get_by_label("Remove input Absolute pressure (bar(a))")
             .click_accesskit();
         h.run();
         choose(&mut h, "Add input…", pressure);
-        assert_value(&h, "Case 1 · Temperature (K)", "300,25 K");
-        assert_value(&h, "Case 2 · Temperature (K)", "320,5 K");
-        assert_value(&h, "Case 1 · Gauge pressure (bar(g))", "");
-        assert_value(&h, "Case 2 · Gauge pressure (bar(g))", "");
+        assert_value(&h, "Case 1 · Temperature (°C)", "27,1");
+        assert_value(&h, "Case 2 · Temperature (°C)", "47,35");
+        assert_value(&h, "Case 1 · Absolute pressure (bar(a))", "");
+        assert_value(&h, "Case 2 · Absolute pressure (bar(a))", "");
         h.get_by_label("2 planned points");
         h.get_by_label("Add case").click_accesskit();
         h.run();
@@ -4569,7 +4582,7 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         assert!(!run.accesskit_node().is_disabled());
         assert!(h.ctx.content_rect().contains_rect(run.rect()));
         let dialog = h.get_by_role_and_label(Role::Dialog, "Sensitivity and case studies");
-        let last = dialog.get_by_role_and_label(Role::TextInput, "Case 3 · Temperature (K)");
+        let last = dialog.get_by_role_and_label(Role::TextInput, "Case 3 · Temperature (°C)");
         assert!(dialog.rect().contains_rect(last.rect()));
         assert_eq!(
             last.accesskit_node().data().description(),
@@ -4577,7 +4590,7 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         );
         assert_eq!(
             dialog
-                .get_by_role_and_label(Role::TextInput, "Case 1 · Temperature (K)")
+                .get_by_role_and_label(Role::TextInput, "Case 1 · Temperature (°C)")
                 .accesskit_node()
                 .data()
                 .description(),
@@ -4589,6 +4602,12 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
             h.run();
             check_snapshot(&mut h, "study_case_inputs_dark");
         }
+        h.state_mut().editor_mut().units = thermo_desktop::units::DisplayUnits::Si;
+        h.run();
+        assert_value(&h, "Temperature (K)", "300,25");
+        assert_value(&h, "Absolute pressure (bar(a))", "1,5");
+        assert_value(&h, "Case 1 · Temperature (K)", "300,25");
+        assert_value(&h, "Case 2 · Temperature (K)", "320,5");
     }
 }
 
@@ -5005,7 +5024,7 @@ fn specialist_actions_use_search_and_selected_target_menus() {
     key(&mut h, Key::Enter);
     h.run();
     assert!(
-        h.get_by_role_and_label(Role::Button, "Back to flowsheet")
+        h.get_by_role_and_label(Role::Button, "Replace cells from CSV…")
             .is_focused()
     );
     key(&mut h, Key::Escape);
@@ -6305,16 +6324,19 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
     h.get_by_label("Open worksheet").focus();
     h.run();
     key(&mut h, Key::Enter);
-    let name = &h.state().editor().fs.unit(sheet).unwrap().name;
+    let title = format!(
+        "Worksheet {}",
+        h.state().editor().fs.unit(sheet).unwrap().name
+    );
     assert!(
-        h.get_by_role_and_label(egui::accesskit::Role::Dialog, &format!("Worksheet {name}"))
-            .get_by_label("Back to flowsheet")
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, &title)
+            .get_by_label("Replace cells from CSV…")
             .is_focused()
     );
     key(&mut h, Key::Escape);
     assert!(h.get_by_label("Open worksheet").is_focused());
     key(&mut h, Key::Enter);
-    h.get_by_label("Close worksheet window");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, &title);
     for key in ["Aa Text", "123 Number", "fx Formula", "link Bound value"] {
         h.get_by_label(key);
     }
@@ -6331,7 +6353,15 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
         h.event(Event::Text(expression.into()));
         h.run();
     }
-    h.get_by_label("Back to flowsheet").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, &title)
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Close window")
+        .focus();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "worksheet_window_dark");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, &title)
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Close window")
+        .click();
     h.run();
     h.get_by_label("Solve (F5)").click();
     h.step();
@@ -6420,7 +6450,7 @@ fn worksheet_grid_announces_cells_and_moves_focus_between_grid_and_editor() {
     assert!(h.get_by_role_and_label(Role::TextInput, "B1").is_focused());
     key(&mut h, Key::Escape);
     assert!(h.get_by_label("Cell B1, Division by zero").is_focused());
-    h.get_by_label("Back to flowsheet");
+    h.get_by_role_and_label(Role::Button, "Close window");
 
     for _ in 0..7 {
         key(&mut h, Key::ArrowRight);

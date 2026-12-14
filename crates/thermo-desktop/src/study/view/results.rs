@@ -312,7 +312,7 @@ impl Run {
         if !running && let Some(reason) = self.resume_reason() {
             ui.label(reason);
         }
-        let units = editor.display();
+        let units = editor.display().absolute_pressure();
         let (input_labels, output_labels) = self.labels(units);
         if let Some(output) = self.plot {
             self.show_plot(ui, output, units, &input_labels, &output_labels[output]);
@@ -503,7 +503,7 @@ impl Run {
             }
             Capture::Matching | Capture::Property => {}
         }
-        let units = editor.display();
+        let units = editor.display().absolute_pressure();
         for ((binding, captured), requested) in
             self.manifest.inputs.iter().zip(input_values).zip(values)
         {
@@ -889,10 +889,16 @@ mod tests {
                     key: Input::Property(Field::Temperature),
                     label: "Temperature (K)".into(),
                 }],
-                outputs: vec![Binding {
-                    key: Output::RecycleResidual,
-                    label: "Recycle closure residual (scaled)".into(),
-                }],
+                outputs: vec![
+                    Binding {
+                        key: Output::RecycleResidual,
+                        label: "Recycle closure residual (scaled)".into(),
+                    },
+                    Binding {
+                        key: Output::StreamPressure(1),
+                        label: "Stream 1 · Absolute pressure (Pa)".into(),
+                    },
+                ],
                 rows: vec![vec![Some(273.15)], vec![Some(275.65)], vec![Some(283.15)]],
                 grid: Some(true),
                 timeout_seconds: 30,
@@ -905,7 +911,7 @@ mod tests {
             0,
             Point {
                 applied: vec![273.15],
-                outputs: vec![Some(value)],
+                outputs: vec![Some(value), Some(150_000.0)],
                 attempts: vec![Attempt {
                     status: Status::Solved,
                     elapsed_ms: 0,
@@ -927,7 +933,16 @@ mod tests {
                 }],
             },
         );
-        let units = UnitDisplay::from(crate::units::DisplayUnits::ProcessMetric);
+        use crate::units::{DisplayOptions, DisplayUnits, UnitOverride};
+        let mut editor = Editor::default();
+        editor.units = DisplayUnits::ProcessMetric;
+        editor.display_options = DisplayOptions::new(
+            &std::collections::BTreeMap::from([(Quantity::Pressure, UnitOverride::BarGauge)]),
+            100_000.0,
+            DecimalPreference::Dot.resolve(),
+            5,
+        );
+        let units = editor.display().absolute_pressure();
         let xs = run.sweep_axis(units).unwrap();
         assert_eq!(xs, [0.0, 2.5, 10.0]);
         assert_eq!(axis_position(xs[1], (xs[0], xs[2])), 0.25);
@@ -935,10 +950,17 @@ mod tests {
         let comma = run.csv(units, DecimalPreference::Comma.resolve());
         assert!(dot.contains("Requested Temperature (°C),Applied Temperature (°C)"));
         assert!(comma.contains("Requested Temperature (°C);Applied Temperature (°C)"));
-        assert!(dot.contains(&format!(",{value}\r\n")) || dot.contains(&format!(",{value}\n")));
+        assert!(dot.contains("Stream 1 · Absolute pressure (bar(a))"));
+        let readings = format!(",{value},1.5");
+        assert!(dot.lines().any(|row| row.ends_with(&readings)));
         assert!(comma.contains(&format!(";{}", value.to_string().replace('.', ","))));
         assert!(comma.contains("2;Solve failed;"));
         assert!(comma.contains(";2,5;;"));
+        let table = Harness::builder().build_ui(|ui| {
+            run.show(ui, &mut editor, false, &mut None);
+        });
+        table.get_by_label("Point 1, Stream 1 · Absolute pressure (bar(a)): 1.5000");
+        drop(table);
 
         let (inputs, outputs) = run.labels(units);
         let grid_chart = Harness::builder().build_ui(|ui| {

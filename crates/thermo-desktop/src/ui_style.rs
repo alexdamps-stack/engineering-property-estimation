@@ -15,6 +15,17 @@ pub(crate) const NARROW_INSPECTOR_WIDTH: f32 = 260.0;
 
 pub(crate) use engineering_desktop_style::{density, install, short_workspace};
 
+pub(crate) fn tool_window<'a>(
+    ctx: &egui::Context,
+    title: impl egui::IntoAtoms<'a>,
+    open: &'a mut bool,
+) -> egui::Window<'a> {
+    egui::Window::new(title)
+        .open(open)
+        .collapsible(false)
+        .max_size(ctx.content_rect().size())
+}
+
 /// Numeric results use the value-role ink and weight without field borders.
 pub(crate) fn result_cell_text(ui: &Ui, value: &str, role: ValueRole) -> RichText {
     let text = if role == ValueRole::Specified {

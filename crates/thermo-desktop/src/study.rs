@@ -215,17 +215,6 @@ fn quantity_label(label: &str, quantity: Quantity, units: UnitDisplay) -> String
         Quantity::Fraction => units.mole_fraction_symbol(),
         _ => units.symbol(quantity),
     };
-    let label = if quantity == Quantity::Pressure && units.pressure_label() == "Gauge pressure" {
-        if let Some(prefix) = label.strip_suffix("Absolute pressure") {
-            format!("{prefix}Gauge pressure")
-        } else if let Some(prefix) = label.strip_suffix("absolute pressure") {
-            format!("{prefix}gauge pressure")
-        } else {
-            label.into()
-        }
-    } else {
-        label.into()
-    };
     format!("{label} ({symbol})")
 }
 
