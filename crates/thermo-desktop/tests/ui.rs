@@ -2114,6 +2114,7 @@ fn local_catalog_failures_keep_builtin_components_available() {
 #[test]
 fn screening_package_keeps_drafting_available_with_auto_solve_off() {
     use egui::accesskit::{Role, Toggled};
+    use egui_kittest::SnapshotResults;
     use egui_kittest::kittest::NodeT;
     use engineering_desktop_style::theme::ThemePreset;
     use flowsheet_project::{PackageChoice, PackageSelection, Project};
@@ -2126,6 +2127,7 @@ fn screening_package_keeps_drafting_available_with_auto_solve_off() {
         "",
     );
     let project = Project::new(package);
+    let mut snapshots = SnapshotResults::new();
     for theme in ThemePreset::ALL {
         let mut storage = LayoutStorage(BTreeMap::from([
             ("desktop_theme_v1".into(), format!("{theme:?}")),
@@ -2196,10 +2198,16 @@ fn screening_package_keeps_drafting_available_with_auto_solve_off() {
             Some(format!("Drawn only. {reason}").as_str())
         );
 
-        if theme == ThemePreset::DarkClassic {
+        let snapshot = match theme {
+            ThemePreset::LightClassic => Some("screening_package_light"),
+            ThemePreset::DarkClassic => Some("screening_package_dark"),
+            _ => None,
+        };
+        if let Some(snapshot) = snapshot {
             h.event(Event::PointerGone);
             h.run();
-            check_snapshot(&mut h, "screening_package_dark");
+            check_snapshot(&mut h, snapshot);
+            snapshots.extend_harness(&mut h);
         }
         h.get_by_role_and_label(Role::Button, "Open property analysis")
             .focus();
@@ -2213,6 +2221,7 @@ fn screening_package_keeps_drafting_available_with_auto_solve_off() {
             Some("true")
         );
     }
+    snapshots.unwrap();
 }
 
 #[test]

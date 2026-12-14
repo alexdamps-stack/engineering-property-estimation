@@ -1395,22 +1395,25 @@ impl FlowsheetApp {
         let canvas_response = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
                 if analysis_only.is_some() {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("This property package supports property analysis only.");
-                            let button = ui.add_enabled(
-                                palette_enabled,
-                                egui::Button::new("Open property analysis"),
-                            );
-                            Theme::for_ui(ui).focus_outline(ui, &button, -2.0);
-                            if button.clicked() {
-                                CommandId::Workbench(commands::Workbench::PropertyAnalysis)
-                                    .command()
-                                    .execute(self, ctx, Some(button.id));
-                                ctx.request_repaint();
-                            }
+                    egui::Frame::group(ui.style())
+                        .fill(ui.visuals().panel_fill)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("This property package supports property analysis only.");
+                                let button = ui.add_enabled(
+                                    palette_enabled,
+                                    egui::Button::new("Open property analysis"),
+                                );
+                                Theme::for_ui(ui).focus_outline(ui, &button, -2.0);
+                                if button.clicked() {
+                                    CommandId::Workbench(commands::Workbench::PropertyAnalysis)
+                                        .command()
+                                        .execute(self, ctx, Some(button.id));
+                                    ctx.request_repaint();
+                                }
+                            });
                         });
-                    });
                 }
                 let (response, menu, connection_error) = canvas::show_revealing(
                     ui,
