@@ -35,6 +35,7 @@ mod simple_logical;
 mod solids;
 pub(super) mod spreadsheet;
 pub(super) mod user_unit;
+pub(super) mod vessel_sizing;
 pub(super) use simple_logical::{adjustable_quantity, difference_quantity, measurement_quantity};
 
 /// Match a diagnostic's specification name against the controls that actually
@@ -451,7 +452,7 @@ fn vessel_thermal_fields(
 
 /// A row of radio buttons; returns the newly chosen index if it changed.
 pub(super) fn choice(ui: &mut Ui, label: &str, current: usize, options: &[&str]) -> Option<usize> {
-    named_choice(ui, label, label, current, options)
+    named_choice(ui, label, label, current, options, ValueRole::Specified)
 }
 
 fn named_choice(
@@ -460,6 +461,7 @@ fn named_choice(
     name: &str,
     current: usize,
     options: &[&str],
+    role: ValueRole,
 ) -> Option<usize> {
     let caption = ui.label(label);
     let mut picked = current;
@@ -478,14 +480,24 @@ fn named_choice(
                 node.set_labelled_by(vec![caption.id.accesskit_id()]);
             });
             for (i, text) in options.iter().enumerate() {
-                let radio = if i == picked {
-                    use engineering_desktop_style::{fields, semibold, theme::ValueRole};
-                    let radio = ui.radio_value(&mut picked, i, semibold(ui, *text));
-                    fields::describe(ui, &radio, ValueRole::Specified, None);
-                    radio
-                } else {
-                    ui.radio_value(&mut picked, i, *text)
+                let radio = match (i == current, role) {
+                    (true, ValueRole::Required) => {
+                        fields::field(ui, role, |ui| ui.radio_value(&mut picked, i, *text))
+                    }
+                    (true, _) => {
+                        let radio = ui.radio_value(
+                            &mut picked,
+                            i,
+                            engineering_desktop_style::semibold(ui, *text),
+                        );
+                        fields::describe(ui, &radio, role, None);
+                        radio
+                    }
+                    (false, _) => ui.radio_value(&mut picked, i, *text),
                 };
+                if i == current && role == ValueRole::Required {
+                    FieldLookup::record_names(ui, label, name, &radio);
+                }
                 if radio.gained_focus() {
                     ui.scroll_to_rect_animation(
                         radio.rect.union(caption.rect),
@@ -501,8 +513,12 @@ fn named_choice(
 }
 
 pub(super) fn note_row(ui: &mut Ui, text: &str) {
+    notice_row(ui, RichText::new(text).small().weak());
+}
+
+fn notice_row(ui: &mut Ui, text: RichText) {
     ui.label("");
-    ui.label(RichText::new(text).small().weak());
+    super::inspector::wrapped_note(ui, text);
     ui.end_row();
 }
 
@@ -1010,12 +1026,11 @@ fn drawn_only_note(ui: &mut Ui, kind: UnitKind) {
             .issue()
             .map_or_else(String::new, |n| format!(" (#{n})"));
         let warning = Theme::for_ui(ui).warning;
-        ui.label("");
-        ui.label(
+        notice_row(
+            ui,
             RichText::new(format!("Not calculated: {kind} {reason}{issue}."))
                 .small()
                 .color(warning),
         );
-        ui.end_row();
     }
 }

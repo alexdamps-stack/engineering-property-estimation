@@ -13,6 +13,7 @@ use flowsheet_core::units::simple_logical::{
 };
 
 use super::spreadsheet;
+use crate::panels::inspector::wrapped_note;
 use crate::symbols::Theme;
 use crate::units::UnitDisplay;
 
@@ -102,7 +103,10 @@ eq Q = rad * (T_source^4 - T_wall^4)
 eq Q = UA * (T_wall - T_in)";
 
 fn equation_form(ui: &mut Ui, model: &mut EquationModelSpec) {
-    ui.label("Define outlet pressure, temperature or duty with named expressions. Add unknowns and equations to solve them together.");
+    wrapped_note(
+        ui,
+        "Define outlet pressure, temperature or duty with named expressions. Add unknowns and equations to solve them together.",
+    );
     ui.menu_button("Load model example", |ui| {
         for (label, source) in [
             ("Temperature offset", TEMPERATURE_OFFSET),
@@ -117,7 +121,13 @@ fn equation_form(ui: &mut Ui, model: &mut EquationModelSpec) {
     .response
     .on_hover_text("Replace the model text with an editable example.");
     let label = ui.label("Model equations");
-    ui.small("Use SI units and decimal points (1.5). p_out is absolute pressure in Pa.");
+    wrapped_note(
+        ui,
+        egui::RichText::new(
+            "Use SI units and decimal points (1.5). p_out is absolute pressure in Pa.",
+        )
+        .small(),
+    );
     let role = if model.source.trim().is_empty() {
         ValueRole::Required
     } else {
@@ -144,19 +154,22 @@ fn equation_form(ui: &mut Ui, model: &mut EquationModelSpec) {
         ui.colored_label(crate::symbols::Theme::for_ui(ui).error, error);
     }
     ui.collapsing("Equation syntax and units", |ui| {
-        ui.label("One statement per line. Use # for comments. Declare names before use.");
+        wrapped_note(ui, "One statement per line. Use # for comments. Declare names before use.");
         ui.monospace("param delta_T = 30");
         ui.monospace("let T_out = T_in + delta_T");
         ui.monospace("unknown x = 1");
         ui.monospace("eq x^2 = 4");
-        ui.label("Operators +, -, *, / and ^. Functions abs, exp, ln and sqrt.");
-        ui.label("Inlet values in SI\nT_in (K), p_in (Pa absolute), n_in (mol/s), m_in (kg/s), h_in (J/mol).");
-        ui.label("Use p_out (Pa absolute), T_out (K) or Q (W into the unit). Choose at most one thermal output. Omitting both gives an adiabatic outlet.");
+        wrapped_note(ui, "Operators +, -, *, / and ^. Functions abs, exp, ln and sqrt.");
+        wrapped_note(ui, "Inlet values in SI\nT_in (K), p_in (Pa absolute), n_in (mol/s), m_in (kg/s), h_in (J/mol).");
+        wrapped_note(ui, "Use p_out (Pa absolute), T_out (K) or Q (W into the unit). Choose at most one thermal output. Omitting both gives an adiabatic outlet.");
     });
 }
 
 fn custom_form(ui: &mut Ui, spec: &mut CustomUnitSpec, fs: &Flowsheet) {
-    ui.label("One material inlet and outlet. Flow and composition carry through. Duty is positive into the unit.");
+    wrapped_note(
+        ui,
+        "One material inlet and outlet. Flow and composition carry through. Duty is positive into the unit.",
+    );
     ui.strong("Output mappings");
     let pressure_cell = cell_choice(
         ui,
@@ -290,7 +303,10 @@ fn cell_choice(
 }
 
 fn calculator_form(ui: &mut Ui, spec: &mut CalculatorSpec, fs: &Flowsheet) {
-    ui.label("Calculator runs before the units it writes to. Clear each fixed target value before mapping a cell to it.");
+    wrapped_note(
+        ui,
+        "Calculator runs before the units it writes to. Clear each fixed target value before mapping a cell to it.",
+    );
     spreadsheet::form(ui, &mut spec.sheet, fs, false, None);
     ui.separator();
     ui.strong("Process specification writes");

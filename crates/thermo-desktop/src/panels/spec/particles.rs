@@ -52,7 +52,10 @@ pub(in crate::panels) fn populations(
     u: UnitDisplay,
     components: &[String],
 ) {
-    ui.label("Carrier flow excludes retained liquid. Use zero for a particle-only feed.");
+    super::super::inspector::wrapped_note(
+        ui,
+        "Carrier flow excludes retained liquid. Use zero for a particle-only feed.",
+    );
     let issues: Vec<_> = feed
         .issues()
         .into_iter()

@@ -1,4 +1,4 @@
-use eframe::egui::{CollapsingHeader, Ui};
+use eframe::egui::{CollapsingHeader, RichText, Ui};
 use engineering_desktop_style::theme::ValueRole;
 use flowsheet_core::UnitId;
 use flowsheet_project::{
@@ -6,6 +6,7 @@ use flowsheet_project::{
 };
 
 use super::{quantity_readout_with, result_warning};
+use crate::panels::inspector::wrapped_note;
 use crate::panels::spec::opt_field;
 use crate::units::{Quantity, UnitDisplay};
 use crate::{dropdown::value_dropdown, editor::Editor, ui_style::inspector_grid};
@@ -48,8 +49,8 @@ pub(super) fn show(ui: &mut Ui, ed: &mut Editor, reactor: UnitId) {
             opt_field(ui, "Working-volume margin", &mut inputs.margin_fraction, Quantity::DutyMargin, units);
         });
         ui.data_mut(|data| data.insert_temp(id, inputs.clone()));
-        ui.weak("The sizing inputs are kept for this session only.");
-        ui.label("Single-phase fluid at outlet conditions. Working volume excludes vessel allowances and does not establish reaction time.");
+        wrapped_note(ui, RichText::new("The sizing inputs are kept for this session only.").weak());
+        wrapped_note(ui, "Single-phase fluid at outlet conditions. Working volume excludes vessel allowances and does not establish reaction time.");
         let Some(basis) = inputs.basis else {
             return;
         };

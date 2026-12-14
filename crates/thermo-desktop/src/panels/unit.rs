@@ -3,7 +3,11 @@
 
 mod heater_sizing;
 
-use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
+use eframe::egui::{
+    self, Response, RichText, Ui, UiBuilder,
+    accesskit::{Live, Role},
+    style::ScrollAnimation,
+};
 use engineering_desktop_style::theme::ValueRole;
 use flowsheet_core::units::columns::DistillationSizingResult;
 use flowsheet_core::units::columns::ShortcutTraySizing;
@@ -37,6 +41,7 @@ use super::reaction::{Chemistry, extent_form, inerts_form, set_picker, yields_fo
 use super::spec::{
     DefaultFields, FieldLookup, adjustable_quantity, columns, difference_quantity,
     measurement_quantity, opt_field, port_counts, quantity_edit, spec_form, spreadsheet, user_unit,
+    vessel_sizing,
 };
 use super::{
     ProjectAction, numeric_readout, result_value, result_warning, stale_notice, status_style,
@@ -652,8 +657,14 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
     editor
 }
 
-fn quantity_readout(ui: &mut Ui, units: UnitDisplay, q: Quantity, si: f64, stale: bool) {
-    quantity_readout_with(ui, units, q, si, stale, UnitDisplay::value);
+fn quantity_readout(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    q: Quantity,
+    si: f64,
+    stale: bool,
+) -> Response {
+    quantity_readout_with(ui, units, q, si, stale, UnitDisplay::value)
 }
 
 fn quantity_readout_with(
@@ -663,7 +674,7 @@ fn quantity_readout_with(
     si: f64,
     stale: bool,
     format: fn(UnitDisplay, f64) -> String,
-) {
+) -> Response {
     let value = units.si_to_display(q, si);
     let symbol = units.symbol(q);
     let response = numeric_readout(ui, format(units, value), symbol, stale);
@@ -676,7 +687,9 @@ fn quantity_readout_with(
                 node.set_description(format!("Calculated. {full}"));
             }
         });
-        response.on_hover_text(full);
+        response.on_hover_text(full)
+    } else {
+        response
     }
 }
 
@@ -786,6 +799,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         }
         let unit = ed.fs.unit(id);
         let kind = unit.map(|x| x.kind);
+        let sizing_ready = unit.is_some_and(|unit| vessel_sizing::missing_fields(&unit.spec).is_empty());
         let Some(r) = ed.unit_result_values(id, status) else {
             if status == ItemStatus::Stale {
                 ui.label("Solve again to calculate values for the updated components.");
@@ -1042,7 +1056,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     quantity_readout(ui, u, Quantity::Duty, reaction.standard_reaction_enthalpy_w, stale);
                     ui.end_row();
                 }
-                if let Some(sizing) = &r.yield_reactor_sizing {
+                if sizing_ready && let Some(sizing) = &r.yield_reactor_sizing {
                     match sizing {
                         YieldReactorSizingResult::Estimated(v) => {
                             let basis = match v.basis {
@@ -1082,10 +1096,10 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 if let Some(m) = &r.rotating {
                     rotating_rows(ui, u, stale, m);
                 }
-                if let Some(sizing) = &r.decanter_sizing {
+                if sizing_ready && let Some(sizing) = &r.decanter_sizing {
                     decanter_sizing_rows(ui, u, stale, sizing);
                 }
-                if let Some(sizing) = &r.tank_sizing {
+                if sizing_ready && let Some(sizing) = &r.tank_sizing {
                     tank_sizing_rows(ui, u, stale, sizing);
                 }
                 if let Some(sizing) = &r.control_valve_sizing {
@@ -1119,7 +1133,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     quantity_readout(ui, u, Quantity::Pressure, relief.critical_back_pressure_pa, stale);
                     ui.end_row();
                 }
-                if let Some(sizing) = &r.separator_sizing {
+                if sizing_ready && let Some(sizing) = &r.separator_sizing {
                     separator_sizing_rows(ui, u, stale, sizing);
                 }
                 if let Some(sizing) = &r.fired_heater_sizing {
@@ -1530,46 +1544,6 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     quantity_readout(ui, u, Quantity::Duty, e.duty_w, st);
                     ui.end_row();
                 }
-                // Outlet summary of every connected material outlet.
-                if kind.is_some() {
-                    for (i, port) in ports.iter().enumerate() {
-                        if port.direction != PortDirection::Outlet
-                            || port.medium != PortMedium::Material
-                        {
-                            continue;
-                        }
-                        let Some(s) = ed.fs.stream_at(PortRef::new(id, i)) else {
-                            continue;
-                        };
-                        let result = ed.stream_presentation(s.id, fps);
-                        let Some(status) = result.status else {
-                            continue;
-                        };
-                        let st = status == ItemStatus::Stale;
-                        result_value(ui, format!("{} ({})", port.label(), s.name), st);
-                        if let Some(readout) = material_readout(&result) {
-                            ui.vertical(|ui| {
-                                for &property in readout.properties {
-                                    if let Some(value) = property.si_value(readout.material) {
-                                        quantity_readout(ui, u, property.quantity(), value, st);
-                                    }
-                                }
-                                if let Some(detail) = readout.detail {
-                                    result_value(ui, RichText::new(detail).weak(), st);
-                                }
-                            });
-                        } else {
-                            let (_, label, color) = status_style(status, &theme);
-                            ui.vertical(|ui| {
-                                ui.colored_label(color, label);
-                                if let Some(reason) = result.diagnostic {
-                                    ui.label(reason);
-                                }
-                            });
-                        }
-                        ui.end_row();
-                    }
-                }
                 if let Some(audit) = &r.audit_residuals {
                     ui.label("Audit residuals");
                     ui.label("Out minus In");
@@ -1665,7 +1639,10 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 ui.end_row();
             });
         }
-        if let Some(sizing) = &r.conversion_reactor_sizing {
+        if let Some(unit) = unit {
+            material_outlet_results(ui, ed, unit, fps);
+        }
+        if sizing_ready && let Some(sizing) = &r.conversion_reactor_sizing {
             ui.collapsing("FEL volume estimate", |ui| match sizing {
                 Ok(estimate) => conversion_sizing_results(ui, id, u, estimate, stale),
                 Err(message) => result_warning(ui, message, stale),
@@ -1707,6 +1684,58 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             super::pump_sizing::panel(ui, ed, id, status, fps);
         }
     });
+}
+
+fn material_outlet_results(ui: &mut Ui, ed: &Editor, unit: &Unit, fps: &Fingerprints) {
+    let units = ed.display();
+    for (i, port) in unit.ports().iter().enumerate() {
+        if port.direction != PortDirection::Outlet || port.medium != PortMedium::Material {
+            continue;
+        }
+        let Some(stream) = ed.fs.stream_at(PortRef::new(unit.id, i)) else {
+            continue;
+        };
+        let result = ed.stream_presentation(stream.id, fps);
+        let Some(status) = result.status else {
+            continue;
+        };
+        let stale = status == ItemStatus::Stale;
+        let tag = crate::canvas::stream_tag_name(&ed.fs, stream);
+        ui.scope_builder(
+            UiBuilder::new()
+                .id_salt(("outlet results", stream.id))
+                .accessibility_role(Role::Group)
+                .accessibility_label(tag.clone()),
+            |ui| {
+                result_value(
+                    ui,
+                    RichText::new(format!("{tag} · {}", port.label())).strong(),
+                    stale,
+                );
+                if let Some(readout) = material_readout(&result) {
+                    inspector_grid(ui, "properties").show(ui, |ui| {
+                        for &property in readout.properties {
+                            if let Some(value) = property.si_value(readout.material) {
+                                let caption = ui.label(readout.label(property));
+                                quantity_readout(ui, units, property.quantity(), value, stale)
+                                    .labelled_by(caption.id);
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    if let Some(detail) = readout.detail {
+                        result_value(ui, RichText::new(detail).weak(), stale);
+                    }
+                } else {
+                    let (_, label, color) = status_style(status, &Theme::for_ui(ui));
+                    ui.colored_label(color, label);
+                    if let Some(reason) = result.diagnostic {
+                        ui.label(reason);
+                    }
+                }
+            },
+        );
+    }
 }
 
 fn conversion_sizing_results(

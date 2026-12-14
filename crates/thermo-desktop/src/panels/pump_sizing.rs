@@ -2,6 +2,7 @@ use eframe::egui::{self, Ui};
 use flowsheet_core::UnitId;
 use flowsheet_project::{Fingerprints, PumpSizingBasis};
 
+use super::inspector::wrapped_note;
 use super::{draft_value, numeric_readout, result_warning};
 use crate::editor::{Editor, ItemStatus};
 use crate::ui_style::inspector_grid;
@@ -50,7 +51,7 @@ pub(super) fn panel(ui: &mut Ui, ed: &Editor, id: UnitId, status: ItemStatus, fp
             return;
         };
         let decimal = ed.display().decimal();
-        ui.label("Preliminary liquid duty point and direct-coupled driver output. Inputs are temporary.");
+        wrapped_note(ui, "Preliminary liquid duty point and direct-coupled driver output. Inputs are temporary.");
         let key = ui.make_persistent_id(("pump_sizing_inputs", ed.project_generation, id));
         let mut inputs = ui.data(|data| data.get_temp::<Inputs>(key)).unwrap_or_default();
         inspector_grid(ui, ("pump_sizing_basis", id)).show(ui, |ui| {
@@ -74,7 +75,7 @@ pub(super) fn panel(ui: &mut Ui, ed: &Editor, id: UnitId, status: ItemStatus, fp
         let estimate = match estimate {
             Ok(estimate) => estimate,
             Err(message) => {
-                ui.label(message);
+                wrapped_note(ui, message);
                 return;
             }
         };
@@ -100,12 +101,12 @@ pub(super) fn panel(ui: &mut Ui, ed: &Editor, id: UnitId, status: ItemStatus, fp
             }
         });
         ui.label(format!("Inlet density basis: {}", estimate.inlet_density_basis));
-        ui.label("The NPSH estimate uses inlet and bubble pressures. Use a vendor value at the same duty and suction datum.");
+        wrapped_note(ui, "The NPSH estimate uses inlet and bubble pressures. Use a vendor value at the same duty and suction datum.");
         if let Err(reason) = estimate.npsh_available_m {
             result_warning(ui, &format!("Inlet NPSH: {reason}"), false);
         }
         if let Some(note) = estimate.npsh_margin_note {
-            ui.label(note);
+            wrapped_note(ui, note);
         }
     });
 }
