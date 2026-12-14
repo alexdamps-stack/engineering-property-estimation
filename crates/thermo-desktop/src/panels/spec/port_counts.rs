@@ -41,7 +41,7 @@ pub(in crate::panels) fn begin(ui: &Ui, editor: &Editor, unit: &Unit) {
                 if stream.id != conflict.stream {
                     return None;
                 }
-                conflict.stream_tag.clone_from(&stream.name);
+                conflict.stream_tag = crate::canvas::stream_full_label(&editor.fs, stream);
                 Some(conflict)
             });
         data.insert_temp(
@@ -74,7 +74,7 @@ pub(in crate::panels) fn finish(
                     port,
                     port_label: spec.label(),
                     stream: stream.id,
-                    stream_tag: stream.name.clone(),
+                    stream_tag: crate::canvas::stream_full_label(&editor.fs, stream),
                 }),
             _ => None,
         };

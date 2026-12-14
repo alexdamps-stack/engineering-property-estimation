@@ -8,7 +8,6 @@ use super::presentation::{
     StreamProperty, component_names, dry_mass_share, duty_text, fraction_value,
 };
 use super::{ProjectAction, result_value, result_warning, stale_notice};
-use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::ui_style::section_heading;
 use crate::units::{Quantity, UnitDisplay, format_quantity, particle_bounds};
@@ -34,10 +33,6 @@ pub(super) fn stream_properties(
 ) -> Option<ProjectAction> {
     let stream = ed.fs.stream(id).cloned()?;
     let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
-    let tag = stream_tag_name(&ed.fs, &stream);
-    if tag != stream.name {
-        ui.label(format!("Canvas tag {tag}"));
-    }
     if energy {
         return energy_stream_properties(ui, ed, &stream);
     }
@@ -217,8 +212,12 @@ pub(super) fn stream_properties(
                         u.decimal().format(format!("{:.2e}", r.max_scaled_residual))
                     ));
                     for (id, residual) in &r.tears {
+                        let label = ed.fs.stream(StreamId(*id)).map_or_else(
+                            || format!("S{id}"),
+                            |stream| crate::canvas::stream_full_label(&ed.fs, stream),
+                        );
                         ui.label(format!(
-                            "Tear S{id}: {}",
+                            "Tear {label}: {}",
                             u.decimal().format(format!("{residual:.2e}"))
                         ));
                     }

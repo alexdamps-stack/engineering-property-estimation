@@ -3,12 +3,14 @@
 use eframe::egui::{Color32, RichText, ScrollArea, TextFormat, TextStyle, Ui, text::LayoutJob};
 use flowsheet_core::units::simple_logical::module_assembly::ModuleTarget;
 use flowsheet_core::{
-    CalculationStatus, DiagnosticKind, ParticleField, RecycleSolver, SpecProblem, StreamId, UnitId,
+    CalculationStatus, Diagnostic, DiagnosticKind, ParticleField, PortMedium, PortRef,
+    RecycleSolver, SpecProblem, StreamId, UnitId,
 };
 use flowsheet_project::{Currency, InputTarget};
 
 use super::stream_table::write_delimited_row;
 use super::{BottomPanelAction, status_style};
+use crate::canvas::stream_full_label;
 use crate::editor::{Editor, ItemStatus};
 use crate::solve::plain_diagnostic;
 use crate::symbols::Theme;
@@ -269,16 +271,66 @@ fn tear_links(ed: &Editor, ids: impl Iterator<Item = StreamId>) -> Vec<(StreamId
         let stream = ed.fs.stream(id);
         (
             id,
-            stream.map_or_else(|| id.to_string(), |stream| stream.name.clone()),
+            stream.map_or_else(
+                || id.to_string(),
+                |stream| stream_full_label(&ed.fs, stream),
+            ),
             stream.is_some(),
         )
     })
     .collect()
 }
 
+fn diagnostic_text(ed: &Editor, diagnostic: &Diagnostic) -> String {
+    let stream = match diagnostic.kind {
+        DiagnosticKind::EnergyOverspecified(id)
+        | DiagnosticKind::EnergyUnderspecified(id)
+        | DiagnosticKind::EnergyAgainstFlow(id) => ed.fs.stream(id).map(|stream| (stream, false)),
+        DiagnosticKind::InvalidSpecification(id, issue)
+            if issue.problem == SpecProblem::NotAvailableForKind =>
+        {
+            ed.fs.unit(id).and_then(|unit| {
+                unit.ports().iter().enumerate().find_map(|(index, port)| {
+                    if port.medium == PortMedium::Energy
+                        && port.name == issue.field
+                        && port.unavailable_reason.is_some()
+                    {
+                        ed.fs
+                            .stream_at(PortRef::new(id, index))
+                            .map(|stream| (stream, true))
+                    } else {
+                        None
+                    }
+                })
+            })
+        }
+        _ => None,
+    };
+    let Some((stream, disconnect)) = stream else {
+        return diagnostic.message.clone();
+    };
+    let label = stream_full_label(&ed.fs, stream);
+    if disconnect {
+        diagnostic.message.replacen(
+            &format!("Disconnect energy stream {} from the ", stream.name),
+            &format!("Disconnect energy stream {label} from the "),
+            1,
+        )
+    } else {
+        diagnostic
+            .message
+            .strip_prefix(&format!("Energy stream {}:", stream.name))
+            .map_or_else(
+                || diagnostic.message.clone(),
+                |detail| format!("Energy stream {label}:{detail}"),
+            )
+    }
+}
+
 pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     let mut out = Vec::new();
     let fps = ed.fingerprints();
+    let diagnostics = ed.fs.recycle_diagnostics();
     if ed
         .failure
         .as_ref()
@@ -322,9 +374,23 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             .unit
             .and_then(|id| ed.fs.unit(id))
             .map_or_else(String::new, |unit| format!("{}: ", unit.name));
-        let mut text = match f.message.strip_prefix(&prefix) {
+        let detail = f
+            .message
+            .split('\n')
+            .map(|line| {
+                diagnostics
+                    .iter()
+                    .find(|diagnostic| diagnostic.message == line)
+                    .map_or_else(
+                        || line.to_owned(),
+                        |diagnostic| diagnostic_text(ed, diagnostic),
+                    )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut text = match detail.strip_prefix(&prefix) {
             Some(detail) => format!("Solve failed: {prefix}{}", plain_diagnostic(detail)),
-            None => format!("Solve failed: {}", plain_diagnostic(&f.message)),
+            None => format!("Solve failed: {}", plain_diagnostic(&detail)),
         };
         let mut tears = Vec::new();
         if let Some(recycle) = &f.recycle {
@@ -357,7 +423,8 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             text: blocker.reason(),
         });
     }
-    for d in ed.fs.recycle_diagnostics() {
+    for d in diagnostics {
+        let text = diagnostic_text(ed, &d);
         if let DiagnosticKind::MissingSpecification(unit, fields) = &d.kind
             && fields.len() > 1
             && let Some(source) = ed.fs.unit(*unit).filter(|unit| {
@@ -428,7 +495,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
-            text: d.message,
+            text,
         });
     }
     // Drawn-only units (A17 palette items without a calculation yet) are

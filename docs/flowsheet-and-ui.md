@@ -264,6 +264,9 @@ and expected solve result. Use **Save as** to keep an editable project file.
 - **Messages** shows errors, warnings, and missing inputs, with filters for
   each. The recycle message records the requested and final methods, early
   closure and fallbacks when applicable, and links to the tear streams by tag.
+- When a stream's canvas tag differs from its full name, its table header,
+  inspector title, connection links and Messages show both, for example
+  “S6 · separator_vapor”. Copy and CSV exports keep the same label.
 - **Energy streams** lists duty and utility service, including the effective
   utility profile where applicable.
 - **Stream table** shows streams as columns and quantities as rows. Quantity
@@ -415,10 +418,9 @@ state is unavailable.
 Use **View → Stream overlay** to color solved material streams by absolute pressure, temperature or phase. The pressure and temperature legends show the range of current results in the active display units. Stale, failed and unavailable results use status marks.
 
 Use **View → Specified inputs** or search for **Specified inputs** with
-**Ctrl+K**. The overlay outlines feeds with entered conditions, energy sources
-with entered duties, and the streams leaving those boundaries. It works before
-solving and can be combined with a stream result overlay. It starts off and its
-setting is remembered across sessions.
+**Ctrl+K**. A solid outline marks feeds and equipment that have specified inputs.
+It works before solving and can be combined with a stream result overlay. It
+starts off and its setting is remembered across sessions.
 
 Use **View → Minimap** to show the drawing geometry and viewport in a small
 map. Click or drag inside the map to pan. With keyboard focus on the minimap,

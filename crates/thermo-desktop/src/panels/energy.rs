@@ -395,7 +395,7 @@ fn energy_rows(ed: &mut Editor) -> Vec<EnergyRow> {
             EnergyRow {
                 id: stream.id,
                 labels: [
-                    stream.name.clone(),
+                    crate::canvas::stream_full_label(&ed.fs, stream),
                     from,
                     to,
                     service_label(stream.utility).to_owned(),
