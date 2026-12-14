@@ -24,6 +24,26 @@ pub(crate) struct CachedPackage {
     pub provenance: Option<Provenance>,
 }
 
+/// Project and unit failures carry formatted diagnostics. Remove the engine's
+/// kind prefixes at the display boundary, including after a diagnostic's context.
+pub(crate) fn plain_diagnostic(message: &str) -> String {
+    message
+        .split_inclusive(['\n', '('])
+        .flat_map(|line| line.split_inclusive(": "))
+        .filter(|part| {
+            !matches!(
+                *part,
+                "invalid calculation input: "
+                    | "missing parameter: "
+                    | "unsupported: "
+                    | "outside validity domain: "
+                    | "did not converge: "
+                    | "numerical failure: "
+            )
+        })
+        .collect()
+}
+
 impl PackageCache {
     pub(crate) fn get(&mut self, selection: &PackageSelection) -> &CachedPackage {
         if self.entry.as_ref().is_none_or(|(s, _)| s != selection) {
@@ -165,5 +185,43 @@ impl SolveJob {
 impl Drop for SolveJob {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_diagnostic;
+    use thermo_types::{CalculationError, InputError};
+
+    #[test]
+    fn engine_error_kinds_keep_the_detail_without_the_internal_prefix() {
+        let detail = "Check the property data for water.";
+        for (error, expected) in [
+            (
+                CalculationError::InvalidInput(InputError::NotPositive("Temperature")),
+                "Temperature must be strictly positive",
+            ),
+            (CalculationError::MissingParameter(detail.into()), detail),
+            (
+                CalculationError::UnsupportedCapability(detail.into()),
+                detail,
+            ),
+            (
+                CalculationError::OutsideValidityDomain(detail.into()),
+                detail,
+            ),
+            (CalculationError::NonConvergence(detail.into()), detail),
+            (CalculationError::NumericalFailure(detail.into()), detail),
+        ] {
+            let diagnostic = format!("{error}\nF-100: TP flash failed ({error})");
+            assert_eq!(
+                plain_diagnostic(&diagnostic),
+                format!("{expected}\nF-100: TP flash failed ({expected})")
+            );
+        }
+        assert_eq!(
+            plain_diagnostic("Standard report: inspect the inputs"),
+            "Standard report: inspect the inputs"
+        );
     }
 }

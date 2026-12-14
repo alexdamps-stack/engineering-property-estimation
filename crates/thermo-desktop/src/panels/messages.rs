@@ -10,6 +10,7 @@ use flowsheet_project::{Currency, InputTarget};
 use super::stream_table::write_delimited_row;
 use super::{BottomPanelAction, status_style};
 use crate::editor::{Editor, ItemStatus};
+use crate::solve::plain_diagnostic;
 use crate::symbols::Theme;
 
 /// One message in the list.
@@ -317,7 +318,14 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     }
     if let Some(f) = &ed.failure {
         let currency = f.currency(&fps);
-        let mut text = format!("Solve failed: {}", f.message);
+        let prefix = f
+            .unit
+            .and_then(|id| ed.fs.unit(id))
+            .map_or_else(String::new, |unit| format!("{}: ", unit.name));
+        let mut text = match f.message.strip_prefix(&prefix) {
+            Some(detail) => format!("Solve failed: {prefix}{}", plain_diagnostic(detail)),
+            None => format!("Solve failed: {}", plain_diagnostic(&f.message)),
+        };
         let mut tears = Vec::new();
         if let Some(recycle) = &f.recycle {
             text.push_str(&recycle_methods(
@@ -338,7 +346,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             tears,
         });
     }
-    if let Some(reason) = ed.package_solve_blocker() {
+    if let Some(blocker) = ed.package_solve_blocker() {
         out.push(Message {
             unit: None,
             target: None,
@@ -346,7 +354,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
-            text: reason,
+            text: blocker.reason(),
         });
     }
     for d in ed.fs.recycle_diagnostics() {
@@ -475,7 +483,11 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                     } else {
                         Currency::Stale
                     }),
-                    text: format!("{}: {w}", ed.fs.unit(*id).map_or("?", |u| u.name.as_str())),
+                    text: format!(
+                        "{}: {}",
+                        ed.fs.unit(*id).map_or("?", |u| u.name.as_str()),
+                        plain_diagnostic(w)
+                    ),
                 });
             }
         }
