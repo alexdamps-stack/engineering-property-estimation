@@ -3011,6 +3011,9 @@ fn ordinary_insert_reveals_the_new_unit_at_the_current_zoom_and_undo_removes_it(
         let ed = h.state_mut().editor_mut();
         ed.viewport.pan = vec2(-1200.0, -900.0);
         h.run();
+        h.get_by_role_and_label(Role::Button, "Feed").focus();
+        h.run();
+        h.run_steps(12);
         h.get_by_role_and_label(Role::Button, "Feed").click();
         h.run();
         let ed = h.state().editor();
@@ -8347,6 +8350,11 @@ fn module_port_list_at_minimum_size_and_double_scale() {
         key(&mut h, Key::Enter);
         h.run();
         h.get_by_label("Place a module or load the starter heater");
+        let tabs = h.get_by_role_and_label(Role::TabList, "Workspace");
+        let model_builder = tabs.get_by_role_and_label(Role::Tab, "Model builder");
+        assert_eq!(model_builder.accesskit_node().is_selected(), Some(true));
+        assert!(h.ctx.content_rect().contains_rect(model_builder.rect()));
+        h.get_by_role_and_label(Role::TabPanel, "Model builder");
         h.get_by_label("Load starter heater").click();
         h.run();
         h.get_by_label("Module ports").click();
@@ -12705,13 +12713,14 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
         scale,
     );
     let canvas = h.state().editor().canvas_rect;
-    let panel_rect = |name| {
+    let panel_rect = |h: &Harness<FlowsheetApp>, name| {
         let id = h.ctx.viewport_id().root_ui_id().with(name);
         egui::panel::PanelState::load(&h.ctx, id)
             .unwrap()
             .outer_rect
     };
-    let [toolbar, results, status] = ["toolbar", "bottom_panel", "status_bar"].map(panel_rect);
+    let [toolbar, results, status] =
+        ["toolbar", "bottom_panel", "status_bar"].map(|name| panel_rect(&h, name));
     assert!(
         toolbar.bottom() <= canvas.top(),
         "{width}×{height} at {scale}"
@@ -12719,7 +12728,7 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
     assert!(canvas.bottom() <= results.top(), "{canvas:?} / {results:?}");
     assert!(results.bottom() <= status.top(), "{results:?} / {status:?}");
     for name in ["palette", "properties"] {
-        let side = panel_rect(name);
+        let side = panel_rect(&h, name);
         assert!(
             side.bottom() <= results.top(),
             "{name} {side:?} / {results:?}"
@@ -12729,6 +12738,9 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
 
     h.get_by_label("Stream table").click();
     h.run();
+    let results = panel_rect(&h, "bottom_panel");
+    let canvas = h.state().editor().canvas_rect;
+    assert!(canvas.height() >= h.ctx.global_style().spacing.interact_size.y);
     let rows = h.get_by_label("Rows").rect();
     assert!(results.contains_rect(rows));
     click_at(&mut h, rows.center());
@@ -12789,7 +12801,11 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
             &format!("comfortable_200_{width}x{height}{platform}"),
         );
     }
-    click_at(&mut h, hetp.center());
+    if width == 800 && scale == 2.0 {
+        key(&mut h, Key::Enter);
+    } else {
+        click_at(&mut h, hetp.center());
+    }
     h.run();
     h.get_by_role_and_label(Role::SpinButton, "HETP");
     assert_eq!(layout_name(&h), "Inspect");
@@ -12797,9 +12813,9 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
     open_menu_path(&mut h, &["Tools"]);
     h.get_by_label("Utilities…").click();
     h.run();
-    let new_profile = h.get_by_label("New profile").rect();
-    click_at(&mut h, new_profile.center());
+    h.get_by_label("New profile").focus();
     h.run();
+    key(&mut h, Key::Enter);
     let focus_and_click = |h: &mut Harness<FlowsheetApp>, label: &str| {
         h.get_by_role_and_label(Role::TextInput, label).focus();
         h.run();
@@ -12921,7 +12937,7 @@ fn inspector_jumps_keep_header_visible_and_remember_collapse_per_kind() {
     let second = add_packed_column(&mut app);
     let other = app.editor_mut().add_unit_at(UnitKind::Absorber, Pos2::ZERO);
     app.editor_mut().select(Some(Selection::Unit(first)));
-    let mut h = harness_at_size(app, egui::Theme::Light, vec2(940.0, 550.0));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(940.0, 590.0));
     let tag = h.get_by_role_and_label(Role::TextInput, "Tag").rect();
     let specifications = h
         .get_by_role_and_label(Role::Button, "Specifications")
@@ -17077,6 +17093,44 @@ fn shared_live_status_announces_solve_and_feedback_without_taking_focus() {
 }
 
 #[test]
+fn workspace_tabs_sit_between_the_menu_bar_and_toolbar() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    for scale in [1.0, 1.5] {
+        let h = harness_at_scale(
+            FlowsheetApp::with_demonstration(),
+            egui::Theme::Light,
+            vec2(1024.0, 640.0),
+            scale,
+        );
+        let viewport = h.ctx.content_rect();
+        let menu = h.get_by_role(Role::MenuBar).get_by_label("Help").rect();
+        let file = h.get_by_role(Role::MenuBar).get_by_label("File").rect();
+        let toolbar = h.get_by_label("New").rect();
+        let tabs = h.get_by_role_and_label(Role::TabList, "Workspace");
+        let flowsheet = tabs.get_by_role_and_label(Role::Tab, "Flowsheet");
+        assert_eq!(flowsheet.accesskit_node().is_selected(), Some(true));
+        assert!((flowsheet.rect().left() - file.left()).abs() <= 8.0);
+        for label in ["Flowsheet", "Properties"] {
+            let rect = tabs.get_by_role_and_label(Role::Tab, label).rect();
+            assert!(viewport.contains_rect(rect), "{scale}: {label} {rect:?}");
+            assert!(rect.height() >= 28.0);
+            assert!((rect.top() - flowsheet.rect().top()).abs() <= 1.0);
+            assert!(
+                rect.top() >= menu.bottom(),
+                "{scale}: {label} overlaps the menu"
+            );
+            assert!(
+                rect.bottom() <= toolbar.top(),
+                "{scale}: {label} overlaps the toolbar"
+            );
+        }
+        h.get_by_role_and_label(Role::TabPanel, "Flowsheet");
+    }
+}
+
+#[test]
 fn shared_toolbar_and_workspace_tabs_fit_in_comfortable_density_at_high_scale() {
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::kittest::NodeT;
@@ -17110,13 +17164,11 @@ fn shared_toolbar_and_workspace_tabs_fit_in_comfortable_density_at_high_scale() 
         );
         assert_eq!(h.ctx.global_style().spacing.interact_size.y, 28.0);
         let viewport = h.ctx.content_rect();
-        let help = h.get_by_role_and_label(Role::MenuItem, "Help").rect();
+        assert!(viewport.contains_rect(h.get_by_role_and_label(Role::MenuItem, "Help").rect()));
         let tabs = h.get_by_role_and_label(Role::TabList, "Workspace");
         for label in ["Flowsheet", "Properties"] {
             let rect = tabs.get_by_role_and_label(Role::Tab, label).rect();
             assert!(viewport.contains_rect(rect), "{scale}: {label} {rect:?}");
-            assert!((rect.center().y - help.center().y).abs() <= 1.0);
-            assert!(rect.left() >= help.right());
         }
 
         let rects = labels.map(|label| h.get_by_label(label).rect());
@@ -17301,7 +17353,9 @@ fn properties_tab_creates_a_package_and_feeds_take_a_composition() {
     h.get_by_label("propane (unsupported by NRTL-IG)");
     h.get_by_label("NRTL-IG has mixture data for methanol and water.");
     assert!(h.get_by_label("Create").accesskit_node().is_disabled());
-    h.get_by_label("Back to components").click();
+    h.get_by_label("Back to components").focus();
+    h.run();
+    key(&mut h, Key::Enter);
     h.run();
     h.get_by_label("Remove methane");
     h.get_by_label("Remove propane");

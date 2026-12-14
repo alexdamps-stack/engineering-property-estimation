@@ -167,7 +167,8 @@ reply. Issue and review status remain separate records.
 ## 3. Main window
 
 ```text
-File  Edit  View  Insert  Flowsheet  Tools  Help       [Flowsheet] [Properties]
+File  Edit  View  Insert  Flowsheet  Tools  Help
+[Flowsheet] [Properties]
 New Open Save | Undo Redo | Solve (F5) Auto-solve | − 100% + Fit | Units ▾
                                       Layout ▾  [Inspector] [Palette] [Results]
 ┌─────────────────┬──────────────────────────┬─────────────────────────────────┐
@@ -184,7 +185,8 @@ New Open Save | Undo Redo | Solve (F5) Auto-solve | − 100% + Fit | Units ▾
 
 | Area | Content |
 |---|---|
-| Menu row | Seven menus and the **Flowsheet** and **Properties** workspace tabs. **Model builder** appears when a user-unit model is open and can move to a second row when space is tight. |
+| Menu row | Seven menus. |
+| Workspace tabs | **Flowsheet** and **Properties** sit below the menu bar and above the toolbar. **Model builder** appears when a user-unit model is open. |
 | Toolbar | File and history groups, **Solve** (replaced by **Cancel** with progress while solving) and **Auto-solve**, canvas zoom and **Fit**, the project's **Units** picker, and the workspace layout group. The toolbar adapts to the active workspace. |
 | Palette | Filter by unit or category, reuse recent units, or browse categorized equipment and stream endpoints. |
 | Canvas | PFD with equipment symbols, editable tags, and port connections. Zoom, pan, or use **View → Fit view** (`F`) to frame the drawing. Fit remains active through canvas resizes until you pan or zoom. |

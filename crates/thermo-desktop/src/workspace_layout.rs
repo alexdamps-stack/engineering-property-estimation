@@ -180,20 +180,32 @@ impl WorkspaceLayout {
         }
     }
 
-    pub(crate) fn show_results(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    pub(crate) fn show_results(
+        &mut self,
+        ui: &mut Ui,
+        table_with_notice: bool,
+        contents: impl FnOnce(&mut Ui),
+    ) {
         // Reserve room for the tab strip and a second line of controls at
         // larger interface scales.
         let height = ui.available_height();
         let spacing = ui.spacing();
         let line_height = spacing.interact_size.y + spacing.item_spacing.y;
-        let minimum_usable_results =
-            (2.0 * line_height + spacing.item_spacing.y + 2.0).min(height * 0.5);
+        let minimum_usable_results = 2.0 * line_height + spacing.item_spacing.y + 2.0;
         let short = crate::ui_style::short_workspace(ui);
         let maximum = if short {
-            // Balance the table header and first row against the canvas and inspector.
-            height - (height * 0.40).max(2.0 * line_height).min(height)
+            // Leave room for the table controls, a solve notice and a data row
+            // while reserving at least one control height for the workspace.
+            let canvas_space = (height * 0.40).max(2.0 * line_height);
+            let maximum = height - canvas_space.min(height);
+            if table_with_notice {
+                maximum.max((3.0 * line_height).min(height - line_height))
+            } else {
+                maximum
+            }
         } else {
-            (height - MIN_CANVAS_HEIGHT.min(height * 0.65)).max(minimum_usable_results)
+            (height - MIN_CANVAS_HEIGHT.min(height * 0.65))
+                .max(minimum_usable_results.min(height * 0.50))
         };
         self.panels.results.show(
             ui,

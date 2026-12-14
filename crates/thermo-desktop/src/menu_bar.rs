@@ -41,18 +41,18 @@ impl Menu {
     }
 }
 
-pub(crate) fn width(ui: &Ui) -> f32 {
-    button_row_width(ui, Menu::ALL.map(Menu::label))
-}
-
-pub(crate) fn button_row_width(ui: &Ui, labels: impl IntoIterator<Item = &'static str>) -> f32 {
+fn width(ui: &Ui) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let spacing = ui.spacing();
-    labels
-        .into_iter()
-        .map(|label| {
+    Menu::ALL
+        .iter()
+        .map(|&menu| {
             ui.painter()
-                .layout_no_wrap(label.into(), font.clone(), egui::Color32::PLACEHOLDER)
+                .layout_no_wrap(
+                    menu.label().into(),
+                    font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                )
                 .size()
                 .x
                 + 2.0 * spacing.button_padding.x
@@ -62,6 +62,16 @@ pub(crate) fn button_row_width(ui: &Ui, labels: impl IntoIterator<Item = &'stati
 }
 
 pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Menu, egui::Id)) {
+    if width(ui) > ui.available_width() {
+        ui.spacing_mut().button_padding.x = 1.0;
+        ui.spacing_mut().item_spacing.x = 1.0;
+    }
+    if width(ui) > ui.available_width() {
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Body, font);
+    }
     egui::MenuBar::new().style(ui_style::menu).ui(ui, |ui| {
         ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
             node.set_role(Role::MenuBar);
