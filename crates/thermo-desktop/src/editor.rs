@@ -1349,7 +1349,9 @@ impl Editor {
             .package()
             .require_flowsheet_equilibrium()
             .err()
-            .map(|error| PackageSolveBlocker::AnalysisOnly(plain_diagnostic(&error.to_string())))
+            .map(|_| {
+                PackageSolveBlocker::AnalysisOnly(package.variant.descriptor().limitations.into())
+            })
     }
 
     pub(crate) fn set_auto_solve(&mut self, enabled: bool) {

@@ -2201,7 +2201,7 @@ fn screening_package_keeps_drafting_available_with_auto_solve_off() {
             .description()
             .unwrap()
             .to_owned();
-        assert!(reason.contains("provides CO₂ partial-pressure screening only"));
+        assert!(reason.contains("CO₂ partial-pressure screening only"));
         assert!(!reason.starts_with("unsupported:"));
         let auto = h.get_by_label("Auto-solve");
         assert!(auto.accesskit_node().is_disabled());
@@ -2265,7 +2265,7 @@ fn screening_package_keeps_drafting_available_with_auto_solve_off() {
         h.run();
         key(&mut h, Key::Enter);
         h.get_by_role_and_label(Role::TabPanel, "Property analysis")
-            .get_by_label("Experimental CO₂ partial-pressure screening");
+            .get_by_label("MEA CO₂ pressure screen");
         eframe::App::save(h.state_mut(), &mut storage);
         assert_eq!(
             storage.0.get("desktop_behaviour_v1").map(String::as_str),
@@ -2298,10 +2298,22 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     }
     h.get_by_label("Choose property model").click();
     h.run();
-    h.get_by_label("Amine Package — Experimental").click();
+    for choice in PackageChoice::ALL {
+        let radio = h.get_by_role_and_label(Role::RadioButton, choice.descriptor().display_name);
+        assert!(h.ctx.content_rect().contains_rect(radio.rect()));
+    }
+    let choice = h.get_by_role_and_label(Role::RadioButton, "MEA CO₂ pressure screen");
+    choice.focus();
     h.run();
+    key(&mut h, Key::Space);
+    h.run();
+    h.get_by_label("Amine");
+    assert!(h.query_all_by_label("Experimental").count() >= 2);
     h.get_by_label_contains("Flowsheet solve requires TP and PH");
     assert!(h.query_by_label("PH search interval").is_none());
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "setup_property_package_dark");
     h.get_by_label("Create").click();
     h.run();
     let project = h.state().editor().to_project().unwrap();
@@ -2309,8 +2321,19 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
 
     h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
     h.run();
-    h.get_by_label("Default model · Amine Package — Experimental");
-    h.get_by_label("Pressure screening only. Open Property analysis from the Tools menu.");
+    h.get_by_label("Default model · MEA CO₂ pressure screen");
+    h.get_by_label("Default package · MEA CO₂ pressure screen");
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    let table = h.get_by_role_and_label(Role::Table, "Project components");
+    assert_eq!(table.query_all_by_label("Solvent").count(), 2);
+    table.get_by_label("Solute");
+    select_property_section(&mut h, "Property model");
+    let properties = h.get_by_role_and_label(Role::TabPanel, "Property model");
+    properties.get_by_label("MEA CO₂ pressure screen");
+    properties.get_by_label("Experimental");
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
     assert!(h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
     h.get_by_role_and_label(Role::MenuItem, "Flowsheet").click();
     h.run();
@@ -2324,7 +2347,8 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     h.get_by_role_and_label(Role::MenuItem, "Property analysis…")
         .click();
     h.run();
-    h.get_by_label("Experimental CO₂ partial-pressure screening");
+    h.get_by_role_and_label(Role::TabPanel, "Property analysis")
+        .get_by_label("MEA CO₂ pressure screen");
     open_units_preferences(&mut h);
     choose_preference(&mut h, "Decimal separator", "Comma (,)");
     choose_preference(&mut h, "Display unit", "kPa(a)");
@@ -4316,7 +4340,11 @@ fn tools_and_help_open_their_workspaces_and_dialogs() {
     let package = h.state().editor().package.as_ref().unwrap();
     let prepared = package.prepare().unwrap();
     let provenance = prepared.provenance();
-    about.get_by_label(&format!("Property package · {}", package.variant.label()));
+    about.get_by_label(&format!(
+        "Property package · {}",
+        package.variant.descriptor().display_name
+    ));
+    about.get_by_label(package.variant.descriptor().maturity.label());
     about.get_by_label(&format!(
         "Model · {} ({})",
         provenance.model, provenance.model_version
@@ -12789,6 +12817,7 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
     };
     let [toolbar, results, status] =
         ["toolbar", "bottom_panel", "status_bar"].map(|name| panel_rect(&h, name));
+    assert!(status.contains_rect(h.get_by_label("Qualified").rect()));
     assert!(
         toolbar.bottom() <= canvas.top(),
         "{width}×{height} at {scale}"
@@ -17415,7 +17444,8 @@ fn properties_tab_creates_a_package_and_feeds_take_a_composition() {
     h.run();
     assert!(h.get_by_label("Create").accesskit_node().is_disabled());
 
-    h.get_by_label("NRTL-IG").click();
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Methanol–water (NRTL)")
+        .click();
     h.run();
     h.get_by_label("methane (unsupported by NRTL-IG)");
     h.get_by_label("propane (unsupported by NRTL-IG)");
@@ -17435,10 +17465,10 @@ fn properties_tab_creates_a_package_and_feeds_take_a_composition() {
         h.query_by_label("propane (unsupported by NRTL-IG)")
             .is_none()
     );
+    let create = h.get_by_label("Create").rect();
     assert!(
-        h.ctx
-            .content_rect()
-            .contains_rect(h.get_by_label("Create").rect())
+        h.ctx.content_rect().contains_rect(create),
+        "Create is clipped at {create:?}"
     );
     h.get_by_label("Create").click();
     h.step();
@@ -17961,7 +17991,10 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     key(&mut h, Key::Enter);
     assert!(dropdown_has_focus(&h, "Proposed model"));
     key(&mut h, Key::Enter);
-    assert!(h.get_by_label("PR").is_focused());
+    assert!(
+        h.get_by_role_and_label(Role::ListBoxOption, "PR")
+            .is_focused()
+    );
     key(&mut h, Key::ArrowDown);
     assert!(h.get_by_label("SRK").is_focused());
     assert_eq!(model(&h), PackageChoice::PengRobinson);
@@ -18025,9 +18058,17 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
     h.run();
     assert!(dropdown_has_focus(&h, "Proposed model"));
     key(&mut h, Key::Enter);
+    let text = |model: PackageChoice| {
+        let descriptor = model.descriptor();
+        descriptor.secondary_code().map_or_else(
+            || descriptor.display_name.to_owned(),
+            |code| format!("{} · {code}", descriptor.display_name),
+        )
+    };
     for model in PackageChoice::ALL {
         if let Some(reason) = package.model_change_refusal(model) {
-            let option = h.get_by_role_and_label(Role::ListBoxOption, model.label());
+            let label = text(model);
+            let option = h.get_by_role_and_label(Role::ListBoxOption, &label);
             let node = option.accesskit_node();
             assert!(node.is_disabled());
             assert!(!node.data().supports_action(Action::Click));
@@ -18037,11 +18078,11 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
 
     key(&mut h, Key::ArrowUp);
     let final_model = *PackageChoice::ALL.last().unwrap();
-    assert!(h.get_by_label(final_model.label()).is_focused());
+    assert!(h.get_by_label(&text(final_model)).is_focused());
     let reason = package.model_change_refusal(final_model).unwrap();
     h.get_by_role_and_label(Role::Label, &reason);
     key(&mut h, Key::Enter);
-    assert!(h.get_by_label(final_model.label()).is_focused());
+    assert!(h.get_by_label(&text(final_model)).is_focused());
     key(&mut h, Key::Escape);
     assert!(dropdown_has_focus(&h, "Proposed model"));
     assert_eq!(
@@ -18962,7 +19003,14 @@ fn component_table_shows_brine_metadata_in_project_order_in_every_theme() {
         h.get_by_role_and_label(Role::Tab, "Properties").click();
         h.run();
         let table = h.get_by_role_and_label(Role::Table, "Project components");
-        for heading in ["Name", "Formula", "ID", "Source", "Molar mass (g/mol)"] {
+        for heading in [
+            "Name",
+            "Formula",
+            "ID",
+            "Source",
+            "Molar mass (g/mol)",
+            "Role",
+        ] {
             table.get_by_role_and_label(Role::ColumnHeader, heading);
         }
         let water = table.get_by_role_and_label(Role::RowHeader, "water").rect();
@@ -18970,11 +19018,15 @@ fn component_table_shows_brine_metadata_in_project_order_in_every_theme() {
             .get_by_role_and_label(Role::RowHeader, "potassium chloride")
             .rect();
         assert!(water.top() < salt.top(), "{theme:?}");
-        for text in ["KCl", "potassium_chloride", "74.551"] {
+        for text in ["KCl", "potassium_chloride", "74.551", "Salt"] {
             let cell = table.get_by_label(text).rect();
             assert!((salt.top()..=salt.bottom()).contains(&cell.center().y));
         }
         table.get_by_label("H₂O");
+        assert!(
+            (water.top()..=water.bottom())
+                .contains(&table.get_by_label("Solvent").rect().center().y)
+        );
         if theme == ThemePreset::DarkClassic {
             h.event(Event::PointerGone);
             h.run();
@@ -18996,6 +19048,7 @@ fn component_table_identifies_characterised_cuts() {
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
     let table = h.get_by_role_and_label(Role::Table, "Project components");
+    assert!(table.query_by_label("Role").is_none());
     let cut = table.get_by_label("cut 2").rect();
     table.get_by_label("pseudo:cut-2");
     assert_eq!(
@@ -19331,9 +19384,11 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     h.run();
     dropdown_trigger(&h, "Proposed model").click();
     h.run();
-    for label in ["GERG-2008", "EOS-CG-2021", "NRTL-IG"] {
+    for label in ["GERG-2008", "Gas mixtures", "Methanol–water (NRTL)"] {
         assert!(
-            h.get_by_label(label).accesskit_node().is_disabled(),
+            h.get_by_label_contains(label)
+                .accesskit_node()
+                .is_disabled(),
             "{label}"
         );
     }

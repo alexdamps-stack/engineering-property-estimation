@@ -149,7 +149,7 @@ impl ModelChange {
                 self.prerequisites.push(format!(
                     "{} requires a multiphase flash for flowing inputs. {} does not provide it.",
                     unit.name,
-                    self.proposed.variant.label()
+                    self.proposed.variant.descriptor().display_name
                 ));
             }
             if !package.supports_engineering_liquid_density() {
@@ -176,7 +176,7 @@ impl ModelChange {
                 if let Some(action) = action {
                     self.prerequisites.push(format!(
                         "{} needs engineering liquid density in its current mode. {} does not provide it. {action}",
-                        unit.name, self.proposed.variant.label()
+                        unit.name, self.proposed.variant.descriptor().display_name
                     ));
                 }
             }
@@ -280,8 +280,8 @@ impl ModelChange {
             .ok_or("Choose a property package first.")?;
         let mut status = format!(
             "Property package changed from {} to {}.",
-            current.variant.label(),
-            self.proposed.variant.label()
+            current.variant.descriptor().display_name,
+            self.proposed.variant.descriptor().display_name
         );
         let kept = self.proposed.pseudo_components.len();
         if kept > 0 {
@@ -297,35 +297,21 @@ impl ModelChange {
     }
 }
 
-pub(crate) fn embedded_interactions(choice: PackageChoice) -> Option<&'static str> {
-    match choice {
-        PackageChoice::Gerg2008 => Some("Embedded NIST AGA8 GERG2008 2.01 data"),
-        PackageChoice::EosCg2021 => {
-            Some("Embedded EOS-CG-2021 pure-fluid and binary coefficients (Neumann et al., 2023)")
-        }
-        PackageChoice::NrtlIdealGas => Some("Embedded liquid/NRTL source extracts"),
-        PackageChoice::AqueousHenryIdealGas => {
-            Some("Sander v5.0.0, freshwater molecular Henry constants")
-        }
-        PackageChoice::Amine => {
-            Some("CCSI Aspen Plus numerical rows and approximate AspenTech HYSYS curve reads")
-        }
-        PackageChoice::KclBrine => Some("Embedded KCl/water solubility, calorimetry and density"),
-        _ => None,
-    }
-}
-
 fn interaction_effect(current: &PackageSelection, proposed: &PackageSelection) -> String {
-    if proposed.variant == PackageChoice::Amine {
-        return "Pressure estimate · CCSI Aspen Plus and approximate HYSYS curve data.".into();
+    let descriptor = proposed.variant.descriptor();
+    if descriptor.interactions == property_packages::InteractionData::None {
+        return format!("Embedded data · {}.", descriptor.embedded_data);
     }
-    if let Some(data) = embedded_interactions(proposed.variant) {
+    if !proposed.variant.uses_kij() {
         let action = if current.variant.uses_kij() {
             "The cubic kij matrix and its source will be discarded."
         } else {
             "The current model's embedded interactions will be replaced."
         };
-        format!("Binary interactions · {data}. {action}")
+        format!(
+            "Binary interactions · {}. {action}",
+            descriptor.embedded_data
+        )
     } else if current.kij == proposed.kij
         && current.interaction_source == proposed.interaction_source
     {
@@ -342,8 +328,12 @@ fn interaction_effect(current: &PackageSelection, proposed: &PackageSelection) -
 }
 
 fn ph_effect(current: &PackageSelection, proposed: &PackageSelection) -> String {
-    if proposed.variant == PackageChoice::Amine {
-        return "PH search is unavailable. The fixed pressure-screen temperature range is 313.15–393.15 K.".into();
+    let descriptor = proposed.variant.descriptor();
+    if !descriptor.capabilities.ph {
+        return format!(
+            "PH search unavailable. {}.",
+            crate::package_display::operating_range(descriptor.envelope)
+        );
     }
     let bounds = |package: &PackageSelection| {
         format!(

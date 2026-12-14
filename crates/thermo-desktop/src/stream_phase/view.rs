@@ -47,7 +47,7 @@ fn show_source(
     let operating_point = [source.key.temperature_k, source.key.pressure_pa];
     ui.strong(format!(
         "{tag} · {}",
-        source.package.selection().variant.label()
+        source.package.selection().variant.descriptor().display_name
     ));
     if let Some((key, _)) = &phase.job {
         ui.horizontal_wrapped(|ui| {

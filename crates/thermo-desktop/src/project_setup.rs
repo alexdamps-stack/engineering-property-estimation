@@ -1,9 +1,10 @@
 use eframe::egui::{self, Id, Key, Modifiers, RichText, ScrollArea, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection};
-use property_packages::{AminePackage, KclBrinePackage};
+use property_packages::InteractionData;
 
 use crate::app::DIALOG_INTERACTIONS;
-use crate::component_picker::{ComponentPicker, unsupported_reason};
+use crate::component_picker::ComponentPicker;
+use crate::package_display::{name_details, operating_range, picker_width};
 use crate::symbols::Theme;
 
 /// Draft package settings for a new project or the current sketch.
@@ -91,14 +92,89 @@ impl ProjectSetup {
         ui: &mut Ui,
         entering: bool,
     ) -> (Option<(PackageSelection, Id)>, bool) {
+        let footer_height = ui.spacing().interact_size.y + 2.0 * ui.spacing().item_spacing.y + 8.0;
+        let body_height = (ui.clip_rect().bottom() - ui.cursor().top() - footer_height)
+            .max(ui.spacing().interact_size.y);
+        let can_submit = ScrollArea::vertical()
+            .id_salt("new_project_model_body")
+            .auto_shrink([false, true])
+            .max_height(body_height)
+            .show(ui, |ui| self.model_fields(ui, entering))
+            .inner;
+        ui.add_space(8.0);
+        let mut create = None;
+        let cancel = ui
+            .horizontal(|ui| {
+                if ui.button("Back to components").clicked() {
+                    self.choosing_model = false;
+                    self.entering = true;
+                    self.error = None;
+                    ui.request_repaint();
+                }
+                let submit = ui.add_enabled(
+                    can_submit,
+                    egui::Button::new(if self.replace_project {
+                        "Create"
+                    } else {
+                        "Apply package"
+                    }),
+                );
+                if submit.clicked()
+                    && let Some(model) = self.model
+                {
+                    let mut selection = PackageSelection::default_for(
+                        model,
+                        self.picker.selected.clone(),
+                        DIALOG_INTERACTIONS,
+                    );
+                    [
+                        selection.ph_minimum_temperature_k,
+                        selection.ph_maximum_temperature_k,
+                    ] = self.ph_interval;
+                    match selection.build() {
+                        Ok(_) => create = Some((selection, submit.id)),
+                        Err(error) => self.error = Some(error.to_string()),
+                    }
+                }
+                ui.button("Cancel").clicked()
+            })
+            .inner;
+        (create, cancel)
+    }
+
+    fn model_fields(&mut self, ui: &mut Ui, entering: bool) -> bool {
         ui.strong("Property model");
         let mut model = self.model;
+        let picker_width_limit = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             for (index, choice) in PackageChoice::ALL.into_iter().enumerate() {
-                let radio = ui.radio_value(&mut model, Some(choice), choice.label());
-                if entering && (self.model == Some(choice) || self.model.is_none() && index == 0) {
-                    radio.request_focus();
-                }
+                let descriptor = choice.descriptor();
+                let width = picker_width(ui, descriptor).min(picker_width_limit);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, ui.spacing().interact_size.y),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                    |ui| {
+                        let radio =
+                            ui.radio_value(&mut model, Some(choice), descriptor.display_name);
+                        ui.ctx().accesskit_node_builder(radio.id, |node| {
+                            let maturity = descriptor.maturity.label();
+                            if let Some(code) = descriptor.secondary_code() {
+                                node.set_description(format!("{code} · {maturity}"));
+                            } else {
+                                node.set_description(maturity);
+                            }
+                        });
+                        if entering
+                            && (self.model == Some(choice) || self.model.is_none() && index == 0)
+                        {
+                            radio.request_focus();
+                        }
+                        if radio.gained_focus() {
+                            radio.scroll_to_me(None);
+                        }
+                        name_details(ui, descriptor);
+                    },
+                );
             }
         });
         if model != self.model
@@ -128,58 +204,44 @@ impl ProjectSetup {
                         has_unsupported = true;
                         ui.colored_label(
                             Theme::for_ui(ui).error,
-                            format!("{id} (unsupported by {})", model.label()),
+                            format!("{id} (unsupported by {})", model.descriptor().short_code),
                         );
                     } else {
                         ui.label(id);
                     }
                 }
             });
-        if has_unsupported {
-            if let Some(model) = self.model {
-                ui.label(unsupported_reason(model));
-            }
-            ui.label("Choose a different model or edit the mixture.");
-        }
-        let is_amine = self.model == Some(PackageChoice::Amine);
-        let incomplete_amine_roster =
-            is_amine && self.picker.selected.len() != AminePackage::COMPONENTS.len();
-        if incomplete_amine_roster {
-            ui.colored_label(Theme::for_ui(ui).error, AminePackage::ROSTER_REQUIREMENT);
-        }
-        let incomplete_brine_roster = self.model == Some(PackageChoice::KclBrine)
-            && !KclBrinePackage::accepts_roster(&self.picker.selected);
-        if incomplete_brine_roster {
-            ui.colored_label(Theme::for_ui(ui).error, KclBrinePackage::ROSTER_REQUIREMENT);
-        }
+        let mut incomplete_roster = false;
         if let Some(model) = self.model {
-            let interactions = match model {
-                PackageChoice::Gerg2008 => {
-                    "Embedded GERG-2008 interactions. Flash pressure range: 0.1–10 MPa."
-                }
-                PackageChoice::EosCg2021 => {
-                    "Gas branch only, 330–350 K and 0.1–2 MPa. Independent references cover CO₂/normal H₂."
-                }
-                PackageChoice::NrtlIdealGas => {
-                    "Embedded methanol–water interactions. Ideal-gas vapor. Flash pressure range: 100–500,000 Pa."
-                }
-                PackageChoice::AqueousHenryIdealGas => {
-                    "Requires water. Molecular solubility in dilute water, 300–320 K and 1–120 kPa. No reaction chemistry."
-                }
-                PackageChoice::Amine => AminePackage::SOLVE_LIMITATION,
-                PackageChoice::KclBrine => {
-                    "Binary liquid TP and PH, 4.5–5.0 mol KCl/kg water and 95–105 kPa absolute. Crystal formation is a separate unit operation."
-                }
-                _ => "Binary interactions: all kij = 0, recorded as a synthetic approximation.",
-            };
-            ui.label(RichText::new(interactions).small());
-            let [minimum, maximum] = model.temperature_range();
-            if is_amine {
-                let [loading_min, loading_max] = AminePackage::LOADING_RANGE;
-                ui.label(format!(
-                    "Nominal 30 wt% unloaded MEA · {minimum:.2}–{maximum:.2} K · {loading_min:.2}–{loading_max:.2} mol CO₂/mol MEA."
-                ));
+            let descriptor = model.descriptor();
+            incomplete_roster = !descriptor
+                .roster_rule
+                .meets_requirements(&self.picker.selected);
+            if has_unsupported || incomplete_roster {
+                ui.colored_label(Theme::for_ui(ui).error, descriptor.roster_message);
+                ui.label("Choose a different model or edit the mixture.");
+            }
+            let scope = format!(
+                "{}. {}",
+                operating_range(descriptor.envelope),
+                descriptor.limitations
+            );
+            if descriptor.interactions == InteractionData::CubicMatrix {
+                ui.label(
+                    RichText::new(
+                        "All binary interaction coefficients are set to zero as an approximation.",
+                    )
+                    .small(),
+                );
             } else {
+                ui.label(RichText::new(descriptor.embedded_data).small());
+            }
+            ui.label(RichText::new(scope).small());
+            if let Some(analysis) = descriptor.analysis_only {
+                ui.label(analysis.operating_basis);
+            }
+            if descriptor.capabilities.ph {
+                let [minimum, maximum] = model.temperature_range();
                 let [lo, hi] = &mut self.ph_interval;
                 ui.horizontal_wrapped(|ui| {
                     ui.label("PH search interval");
@@ -198,48 +260,7 @@ impl ProjectSetup {
             }
         }
         self.show_error(ui);
-        ui.add_space(8.0);
-        let mut create = None;
-        let cancel = ui
-            .horizontal(|ui| {
-                if ui.button("Back to components").clicked() {
-                    self.choosing_model = false;
-                    self.entering = true;
-                    self.error = None;
-                    ui.request_repaint();
-                }
-                let submit = ui.add_enabled(
-                    self.supported.is_some()
-                        && !has_unsupported
-                        && !incomplete_amine_roster
-                        && !incomplete_brine_roster,
-                    egui::Button::new(if self.replace_project {
-                        "Create"
-                    } else {
-                        "Apply package"
-                    }),
-                );
-                if submit.clicked()
-                    && let Some(model) = self.model
-                {
-                    let mut selection = PackageSelection::default_for(
-                        model,
-                        self.picker.selected.clone(),
-                        DIALOG_INTERACTIONS,
-                    );
-                    [
-                        selection.ph_minimum_temperature_k,
-                        selection.ph_maximum_temperature_k,
-                    ] = self.ph_interval;
-                    match selection.build() {
-                        Ok(_) => create = Some((selection, submit.id)),
-                        Err(error) => self.error = Some(error.to_string()),
-                    }
-                }
-                ui.button("Cancel").clicked()
-            })
-            .inner;
-        (create, cancel)
+        self.supported.is_some() && !has_unsupported && !incomplete_roster
     }
 
     fn show_error(&self, ui: &mut Ui) {

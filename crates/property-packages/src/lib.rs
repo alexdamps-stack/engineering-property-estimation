@@ -3,6 +3,11 @@
 
 mod amine;
 pub use amine::{AminePackage, EquilibriumCo2PartialPressure};
+mod descriptor;
+pub use descriptor::{
+    AnalysisOnly, ComponentRole, ComponentRoles, InteractionData, PackageCapabilities,
+    PackageDescriptor, PackageEnvelope, PackageFamily, PackageMaturity, RosterRule,
+};
 pub use thermo_models::aqueous_glycol::{AqueousGlycol, GlycolKind, GlycolState};
 mod eos_cg;
 pub mod utility_air;

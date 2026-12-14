@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 pub use property_packages::PackageChoice;
-use property_packages::{AminePackage, FlowsheetPackage, KclBrinePackage, PackageInput};
+use property_packages::{FlowsheetPackage, PackageInput, RosterRule};
 use serde::{Deserialize, Serialize};
 use thermo_data::{COMPONENT_DATASET_ID, PseudoComponentInput};
 use thermo_models::{CUBIC_TEMPERATURE_RANGE_K, CubicVariant};
@@ -85,6 +85,17 @@ impl Provenance {
 }
 
 impl PackageSelection {
+    /// Alternate variant for a stream-cutter assignment. A prepared package
+    /// additionally checks that the component data and caloric basis qualify.
+    pub fn cutter_alternate_choice(&self) -> Option<PackageChoice> {
+        use PackageChoice::{PengRobinson, PengRobinsonBostonMathias};
+        match self.variant {
+            PengRobinson => Some(PengRobinsonBostonMathias),
+            PengRobinsonBostonMathias => Some(PengRobinson),
+            _ => None,
+        }
+    }
+
     /// A selection with an explicitly chosen all-zero interaction matrix.
     /// `source` must say that this is an approximation and why it was chosen.
     pub fn zero_interactions(
@@ -135,12 +146,11 @@ impl PackageSelection {
                     .join(", ")
             ));
         }
-        if variant == PackageChoice::Amine && !self.has_amine_roster() {
-            return Some(AminePackage::ROSTER_REQUIREMENT.into());
-        }
-        if variant == PackageChoice::KclBrine && !KclBrinePackage::accepts_roster(&self.components)
+        let descriptor = variant.descriptor();
+        if matches!(descriptor.roster_rule, RosterRule::Exact(_))
+            && !descriptor.roster_rule.meets_requirements(&self.components)
         {
-            return Some(KclBrinePackage::ROSTER_REQUIREMENT.into());
+            return Some(descriptor.roster_message.into());
         }
         // The cubic packages share the embedded component database.
         if variant.uses_kij() {
@@ -171,10 +181,9 @@ impl PackageSelection {
                     .map(String::as_str)
                     .collect();
                 if missing.is_empty()
-                    && variant == PackageChoice::AqueousHenryIdealGas
-                    && !self.components.iter().any(|id| id == "water")
+                    && !descriptor.roster_rule.meets_requirements(&self.components)
                 {
-                    return Some("Aqueous-Henry-IG requires water in the component roster.".into());
+                    return Some(descriptor.roster_message.into());
                 }
                 (!missing.is_empty()).then(|| {
                     format!(
@@ -187,15 +196,6 @@ impl PackageSelection {
             }
             Err(error) => Some(error.to_string()),
         }
-    }
-
-    fn has_amine_roster(&self) -> bool {
-        self.components.len() == AminePackage::COMPONENTS.len()
-            && AminePackage::COMPONENTS.iter().all(|id| {
-                self.components
-                    .iter()
-                    .any(|component| component.as_str() == *id)
-            })
     }
 
     /// The selection with another model. Pseudo-components are always kept:
@@ -346,12 +346,10 @@ impl PreparedPackage {
     pub fn cutter_alternate(&self) -> Result<&Self, ProjectError> {
         self.cutter_alternate
             .get_or_init(|| {
-                use PackageChoice::{PengRobinson, PengRobinsonBostonMathias};
-                let variant = match self.selection.variant {
-                    PengRobinson => PengRobinsonBostonMathias,
-                    PengRobinsonBostonMathias => PengRobinson,
-                    _ => return Err(cutter_package_error()),
-                };
+                let variant = self
+                    .selection
+                    .cutter_alternate_choice()
+                    .ok_or_else(cutter_package_error)?;
                 if self.package.stream_cutter_basis().is_none() {
                     return Err(cutter_package_error());
                 }

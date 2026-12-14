@@ -239,7 +239,12 @@ fn about(ui: &mut Ui, ed: &mut Editor) {
     ui.label(concat!("Application version ", env!("CARGO_PKG_VERSION")));
     ui.separator();
     if let Some(package) = &ed.package {
-        ui.label(format!("Property package · {}", package.variant.label()));
+        let descriptor = package.variant.descriptor();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Property package · {}", descriptor.display_name));
+            crate::package_display::name_details(ui, descriptor);
+        });
+        ui.label(descriptor.limitations);
         if let Some(provenance) = &ed.package_cache.get(package).provenance {
             ui.label(format!(
                 "Model · {} ({})",

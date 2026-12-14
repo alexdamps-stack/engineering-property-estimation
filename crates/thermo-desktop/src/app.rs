@@ -1742,12 +1742,14 @@ fn status_bar(
     let fps = ed.fingerprints();
     let failure = ed.failure.as_ref();
     let failed = failure.is_some_and(|f| f.currency(&fps) == Currency::Current);
-    let status = if ed
-        .package
-        .as_ref()
-        .is_some_and(|p| p.variant == flowsheet_project::PackageChoice::Amine)
-    {
-        RichText::new("Pressure screening · Solve unavailable").color(theme.warning)
+    let descriptor = ed.package.as_ref().map(|p| p.variant.descriptor());
+    let status = if let Some(descriptor) = descriptor.filter(|d| !d.capabilities.flowsheet_solve) {
+        RichText::new(
+            descriptor
+                .analysis_only
+                .map_or("Solve unavailable", |a| a.status),
+        )
+        .color(theme.warning)
     } else if let Some((done, total, iteration)) = ed.solve_progress() {
         let mut text = format!("Solving {done}/{total}…");
         if iteration > 0 {
@@ -1776,7 +1778,7 @@ fn status_bar(
     } else {
         RichText::new("Unsolved")
     };
-    let model = ed.package.as_ref().map_or("None", |p| p.variant.label());
+    let model = descriptor.map_or("None", |d| d.display_name);
     let timestamp = if let Some(when) = failure.and_then(|f| f.completed_at_unix_s) {
         let label = if failed {
             "Last attempt (this session)"
@@ -1833,8 +1835,11 @@ fn status_bar(
                     revision_link(ui);
                     ui.separator();
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(model).small())
+                        ui.add(egui::Label::new(RichText::new(model).small()).truncate())
                             .on_hover_text(format!("Default package · {model}"));
+                        if let Some(descriptor) = descriptor {
+                            crate::package_display::name_details(ui, descriptor);
+                        }
                         let label = ui.add(egui::Label::new(status).truncate());
                         if let Some(timestamp) = timestamp {
                             label.on_hover_text(timestamp);
@@ -1847,13 +1852,24 @@ fn status_bar(
             })
             .inner;
     }
+    let compact_timestamp = ui.available_width() < 800.0
+        && ui_style::density(ui) == engineering_desktop_style::preferences::Density::Comfortable;
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("Default package · {model}")).small());
+        if let Some(descriptor) = descriptor {
+            crate::package_display::name_details(ui, descriptor);
+        }
         ui.separator();
-        ui.label(status);
+        let label = ui.label(status);
         cancel_note(ui);
         if let Some(timestamp) = timestamp {
-            ui.label(RichText::new(timestamp).small());
+            if compact_timestamp {
+                ui.ctx()
+                    .accesskit_node_builder(label.id, |node| node.set_description(&timestamp));
+                label.on_hover_text(timestamp);
+            } else {
+                ui.label(RichText::new(timestamp).small());
+            }
         }
         revision_link(ui);
         let mut selected = None;

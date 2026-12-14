@@ -28,6 +28,7 @@ mod model_builder;
 mod model_builder_visual;
 mod model_edit;
 mod model_editor;
+mod package_display;
 pub mod panels;
 mod preferences;
 mod project_setup;
