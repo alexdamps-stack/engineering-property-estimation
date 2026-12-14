@@ -340,20 +340,22 @@ fn show_canvas(
         }
     }
     let names = stream_tag_names(&ed.fs);
+    // Outlines can leave a clear path to the stream but block the usual
+    // diamond positions beside short runs between equipment.
+    let tag_gaps: &[f32] = if unit_bounds
+        .iter()
+        .any(|(_, _, _, outline)| outline.is_some())
+    {
+        &[3.0, 9.0, 15.0, 23.0, 31.0, 39.0]
+    } else {
+        &[3.0, 9.0, 15.0]
+    };
     let mut tags = Vec::new();
     for (id, route) in &routes {
         let galley =
             painter.layout_no_wrap(names[id].clone(), label_font.clone(), Color32::PLACEHOLDER);
         let half = tag_half_size(galley.size());
-        if let Some(at) = place_tag(
-            route,
-            half,
-            &[3.0, 9.0, 15.0],
-            16.0 * scale,
-            &taken,
-            &lines,
-            canvas,
-        ) {
+        if let Some(at) = place_tag(route, half, tag_gaps, 16.0 * scale, &taken, &lines, canvas) {
             tags.push(StreamTag {
                 id: *id,
                 at,
@@ -457,9 +459,6 @@ fn show_canvas(
                 if stream.name != tag {
                     ui.label(&stream.name);
                 }
-                if specified(Selection::Stream(stream.id)) {
-                    ui.label(SPECIFIED_READOUT);
-                }
                 let readout = stream_readout(ed, stream, &fps);
                 let (glyph, label, color) = readout_status(readout.status, &theme);
                 ui.colored_label(color, format!("{glyph} {label}"));
@@ -515,13 +514,6 @@ fn show_canvas(
         } else {
             width
         };
-        if specified(Selection::Stream(*id)) {
-            painter.line(
-                route.clone(),
-                Stroke::new(width + 6.0, specified_stroke.color),
-            );
-            painter.line(route.clone(), Stroke::new(width + 3.0, theme.background));
-        }
         // Keep the dashed energy routes visible even at minimum zoom.
         if ed.fs.stream_medium(*id) == Some(PortMedium::Energy) {
             let dash = 7.0 * scale;
@@ -1321,12 +1313,15 @@ pub(crate) fn selection_summary(ed: &Editor, items: impl IntoIterator<Item = Sel
     }
 }
 
-fn stream_full_label(fs: &Flowsheet, stream: &Stream) -> String {
-    let tag = stream_tag_name(fs, stream);
-    if tag == stream.name {
+pub(crate) fn stream_full_label(fs: &Flowsheet, stream: &Stream) -> String {
+    stream_label(stream_tag_name(fs, stream), &stream.name)
+}
+
+pub(crate) fn stream_label(tag: String, name: &str) -> String {
+    if tag == name {
         tag
     } else {
-        format!("{tag} ({})", stream.name)
+        format!("{tag} · {name}")
     }
 }
 
@@ -1358,10 +1353,6 @@ fn describe_canvas(
             let (_, status, _) = readout_status(readout.status, theme);
             let tag = stream_full_label(&ed.fs, stream);
             let mut description = format!("{tag}. {status}");
-            if specified {
-                description.push_str(". ");
-                description.push_str(SPECIFIED_READOUT);
-            }
             for (label, value) in readout.values {
                 description.push_str(&format!(". {label} {value}"));
             }
@@ -1398,7 +1389,7 @@ fn describe_canvas(
                         } else {
                             "Material stream"
                         };
-                        format!("{} ({kind})", stream_tag_name(&ed.fs, stream))
+                        format!("{} ({kind})", stream_full_label(&ed.fs, stream))
                     }),
                     None => None,
                 }

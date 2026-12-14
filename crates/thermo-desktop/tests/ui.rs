@@ -1407,12 +1407,12 @@ fn pressure_overlay_shows_current_absolute_pressure_and_stale_status() {
 }
 
 #[test]
-fn specified_inputs_overlay_marks_boundary_inputs_and_remembers_the_toggle() {
+fn specified_inputs_overlay_marks_feeds_and_units_and_remembers_the_toggle() {
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::kittest::NodeT;
     use engineering_desktop_style::theme::{ThemePreset, ValueRole};
 
-    let legend = "Specified outline · feed conditions and specified energy duties";
+    let legend = "Outline marks feeds and units with specified inputs";
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
     let project = h.state().editor().to_project().unwrap();
     assert!(h.query_by_label(legend).is_none());
@@ -1427,7 +1427,7 @@ fn specified_inputs_overlay_marks_boundary_inputs_and_remembers_the_toggle() {
     key(&mut h, Key::Enter);
     h.get_by_label(legend);
 
-    let (feed, feed_stream, downstream) = {
+    let (feed, feed_stream) = {
         let fs = &h.state().editor().fs;
         let feed = fs
             .units()
@@ -1439,17 +1439,17 @@ fn specified_inputs_overlay_marks_boundary_inputs_and_remembers_the_toggle() {
             .find(|stream| stream.from.unit == feed)
             .unwrap()
             .id;
-        let downstream = fs
-            .material_streams()
-            .find(|stream| fs.unit(stream.from.unit).unwrap().kind != UnitKind::Feed)
-            .unwrap()
-            .id;
-        (feed, feed_stream, downstream)
+        (feed, feed_stream)
     };
+    let cooler = unit_of_kind(&h, UnitKind::Cooler);
+    let separator = unit_of_kind(&h, UnitKind::Separator);
+    let mixer = unit_of_kind(&h, UnitKind::Mixer);
     for (item, outlined) in [
         (Selection::Unit(feed), true),
-        (Selection::Stream(feed_stream), true),
-        (Selection::Stream(downstream), false),
+        (Selection::Unit(cooler), true),
+        (Selection::Unit(separator), true),
+        (Selection::Unit(mixer), false),
+        (Selection::Stream(feed_stream), false),
     ] {
         h.state_mut().editor_mut().select(Some(item));
         h.run();
@@ -1473,6 +1473,9 @@ fn specified_inputs_overlay_marks_boundary_inputs_and_remembers_the_toggle() {
     h.state_mut().editor_mut().select(None);
     h.event(Event::PointerGone);
     h.run();
+    for tag in ["A", "B", "mix", "cool", "S5", "S6", "S7"] {
+        diamond(&h, tag);
+    }
     check_snapshot(&mut h, "specified_inputs_overlay_light");
 
     let mut storage = LayoutStorage::default();
@@ -1505,15 +1508,23 @@ fn specified_inputs_overlay_marks_boundary_inputs_and_remembers_the_toggle() {
             .value_colors(ValueRole::Specified)
             .border;
         let canvas = themed.state().editor().canvas_rect;
-        assert!(themed.output().shapes.iter().any(|entry| {
+        let outlines = themed.output().shapes.iter().filter(|entry| {
             entry.clip_rect == canvas
                 && matches!(&entry.shape, egui::Shape::Rect(rect) if rect.stroke.color == specified)
-        }), "{theme:?}");
-        assert!(themed.output().shapes.iter().any(|entry| {
-            entry.clip_rect == canvas
-                && matches!(&entry.shape, egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(specified))
-        }), "{theme:?}");
+        }).count();
+        assert_eq!(outlines, 5, "{theme:?}");
     }
+}
+
+#[test]
+fn snapshot_specified_inputs_overlay_dark() {
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    open_menu_path(&mut h, &["View"]);
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItemCheckBox, "Specified inputs")
+        .click_accesskit();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "specified_inputs_overlay_dark");
 }
 
 #[test]
@@ -1715,7 +1726,7 @@ fn stream_readout_follows_result_status_and_display_units() {
     );
     let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
     let description = canvas.accesskit_node().data().description().unwrap();
-    assert!(description.starts_with("S5 (expand). Solved. Temperature "));
+    assert!(description.starts_with("S5 · expand. Solved. Temperature "));
     assert!(description.contains("Pressure"));
     assert!(description.contains("Molar flow"));
     assert!(h.query_by_role(Role::Tooltip).is_none());
@@ -1738,7 +1749,7 @@ fn stream_readout_follows_result_status_and_display_units() {
     h.get_by_role(Role::Tooltip).get_by_label(reason);
     let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
     let description = canvas.accesskit_node().data().description().unwrap();
-    assert_eq!(description, format!("S5 (expand). Failed. {reason}"));
+    assert_eq!(description, format!("S5 · expand. Failed. {reason}"));
 
     let at = straight_stream_midpoint(&h, StreamId(5));
     right_click_at(&mut h, at);
@@ -1799,8 +1810,24 @@ fn solved_separator_diamonds_keep_full_names_available() {
                 .value(),
             Some(name)
         );
-        h.get_by_label(&format!("Canvas tag {tag}"));
+        h.get_by_label(&format!("{tag} · {name}"));
     }
+
+    let separator = unit_of_kind(&h, UnitKind::Separator);
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Unit(separator)));
+    h.run();
+    h.get_by_role_and_label(Role::Group, "S6 · separator_vapor");
+    let vapor = h.get_by_role_and_label(Role::Link, "S6 · separator_vapor");
+    vapor.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(StreamId(6)))
+    );
+    h.get_by_label("S6 · separator_vapor");
 
     h.get_by_label("Stream table").click();
     h.run();
@@ -1809,19 +1836,19 @@ fn solved_separator_diamonds_keep_full_names_available() {
     let project =
         flowsheet_project::Project::from_json(&ed.to_project().unwrap().to_json().unwrap())
             .unwrap();
-    for (id, name) in [
-        (StreamId(6), "separator_vapor"),
-        (StreamId(7), "separator_liquid"),
+    for (id, name, label) in [
+        (StreamId(6), "separator_vapor", "S6 · separator_vapor"),
+        (StreamId(7), "separator_liquid", "S7 · separator_liquid"),
     ] {
         assert!(
             tsv.lines()
                 .next()
                 .unwrap()
                 .split('\t')
-                .any(|cell| cell == name)
+                .any(|cell| cell == label)
         );
         assert_eq!(project.flowsheet.stream(id).unwrap().name, name);
-        h.get_by_role_and_label(Role::ColumnHeader, name);
+        h.get_by_role_and_label(Role::ColumnHeader, label);
     }
 }
 
@@ -2780,7 +2807,8 @@ fn recycle_message_links_to_the_tagged_tear_stream() {
         .tears[0]
         .0;
     let tear = flowsheet_core::StreamId(tear);
-    let tag = app.editor().fs.stream(tear).unwrap().name.clone();
+    let name = &app.editor().fs.stream(tear).unwrap().name;
+    let tag = format!("{tear} · {name}");
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label_contains("Messages, ").click();
     h.run();
@@ -2810,6 +2838,35 @@ fn recycle_message_links_to_the_tagged_tear_stream() {
     h.get_by_label_contains("Requested Broyden. Final method Direct substitution. Fallbacks to Wegstein, then Direct substitution.");
     assert!(h.query_by_label_contains("Recycle converged").is_none());
     h.get_by_role_and_label(Role::Link, &link);
+}
+
+#[test]
+fn energy_stream_diagnostics_show_the_canvas_tag_and_name() {
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let source = ed.add_unit_at(UnitKind::EnergySource, egui::pos2(100.0, 100.0));
+    let heater = ed.add_unit_at(UnitKind::Heater, egui::pos2(240.0, 100.0));
+    ed.fs.set_spec(
+        source,
+        UnitSpec::EnergySource {
+            duty: flowsheet_core::EnergySourceDuty::Specified(Some(5000.0)),
+        },
+    );
+    let stream = ed
+        .fs
+        .connect(PortRef::new(source, 0), PortRef::new(heater, 2))
+        .unwrap();
+    ed.fs.rename_stream(stream, "heating duty");
+
+    let mut h = harness(app, egui::Theme::Light);
+    let label = format!("Q{} · heating duty", stream.0);
+    let diagnostic = format!("Energy stream {label}: both");
+    h.get_by_label_contains(&diagnostic);
+    h.get_by_label("Copy").click();
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text) if text.contains(&diagnostic))
+    }));
 }
 
 fn harness(app: FlowsheetApp, theme: egui::Theme) -> Harness<'static, FlowsheetApp> {
@@ -11110,12 +11167,15 @@ fn rejected_port_counts_link_to_the_connected_stream_with_results_hidden() {
         h.get_by_role_and_label(Role::SpinButton, label)
             .set_value_accesskit(smaller);
         h.run();
-        let error = format!("Port {port_label} is connected to Connected feed.");
+        let error = format!("Port {port_label} is connected to {stream} · Connected feed.");
         h.get_by_label(&error);
         assert_eq!(h.state().editor().fs.unit(id).unwrap().spec, original);
         assert_eq!(h.state().editor().fs.stream(stream).unwrap().to, endpoint);
-        h.get_by_role_and_label(Role::Link, "Open stream Connected feed")
-            .focus();
+        h.get_by_role_and_label(
+            Role::Link,
+            &format!("Open stream {stream} · Connected feed"),
+        )
+        .focus();
         h.run();
         key(&mut h, Key::Enter);
         assert_eq!(
@@ -11225,7 +11285,7 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
 
             let table = h.get_by_label("Stream table").rect();
             click_at(&mut h, table.center());
-            let pressure = "Stream expand, Pressure, 20.000 bar(a). Current result";
+            let pressure = "Stream S5 · expand, Pressure, 20.000 bar(a). Current result";
             h.get_by_role_and_label(Role::GridCell, pressure).focus();
             h.run();
             let result = h.get_by_role_and_label(Role::GridCell, pressure);
@@ -11237,7 +11297,7 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
             assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Stale)));
             h.get_by_role_and_label(
                 Role::GridCell,
-                "Stream expand, Pressure, 2.0000e6 Pa(a). Stale result. Recalculation needed",
+                "Stream S5 · expand, Pressure, 2.0000e6 Pa(a). Stale result. Recalculation needed",
             );
             solve(&mut h);
             assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Failed)));
@@ -11245,7 +11305,7 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
             let reason = &h.state().editor().failure.as_ref().unwrap().message;
             h.get_by_role_and_label(
                 Role::GridCell,
-                &format!("Stream expand, Pressure, No value (Pa(a)). Failed. {reason}"),
+                &format!("Stream S5 · expand, Pressure, No value (Pa(a)). Failed. {reason}"),
             );
             assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
         }
@@ -11732,15 +11792,13 @@ fn set_links_are_selected_and_solved_from_the_properties_panel() {
     h.get_by_label("Linked temperature");
     h.get_by_label("Stream table").click();
     h.run();
+    let reference = format!("{source} · Temperature reference");
+    let linked = format!("{output} · Linked feed");
     for (stream, property, role) in [
-        ("Temperature reference", "Temperature", Some("Specified")),
-        ("Linked feed", "Temperature", None),
-        (
-            "Temperature reference",
-            "Mole fraction of methane",
-            Some("Specified"),
-        ),
-        ("Linked feed", "Mole fraction of methane", None),
+        (&reference, "Temperature", Some("Specified")),
+        (&linked, "Temperature", None),
+        (&reference, "Mole fraction of methane", Some("Specified")),
+        (&linked, "Mole fraction of methane", None),
     ] {
         let name = format!("Stream {stream}, {property}, ");
         assert_eq!(
@@ -15818,7 +15876,7 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
             h.get_by_label("Fit view").click();
             h.run();
             let ed = h.state_mut().editor_mut();
-            let name = ed.fs.stream(absent).unwrap().name.clone();
+            let name = format!("{tag} · {}", ed.fs.stream(absent).unwrap().name);
             let fps = ed.fingerprints();
             let (glyph, status, table_status) = match ed.stream_status(absent, &fps) {
                 Some(ItemStatus::Solved) => ("✔", "Solved", "Current result"),
@@ -15850,7 +15908,7 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
             assert_eq!(
                 description,
                 format!(
-                    "{tag} ({name}). {status}. Molar flow {zero_molar}. Mass flow {zero_mass}. Absent phase. Temperature and pressure are unavailable."
+                    "{name}. {status}. Molar flow {zero_molar}. Mass flow {zero_mass}. Absent phase. Temperature and pressure are unavailable."
                 )
             );
         }
@@ -19069,7 +19127,10 @@ fn stream_table_exports_selectable_solids_and_carrier_mass_bases() {
         assert_eq!(row[1], units);
         row[column].parse::<f64>().unwrap()
     };
-    for stream in ["Filter cake", "Purge slurry", "Fresh CaO makeup"] {
+    let cake = "S30 · Filter cake";
+    let purge = "S26 · Purge slurry";
+    let makeup = "S22 · Fresh CaO makeup";
+    for stream in [cake, purge, makeup] {
         let total = value("Total mass flow", stream, "kg/s");
         let dry = value("Dry-solids mass flow", stream, "kg/s");
         let retained = value("Retained-liquid mass flow", stream, "kg/s");
@@ -19077,16 +19138,10 @@ fn stream_table_exports_selectable_solids_and_carrier_mass_bases() {
         assert!(dry > 0.0);
         assert!((dry + retained + carrier - total).abs() < 1e-12);
     }
-    assert!(value("Retained-liquid mass flow", "Filter cake", "kg/s") > 0.0);
-    assert!(value("Free-carrier mass flow", "Purge slurry", "kg/s") > 0.0);
-    assert_eq!(
-        value("Free-carrier mass flow", "Fresh CaO makeup", "kg/s"),
-        0.0
-    );
-    assert_eq!(
-        value("Free-carrier molar flow", "Fresh CaO makeup", "mol/s"),
-        0.0
-    );
+    assert!(value("Retained-liquid mass flow", cake, "kg/s") > 0.0);
+    assert!(value("Free-carrier mass flow", purge, "kg/s") > 0.0);
+    assert_eq!(value("Free-carrier mass flow", makeup, "kg/s"), 0.0);
+    assert_eq!(value("Free-carrier molar flow", makeup, "mol/s"), 0.0);
 }
 
 #[test]
@@ -19156,7 +19211,7 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
 
     // The existing header controls stay in the Tab order. The results share
     // one stop, with arrows moving to another stream or quantity.
-    h.get_by_role_and_label(Role::ColumnHeader, "separator_liquid")
+    h.get_by_role_and_label(Role::ColumnHeader, "S7 · separator_liquid")
         .focus();
     h.run();
     key(&mut h, Key::Tab);
@@ -19174,7 +19229,7 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
     assert!(h.get_by_label(pressure).is_focused());
     key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
     assert!(
-        h.get_by_role_and_label(Role::ColumnHeader, "separator_liquid")
+        h.get_by_role_and_label(Role::ColumnHeader, "S7 · separator_liquid")
             .is_focused()
     );
     key(&mut h, Key::Tab);
@@ -19341,7 +19396,7 @@ fn stream_table_announces_missing_stale_and_failed_results() {
             .label()
             .unwrap()
     };
-    assert!(name(&h, "expand").ends_with("°C. Stale result. Recalculation needed"));
+    assert!(name(&h, "S5 · expand").ends_with("°C. Stale result. Recalculation needed"));
     key(&mut h, Key::F5);
     finish_solve(&mut h);
     assert_eq!(
@@ -19350,12 +19405,12 @@ fn stream_table_announces_missing_stale_and_failed_results() {
     );
     let reason = h.state().editor().failure.as_ref().unwrap().message.clone();
     assert_eq!(
-        name(&h, "expand"),
-        format!("Stream expand, Temperature, No value (°C). Failed. {reason}")
+        name(&h, "S5 · expand"),
+        format!("Stream S5 · expand, Temperature, No value (°C). Failed. {reason}")
     );
     h.get_by_label_contains("Latest flowsheet solve failed. See Messages.");
     assert!(name(&h, "A").ends_with("°C. Current result"));
-    let downstream = name(&h, "separator_vapor");
+    let downstream = name(&h, "S6 · separator_vapor");
     assert!(!downstream.contains("No value"), "{downstream}");
     assert!(downstream.contains("Stale result. Recalculation needed"));
 
@@ -19397,8 +19452,8 @@ fn stream_table_announces_missing_stale_and_failed_results() {
             .nth(column)
             .unwrap()
     };
-    assert_eq!(export("Status", "expand"), "Failed");
-    assert_eq!(export("Diagnostic", "expand"), reason);
+    assert_eq!(export("Status", "S5 · expand"), "Failed");
+    assert_eq!(export("Diagnostic", "S5 · expand"), reason);
     for row in [
         "Temperature",
         "Pressure",
@@ -19409,12 +19464,15 @@ fn stream_table_announces_missing_stale_and_failed_results() {
         "Molar entropy",
         "x methane",
     ] {
-        assert_eq!(export(row, "expand"), "", "{row}");
+        assert_eq!(export(row, "S5 · expand"), "", "{row}");
     }
     assert_eq!(export("Status", "A"), "Solved");
     assert!(!export("Temperature", "A").is_empty());
-    assert_eq!(export("Status", "separator_vapor"), "Stale (recalculate)");
-    assert!(!export("Temperature", "separator_vapor").is_empty());
+    assert_eq!(
+        export("Status", "S6 · separator_vapor"),
+        "Stale (recalculate)"
+    );
+    assert!(!export("Temperature", "S6 · separator_vapor").is_empty());
 }
 
 #[test]
@@ -19595,13 +19653,14 @@ fn copy_stream_table_always_includes_validity_when_status_row_is_hidden() {
         [rows[2][0], rows[3][0], rows[4][0], rows[5][0]],
         ["From", "To", "Temperature", "Pressure"]
     );
-    let column = |stream| names.iter().position(|name| *name == stream).unwrap();
+    let column = |stream: &str| names.iter().position(|name| *name == stream).unwrap();
     assert_eq!(statuses[column("A")], "Solved");
-    assert_eq!(statuses[column("expand")], "Stale (recalculate)");
-    assert_eq!(statuses[column("Unsolved")], "Unavailable");
+    assert_eq!(statuses[column("S5 · expand")], "Stale (recalculate)");
+    let unsolved = column(&format!("{fresh} · Unsolved"));
+    assert_eq!(statuses[unsolved], "Unavailable");
     assert!(rows[4][column("A")].parse::<f64>().is_ok());
-    assert!(rows[4][column("expand")].parse::<f64>().is_ok());
-    assert!(rows[4][column("Unsolved")].is_empty());
+    assert!(rows[4][column("S5 · expand")].parse::<f64>().is_ok());
+    assert!(rows[4][unsolved].is_empty());
 }
 
 #[test]
@@ -19930,14 +19989,14 @@ fn stream_table_reveals_selection_while_keeping_quantity_and_units_in_place() {
     };
     let quantity = header_rect(&h, "Quantity");
     let units = header_rect(&h, "Units");
-    let last = "separator_liquid";
+    let last = "S7 · separator_liquid";
     let initial_x = header_rect(&h, last).left();
     let selection = h
         .state()
         .editor()
         .fs
         .material_streams()
-        .find(|stream| stream.name == last)
+        .find(|stream| stream.name == "separator_liquid")
         .unwrap()
         .id;
     h.state_mut().editor_mut().selection = Some(Selection::Stream(selection));
@@ -19958,7 +20017,7 @@ fn stream_table_reveals_selection_while_keeping_quantity_and_units_in_place() {
     h.state_mut().editor_mut().selection = Some(Selection::Unit(separator));
     h.run();
     assert_eq!(selected(&h, last), Some(true));
-    assert_eq!(selected(&h, "separator_vapor"), Some(true));
+    assert_eq!(selected(&h, "S6 · separator_vapor"), Some(true));
     assert_eq!(selected(&h, "A"), Some(false));
 }
 
@@ -21165,7 +21224,7 @@ fn snapshot_semantic_stream_table(h: &mut Harness<FlowsheetApp>, theme: &str) {
     for _ in 0..8 {
         key(h, Key::ArrowUp);
     }
-    let failed_cell = "Stream expand, Temperature, ";
+    let failed_cell = "Stream S5 · expand, Temperature, ";
     h.get_by_label_contains(failed_cell).focus();
     h.event(Event::PointerGone);
     h.run();

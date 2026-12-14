@@ -310,7 +310,10 @@ pub(super) fn unit_properties(
                     match (ed.fs.stream_at(endpoint), port.unavailable_reason) {
                         (Some(s), _) => {
                             let sid = s.id;
-                            if ui.link(s.name.clone()).clicked() {
+                            if ui
+                                .link(crate::canvas::stream_full_label(&ed.fs, s))
+                                .clicked()
+                            {
                                 selected_link = Some(Selection::Stream(sid));
                             }
                         }
@@ -1526,10 +1529,11 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     let Some(s) = ed.fs.stream_at(PortRef::new(id, i)) else {
                         continue;
                     };
+                    let label = crate::canvas::stream_full_label(&ed.fs, s);
                     let result = ed.stream_presentation(s.id, fps);
                     let Some(e) = result.energy else {
                         if let Some(reason) = result.diagnostic {
-                            ui.label(format!("{port} ({})", s.name));
+                            ui.label(format!("{port} ({label})"));
                             ui.label(format!("Failed. {reason}"));
                             ui.end_row();
                         }
@@ -1540,7 +1544,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         PortDirection::Inlet => "in",
                         PortDirection::Outlet => "out",
                     };
-                    ui.label(format!("{port} ({}, {arrow})", s.name));
+                    ui.label(format!("{port} ({label}, {arrow})"));
                     quantity_readout(ui, u, Quantity::Duty, e.duty_w, st);
                     ui.end_row();
                 }
@@ -1700,16 +1704,16 @@ fn material_outlet_results(ui: &mut Ui, ed: &Editor, unit: &Unit, fps: &Fingerpr
             continue;
         };
         let stale = status == ItemStatus::Stale;
-        let tag = crate::canvas::stream_tag_name(&ed.fs, stream);
+        let label = crate::canvas::stream_full_label(&ed.fs, stream);
         ui.scope_builder(
             UiBuilder::new()
                 .id_salt(("outlet results", stream.id))
                 .accessibility_role(Role::Group)
-                .accessibility_label(tag.clone()),
+                .accessibility_label(label.clone()),
             |ui| {
                 result_value(
                     ui,
-                    RichText::new(format!("{tag} · {}", port.label())).strong(),
+                    RichText::new(format!("{label} · {}", port.label())).strong(),
                     stale,
                 );
                 if let Some(readout) = material_readout(&result) {

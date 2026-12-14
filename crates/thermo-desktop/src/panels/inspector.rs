@@ -25,6 +25,14 @@ pub(super) fn header(
 ) -> Option<ProjectAction> {
     let selection = ed.selection?;
     let theme = Theme::for_ui(ui);
+    if let Selection::Stream(id) = selection
+        && let Some(stream) = ed.fs.stream(id)
+    {
+        let label = crate::canvas::stream_full_label(&ed.fs, stream);
+        if label != name {
+            ui_style::section_heading(ui, label);
+        }
+    }
     let action = ui
         .push_id(("inspector_header", selection), |ui| {
             let draft_id = ui.make_persistent_id(("tag draft", ed.project_generation));

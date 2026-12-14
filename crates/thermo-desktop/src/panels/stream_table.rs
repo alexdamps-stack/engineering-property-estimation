@@ -42,7 +42,9 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
     write_delimited_row(
         &mut out,
         separator,
-        HEADINGS.into_iter().chain(cols.iter().map(|(_, c)| c.name)),
+        HEADINGS
+            .into_iter()
+            .chain(cols.iter().map(|(_, c)| c.name.as_str())),
     );
     let mut rows: Vec<_> = ed.stream_table_rows.visible(&components).collect();
     if !rows.contains(&StreamRowKey::Status) {
@@ -477,7 +479,7 @@ impl ValueColumns<'_> {
             .iter()
             .enumerate()
             .map(|(index, (_, col))| {
-                let header = text_width(ui, engineering_desktop_style::semibold(ui, col.name))
+                let header = text_width(ui, engineering_desktop_style::semibold(ui, &col.name))
                     + 2.0 * ui.spacing().button_padding.x;
                 self.rows
                     .iter()
@@ -536,14 +538,15 @@ impl ValueColumns<'_> {
             .enumerate()
             .map(|(index, (id, c))| {
                 let selected = self.selected[index];
-                let mut text = engineering_desktop_style::semibold(ui, c.name);
+                let mut text = engineering_desktop_style::semibold(ui, &c.name);
                 if selected {
                     text = text.underline().color(theme.numeric_ink);
                 }
                 let mut cell_ui = cell_ui(ui, rect_at(0, index), false);
                 let header = cell_ui
                     .add(egui::Button::selectable(selected, text).truncate())
-                    .accessible_name(c.name);
+                    .accessible_name(&c.name)
+                    .on_hover_text(&c.name);
                 move_cell_to_grid(&cell_ui);
                 if header.clicked() {
                     clicked = Some(*id);
@@ -738,7 +741,7 @@ impl StreamRowKey {
         } else {
             String::new()
         };
-        let stream = c.name;
+        let stream = &c.name;
         match self {
             Self::Status => format!("Stream {stream}, Status, {status}{failure}"),
             Self::From | Self::To => format!("Stream {stream}, {quantity}, {value}"),
@@ -878,7 +881,7 @@ mod tests {
         let lines: Vec<&str> = tsv.lines().collect();
         let columns = lines[0].split('\t').count();
         assert_eq!(columns, 2 + ed.fs.streams().count());
-        assert!(lines[0].contains("bad name with breaks"));
+        assert!(lines[0].contains(&format!("{id} · bad name with breaks")));
         assert!(lines.iter().all(|l| l.split('\t').count() == columns));
     }
 
@@ -906,7 +909,7 @@ mod tests {
         for separator in [',', ';'] {
             let csv = stream_table_export(&mut ed, separator);
             assert!(csv.starts_with(&format!(
-                "\u{feff}Quantity{separator}Units{separator}\"comma, semicolon; quote\"\"\nnewline\"{separator}"
+                "\u{feff}Quantity{separator}Units{separator}\"{id} · comma, semicolon; quote\"\"\nnewline\"{separator}"
             )), "{csv}");
             assert!(csv.contains(&format!(
                 "Temperature{separator}K{separator}{value}{separator}"
@@ -925,12 +928,15 @@ mod tests {
         for separator in [comma.csv_separator(), ','] {
             let csv = stream_table_export(&mut ed, separator);
             assert!(csv.starts_with(&format!(
-                "\u{feff}Quantity{separator}Units{separator}Kühlung 2 m³{separator}"
+                "\u{feff}Quantity{separator}Units{separator}{id} · Kühlung 2 m³{separator}"
             )));
             assert!(csv.contains(&format!("Temperature{separator}°C{separator}")));
             assert!(csv.contains(&format!("Status{separator}{separator}")));
         }
-        assert!(stream_table_tsv(&mut ed).starts_with("Quantity\tUnits\tKühlung 2 m³\t"));
+        assert!(
+            stream_table_tsv(&mut ed)
+                .starts_with(&format!("Quantity\tUnits\t{id} · Kühlung 2 m³\t"))
+        );
     }
 
     #[test]

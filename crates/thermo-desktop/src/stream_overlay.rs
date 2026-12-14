@@ -7,7 +7,10 @@ use eframe::egui::{
     vec2,
 };
 use engineering_desktop_style::theme::ValueRole;
-use flowsheet_core::{DefaultSpecField, EnergySourceDuty, StreamId, UnitId, UnitSpec};
+use flowsheet_core::{
+    DefaultSpecField, EnergySourceDuty, ExchangerSpec, MixerPressure, PressureRise, PressureSpec,
+    SeparatorThermal, StreamId, ThermalSpec, Unit, UnitId, UnitSpec,
+};
 use flowsheet_project::StateResult;
 
 use crate::canvas::stream_tag_name;
@@ -43,7 +46,13 @@ impl StreamOverlay {
     }
 
     pub(crate) fn data(self, ed: &mut Editor, show_specified: bool) -> Option<OverlayData> {
-        let specified = show_specified.then(|| SpecifiedInputs::new(ed));
+        let specified = show_specified.then(|| {
+            ed.fs
+                .units()
+                .filter(|unit| has_specified_inputs(ed, unit))
+                .map(|unit| unit.id)
+                .collect()
+        });
         if self == Self::Drafting {
             return specified.map(|specified| OverlayData {
                 mode: self,
@@ -286,70 +295,111 @@ pub(crate) struct OverlayData {
     readings: HashMap<StreamId, Reading>,
     range: Option<ScalarRange>,
     solve_failed: bool,
-    specified: Option<SpecifiedInputs>,
+    specified: Option<HashSet<UnitId>>,
 }
 
-struct SpecifiedInputs {
-    units: HashSet<UnitId>,
-    streams: HashSet<StreamId>,
+fn has_specified_inputs(ed: &Editor, unit: &Unit) -> bool {
+    let has_specified_composition = || {
+        !unit
+            .default_spec_fields
+            .contains(&DefaultSpecField::FeedComposition)
+            && ed.feeds.get(&unit.id).is_some_and(|z| !z.is_empty())
+    };
+    unit.has_specified_seeded_field()
+        || match &unit.spec {
+            UnitSpec::Feed {
+                temperature_k,
+                pressure_pa,
+                molar_flow_mol_s,
+            } => {
+                temperature_k.is_some()
+                    || pressure_pa.is_some()
+                    || molar_flow_mol_s.is_some()
+                    || has_specified_composition()
+            }
+            UnitSpec::ParticleFeed(feed) => {
+                feed.carrier_temperature_k.is_some()
+                    || feed.pressure_pa.is_some()
+                    || feed.carrier_molar_flow_mol_s != 0.0
+                    || !feed.populations.is_empty()
+                    || has_specified_composition()
+            }
+            UnitSpec::EnergySource { duty } => matches!(duty, EnergySourceDuty::Specified(Some(_))),
+            UnitSpec::Mixer { outlet_pressure } => {
+                matches!(outlet_pressure, MixerPressure::Specified(Some(_)))
+            }
+            UnitSpec::HeatExchange { thermal, .. } => matches!(
+                thermal,
+                ThermalSpec::OutletTemperature(Some(_)) | ThermalSpec::Duty(Some(_))
+            ),
+            UnitSpec::Valve { pressure } => specified_pressure(*pressure),
+            UnitSpec::Separator {
+                thermal, sizing, ..
+            } => specified_thermal(*thermal) || sizing.is_some(),
+            UnitSpec::Splitter { fraction_to_first } => fraction_to_first.is_some(),
+            UnitSpec::HeatExchanger {
+                thermal, sizing, ..
+            } => {
+                matches!(
+                    thermal,
+                    ExchangerSpec::HotOutletTemperature(Some(_))
+                        | ExchangerSpec::ColdOutletTemperature(Some(_))
+                        | ExchangerSpec::Duty(Some(_))
+                        | ExchangerSpec::HotEndApproach(Some(_))
+                        | ExchangerSpec::ColdEndApproach(Some(_))
+                ) || sizing.is_some()
+            }
+            UnitSpec::Pressurize { pressure, .. } => matches!(
+                pressure,
+                PressureRise::OutletPressure(Some(_)) | PressureRise::PressureIncrease(Some(_))
+            ),
+            UnitSpec::Expand {
+                pressure, sizing, ..
+            } => specified_pressure(*pressure) || sizing.is_some(),
+            // Group-specific forms also store choices and collections that
+            // have no per-field provenance. Compare them with their seeds.
+            UnitSpec::Rotating(_)
+            | UnitSpec::HeatTransport(_)
+            | UnitSpec::SimpleLogical(_)
+            | UnitSpec::Columns(_)
+            | UnitSpec::Multiphase(_)
+            | UnitSpec::Solids(_)
+            | UnitSpec::ConversionReactor { .. }
+            | UnitSpec::YieldReactor { .. }
+            | UnitSpec::EquilibriumReactor { .. }
+            | UnitSpec::GibbsReactor { .. }
+            | UnitSpec::Cstr { .. }
+            | UnitSpec::PlugFlow { .. }
+            | UnitSpec::Batch { .. } => unit.spec != unit.kind.default_spec(),
+            UnitSpec::Product | UnitSpec::EnergySink => false,
+        }
 }
 
-impl SpecifiedInputs {
-    fn new(ed: &Editor) -> Self {
-        let units: HashSet<_> = ed
-            .fs
-            .units()
-            .filter(|unit| {
-                let has_specified_composition = || {
-                    !unit
-                        .default_spec_fields
-                        .contains(&DefaultSpecField::FeedComposition)
-                        && ed.feeds.get(&unit.id).is_some_and(|z| !z.is_empty())
-                };
-                match &unit.spec {
-                    UnitSpec::Feed {
-                        temperature_k,
-                        pressure_pa,
-                        molar_flow_mol_s,
-                    } => {
-                        temperature_k.is_some()
-                            || pressure_pa.is_some()
-                            || molar_flow_mol_s.is_some()
-                            || has_specified_composition()
-                    }
-                    UnitSpec::ParticleFeed(feed) => {
-                        feed.carrier_temperature_k.is_some()
-                            || feed.pressure_pa.is_some()
-                            || feed.carrier_molar_flow_mol_s != 0.0
-                            || !feed.populations.is_empty()
-                            || has_specified_composition()
-                    }
-                    UnitSpec::EnergySource {
-                        duty: EnergySourceDuty::Specified(Some(_)),
-                    } => true,
-                    _ => false,
-                }
-            })
-            .map(|unit| unit.id)
-            .collect();
-        let streams = ed
-            .fs
-            .streams()
-            .filter(|stream| units.contains(&stream.from.unit))
-            .map(|stream| stream.id)
-            .collect();
-        Self { units, streams }
-    }
+fn specified_pressure(pressure: PressureSpec) -> bool {
+    matches!(
+        pressure,
+        PressureSpec::OutletPressure(Some(_)) | PressureSpec::PressureDrop(Some(_))
+    )
+}
+
+fn specified_thermal(thermal: SeparatorThermal) -> bool {
+    matches!(
+        thermal,
+        SeparatorThermal::OutletTemperature(Some(_)) | SeparatorThermal::Duty(Some(_))
+    )
 }
 
 pub(crate) const SPECIFIED_READOUT: &str = "Has specified inputs";
 
 impl OverlayData {
     pub(crate) fn has_specified_inputs(&self, item: Selection) -> bool {
-        self.specified.as_ref().is_some_and(|specified| match item {
-            Selection::Unit(id) => specified.units.contains(&id),
-            Selection::Stream(id) => specified.streams.contains(&id),
-        })
+        if let Selection::Unit(id) = item {
+            self.specified
+                .as_ref()
+                .is_some_and(|units| units.contains(&id))
+        } else {
+            false
+        }
     }
 
     pub(crate) fn reading_label(
@@ -439,7 +489,7 @@ impl OverlayData {
                     }
                 }
                 if self.specified.is_some() {
-                    let label = "Specified outline · feed conditions and specified energy duties";
+                    let label = "Outline marks feeds and units with specified inputs";
                     inline_group(ui, 18.0, &[label], |ui| {
                         let (rect, _) = ui.allocate_exact_size(vec2(18.0, 12.0), Sense::hover());
                         ui.painter().rect_stroke(
@@ -569,7 +619,7 @@ mod tests {
     use flowsheet_core::{PortRef, UnitKind};
 
     #[test]
-    fn specified_overlay_updates_when_a_boundary_input_changes() {
+    fn specified_overlay_tracks_user_inputs_and_ignores_seeded_values() {
         let mut ed = Editor::default();
         let feed = ed.fs.add_unit(UnitKind::Feed);
         let product = ed.fs.add_unit(UnitKind::Product);
@@ -578,6 +628,8 @@ mod tests {
             .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
             .unwrap();
         let source = ed.fs.add_unit(UnitKind::EnergySource);
+        let separator = ed.fs.add_unit(UnitKind::Separator);
+        ed.fs.record_seeded_spec_fields(separator);
         let marked = |ed: &mut Editor, item| {
             StreamOverlay::Drafting
                 .data(ed, true)
@@ -587,11 +639,12 @@ mod tests {
         assert!(!marked(&mut ed, Selection::Unit(feed)));
         assert!(!marked(&mut ed, Selection::Stream(stream)));
         assert!(!marked(&mut ed, Selection::Unit(source)));
+        assert!(!marked(&mut ed, Selection::Unit(separator)));
 
         ed.feeds.insert(feed, vec![1.0]);
         ed.fs
             .set_default_spec_fields(feed, &[DefaultSpecField::FeedComposition]);
-        assert!(!marked(&mut ed, Selection::Stream(stream)));
+        assert!(!marked(&mut ed, Selection::Unit(feed)));
         ed.fs.set_default_spec_fields(feed, &[]);
         ed.fs.set_spec(
             source,
@@ -600,11 +653,25 @@ mod tests {
             },
         );
         assert!(marked(&mut ed, Selection::Unit(feed)));
-        assert!(marked(&mut ed, Selection::Stream(stream)));
+        assert!(!marked(&mut ed, Selection::Stream(stream)));
         assert!(marked(&mut ed, Selection::Unit(source)));
         assert!(!marked(&mut ed, Selection::Unit(product)));
         ed.feeds.remove(&feed);
-        assert!(!marked(&mut ed, Selection::Stream(stream)));
+        assert!(!marked(&mut ed, Selection::Unit(feed)));
+
+        for (temperature, expected) in [(None, false), (Some(300.0), true), (None, false)] {
+            ed.fs.set_spec(
+                separator,
+                UnitSpec::Separator {
+                    thermal: SeparatorThermal::OutletTemperature(temperature),
+                    pressure_drop_pa: 0.0,
+                    sizing: None,
+                },
+            );
+            assert_eq!(marked(&mut ed, Selection::Unit(separator)), expected);
+        }
+        ed.fs.set_default_spec_fields(separator, &[]);
+        assert!(marked(&mut ed, Selection::Unit(separator)));
     }
 
     #[test]

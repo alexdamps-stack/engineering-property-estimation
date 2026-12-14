@@ -2504,6 +2504,16 @@ pub struct Unit {
 }
 
 impl Unit {
+    /// Whether a field that can have a seeded value is currently specified,
+    /// according to the same provenance used for inspector fields.
+    pub fn has_specified_seeded_field(&self) -> bool {
+        DefaultSpecField::seeded_fields(&self.spec).any(|field| {
+            field != DefaultSpecField::FeedComposition
+                && field.value(&self.spec).is_some()
+                && !self.default_spec_fields.contains(&field)
+        })
+    }
+
     /// [`UnitSpec::issues`] plus checks that depend on the unit kind: a heater
     /// with a negative duty or a cooler with a positive duty is contradictory
     /// (proposal section 2.4) and is reported before solving. Direction checks

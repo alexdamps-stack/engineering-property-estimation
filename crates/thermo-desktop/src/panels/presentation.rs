@@ -264,7 +264,7 @@ pub(crate) fn stream_readout<'a>(
 
 /// One stream of the stream table.
 pub(super) struct StreamColumn<'a> {
-    pub(super) name: &'a str,
+    pub(super) name: String,
     pub(super) result: StreamPresentation<'a>,
 }
 
@@ -274,13 +274,17 @@ pub(super) fn stream_columns<'a>(
     ed: &'a Editor,
     fps: &Fingerprints,
 ) -> Vec<(StreamId, StreamColumn<'a>)> {
+    let mut tags = crate::canvas::stream_tag_names(&ed.fs);
     ed.fs
         .material_streams()
         .map(|stream| {
             (
                 stream.id,
                 StreamColumn {
-                    name: &stream.name,
+                    name: crate::canvas::stream_label(
+                        tags.remove(&stream.id).unwrap(),
+                        &stream.name,
+                    ),
                     result: ed.stream_presentation(stream.id, fps),
                 },
             )

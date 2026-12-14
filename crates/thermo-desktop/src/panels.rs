@@ -408,12 +408,7 @@ fn selection_roster(
                 Selection::Unit(id) => ed.fs.unit(id)?.name.clone(),
                 Selection::Stream(id) => {
                     let stream = ed.fs.stream(id)?;
-                    let tag = crate::canvas::stream_tag_name(&ed.fs, stream);
-                    if tag == stream.name {
-                        tag
-                    } else {
-                        format!("{tag} ({})", stream.name)
-                    }
+                    crate::canvas::stream_full_label(&ed.fs, stream)
                 }
             };
             Some((item, tag))
