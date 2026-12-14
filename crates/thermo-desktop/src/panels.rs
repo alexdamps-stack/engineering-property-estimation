@@ -219,8 +219,12 @@ pub(crate) fn properties(
     let mut action = None;
     let mut selected_unit = None;
     // The short-workspace layout gives the panel a different parent UI.
-    // Keep inspector widget IDs stable when that layout changes.
-    let inspector_id = ui.ctx().viewport_id().root_ui_id().with("properties");
+    // Keep draft widget IDs stable across layouts and out of the copy inspector.
+    let inspector_id = if ui.is_enabled() {
+        ui.ctx().viewport_id().root_ui_id().with("properties")
+    } else {
+        ui.make_persistent_id("read-only properties")
+    };
     let header_id = inspector_id.with("selection header");
     let header_height_id = header_id.with(ed.selection);
     let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
@@ -511,6 +515,7 @@ pub(crate) fn bottom_panel(
     items: &[Message],
     filter: &mut MessageFilter,
     focus_results: Option<BottomTab>,
+    status: Option<&str>,
 ) -> Option<BottomPanelAction> {
     let counts = MessageCounts::of(items);
     let (messages_tab, command) = ui
@@ -544,6 +549,9 @@ pub(crate) fn bottom_panel(
                 if focus_results == Some(target) {
                     response.request_focus();
                 }
+            }
+            if let Some(status) = status {
+                ui.weak(status);
             }
             let command = ui
                 .with_layout(Layout::right_to_left(Align::Center), |ui| {

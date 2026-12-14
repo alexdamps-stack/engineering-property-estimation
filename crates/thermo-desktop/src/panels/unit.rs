@@ -24,7 +24,7 @@ use flowsheet_core::units::reactors::yield_sizing::{
 use flowsheet_core::units::rotating::CompressorSizingResult;
 use flowsheet_core::units::separator_sizing::SeparatorSizingResult;
 use flowsheet_core::units::simple_logical::{
-    AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec, TankSizing,
+    AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec, SpreadsheetSpec, TankSizing,
 };
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
@@ -110,7 +110,12 @@ pub(super) fn unit_properties(
     if unit.kind == UnitKind::Spreadsheet {
         section_heading(ui, "Worksheet");
         diagnostic_notice(ui, activated, notice);
-        ui.push_id(("spreadsheet", id), |ui| spreadsheet::panel(ui, ed, id));
+        if ui.is_enabled() {
+            ui.push_id(("spreadsheet", id), |ui| spreadsheet::panel(ui, ed, id));
+        } else if let Some(spec) = SpreadsheetSpec::of(&unit.spec) {
+            // The editable worksheet window keeps its open state in the shared context.
+            spreadsheet::show_values(ui, ed, id, spec);
+        }
         return None;
     }
     let mut spec = unit.spec.clone();
@@ -253,7 +258,11 @@ pub(super) fn unit_properties(
         ui.colored_label(theme.error, message);
     }
     let defaults = DefaultFields::finish(ui);
-    let result = ed.set_inspector_spec(id, spec, edit_field(ui.ctx()), Some(&defaults));
+    let result = if ui.is_enabled() {
+        ed.set_inspector_spec(id, spec, edit_field(ui.ctx()), Some(&defaults))
+    } else {
+        Ok(())
+    };
     if let Some(stream) = port_counts::finish(ui, ed, unit, result) {
         selected_link = Some(Selection::Stream(stream));
     }
@@ -656,7 +665,9 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
             ui.label(RichText::new(text).weak());
         }
     });
-    ed.set_feed(id, x, edit_field(ui.ctx()), seeded);
+    if ui.is_enabled() {
+        ed.set_feed(id, x, edit_field(ui.ctx()), seeded);
+    }
     editor
 }
 
