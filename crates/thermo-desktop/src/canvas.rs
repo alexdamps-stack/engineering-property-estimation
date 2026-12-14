@@ -107,8 +107,11 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
     }
 }
 
-pub(crate) fn show_read_only(ui: &mut Ui, ed: &mut Editor) {
-    show_canvas(ui, ed, CanvasMode::ReadOnly, None, None, false);
+pub(crate) fn show_read_only(ui: &mut Ui, ed: &mut Editor, reveal: Option<Selection>) {
+    let (response, _, _) = show_canvas(ui, ed, CanvasMode::ReadOnly, reveal, None, false);
+    if !Popup::is_any_open(ui.ctx()) {
+        cancel_interaction(&response, ed, None);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

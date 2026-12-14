@@ -1,5 +1,7 @@
 use eframe::egui::{
-    self, Color32, Context, Id, Panel, RichText, Stroke, Ui, ViewportCommand, vec2,
+    self, Color32, Context, Event, Id, Panel, RichText, Stroke, Ui, ViewportCommand,
+    accesskit::{Action, ActionRequest},
+    vec2,
 };
 use engineering_desktop_style::theme::Theme;
 use flowsheet_project::Project;
@@ -9,7 +11,7 @@ use flowsheet_project::study_run::{
 
 use super::labels::{format_utc, run_by_id, run_label};
 use super::{FlowsheetApp, RevisionDialog};
-use crate::app::{WorkspaceTab, workspace_tabs};
+use crate::app::{WorkspaceTab, commands::CommandId, workspace_tabs};
 use crate::{canvas, dialog_focus, editor::Selection, panels, ui_style};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,6 +148,7 @@ impl FlowsheetApp {
         app.preferences.appearance = self.preferences.appearance;
         app.preferences.minimap = self.preferences.minimap;
         app.editor.load_project(project);
+        app.editor.display_options = self.preferences.units.display_options();
         app.bottom_tab = panels::BottomTab::StreamTable;
         if mode == TrialMode::Editable {
             let baseline = app.editor.to_project().and_then(|p| p.to_json().ok());
@@ -251,6 +254,23 @@ impl FlowsheetApp {
                 return;
             }
         }
+        if trial.mode == TrialMode::ReadOnly {
+            // egui's numeric widgets read value actions even when disabled.
+            ui.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        Event::AccessKitActionRequest(ActionRequest {
+                            action: Action::SetValue
+                                | Action::Increment
+                                | Action::Decrement
+                                | Action::ReplaceSelectedText,
+                            ..
+                        })
+                    )
+                });
+            });
+        }
         ui.push_id("detached revision workspace", |ui| {
             if trial.mode == TrialMode::Editable {
                 if trial.confirm_return.is_none() {
@@ -277,10 +297,16 @@ impl FlowsheetApp {
                 if trial.show_results
                     && let Some(run) = &trial.recorded_run
                 {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        workspace_tabs::describe_panel(ui, "Recorded results");
-                        trial.app.show_recorded_outcome(ui, run);
-                    });
+                    if egui::CentralPanel::default()
+                        .show(ui, |ui| {
+                            workspace_tabs::describe_panel(ui, "Recorded results");
+                            trial.app.show_recorded_outcome(ui, run)
+                        })
+                        .inner
+                    {
+                        trial.show_results = false;
+                        trial.app.workspace_tab = WorkspaceTab::Flowsheet;
+                    }
                 } else if trial.app.workspace_tab == WorkspaceTab::Properties {
                     egui::CentralPanel::default().show(ui, |ui| {
                         ui.disable();
@@ -323,7 +349,7 @@ impl FlowsheetApp {
         self.revisions.trial = Some(trial);
     }
 
-    fn show_recorded_outcome(&mut self, ui: &mut Ui, run: &RunRecord) {
+    fn show_recorded_outcome(&mut self, ui: &mut Ui, run: &RunRecord) -> bool {
         match &run.outcome {
             Some(RunOutcome::Failed { diagnostic }) => {
                 ui.strong("Calculation failed");
@@ -355,21 +381,67 @@ impl FlowsheetApp {
                     ui.label(format!("Setpoint {} mol", spec.setpoint_mol.mol()));
                 }
             }
-            Some(RunOutcome::Completed { .. }) => {
-                let items = panels::messages_of(&mut self.editor);
-                let action = panels::bottom_panel(
-                    ui,
-                    &mut self.editor,
-                    &mut self.bottom_tab,
-                    &items,
-                    &mut self.message_filter,
-                    None,
-                );
-                if let Some(panels::BottomPanelAction::Command(command)) = action {
+            Some(RunOutcome::Completed { .. }) => return self.show_copy_results(ui, false),
+        }
+        false
+    }
+
+    fn show_copy_results(&mut self, ui: &mut Ui, docked: bool) -> bool {
+        let status = self.editor.results.is_none().then_some("Not solved");
+        let items = panels::messages_of(&mut self.editor);
+        let previous_results_tab = self.bottom_tab;
+        let table_with_notice = docked
+            && ui_style::short_workspace(ui)
+            && self.bottom_tab != panels::BottomTab::Messages
+            && matches!(
+                self.editor.solve_blocker(),
+                Some(crate::editor::SolveBlocker::Prerequisite(_))
+            );
+        let mut action = None;
+        let mut show = |ui: &mut Ui| {
+            action = panels::bottom_panel(
+                ui,
+                &mut self.editor,
+                &mut self.bottom_tab,
+                &items,
+                &mut self.message_filter,
+                None,
+                status,
+            );
+        };
+        if docked {
+            self.workspace_layout
+                .show_results(ui, table_with_notice, show);
+        } else {
+            show(ui);
+        }
+        if self.bottom_tab != previous_results_tab {
+            ui.request_repaint();
+        }
+        let selection = match action {
+            Some(panels::BottomPanelAction::Message(message)) => message.unit.map(Selection::Unit),
+            Some(panels::BottomPanelAction::Tear(id)) => Some(Selection::Stream(id)),
+            Some(panels::BottomPanelAction::Command(command)) => {
+                if matches!(
+                    command,
+                    CommandId::CopyMessages
+                        | CommandId::CopyTable
+                        | CommandId::CopyEnergyStreams
+                        | CommandId::ExportTable(_)
+                ) {
                     command.command().execute(self, ui.ctx(), None);
                 }
+                None
             }
+            None => None,
+        };
+        if let Some(selection) = selection {
+            // Message links in a copy locate the item without opening an editor.
+            self.editor.select(Some(selection));
+            self.reveal_target = Some(selection);
+            ui.request_repaint();
         }
+        selection.is_some()
     }
 
     fn show_read_only_flowsheet(&mut self, ui: &mut Ui) {
@@ -412,8 +484,11 @@ impl FlowsheetApp {
             });
             if selection != editor.selection {
                 editor.select(selection);
+                self.reveal_target = selection;
+                ui.request_repaint();
             }
         });
+        self.show_copy_results(ui, true);
         if self.editor.selection.is_some() {
             self.workspace_layout.panels.inspector.visible = true;
             let editor = &mut self.editor;
@@ -431,9 +506,19 @@ impl FlowsheetApp {
                     );
                 });
         }
+        let previous_canvas = self.editor.canvas_rect;
+        let reveal = self.reveal_target;
         egui::CentralPanel::no_frame().show(ui, |ui| {
             workspace_tabs::describe_panel(ui, WorkspaceTab::Flowsheet.label());
-            canvas::show_read_only(ui, &mut self.editor);
+            canvas::show_read_only(ui, &mut self.editor, reveal);
         });
+        if reveal.is_some() {
+            // Keep the item in view while its inspector settles at the new size.
+            if self.editor.canvas_rect == previous_canvas && !ui.ctx().will_discard() {
+                self.reveal_target = None;
+            } else {
+                ui.request_repaint();
+            }
+        }
     }
 }

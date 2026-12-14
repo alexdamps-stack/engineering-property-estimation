@@ -1257,6 +1257,7 @@ impl FlowsheetApp {
                     &items,
                     &mut self.message_filter,
                     focus_results,
+                    None,
                 )
             });
         if self.bottom_tab != previous_results_tab {
