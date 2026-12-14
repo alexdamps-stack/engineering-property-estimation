@@ -20259,6 +20259,7 @@ fn copied_messages_keep_recycle_currency_and_filter_visible_rows() {
     h.get_by_label_contains("Recycle converged");
     let current = copy(&mut h);
     assert!(current.contains("Information\tCurrent\tRecycle converged"));
+    assert!(current.contains("Material balance prediction verified before Wegstein updates."));
     assert!(current.contains(&format!("Warning\tCurrent\t{origin}")));
     let ed = h.state_mut().editor_mut();
     let mut spec = ed.fs.unit(id).unwrap().spec.clone();

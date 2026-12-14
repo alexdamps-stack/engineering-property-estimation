@@ -1591,6 +1591,9 @@ pub struct RecycleResult {
     pub requested: Option<flowsheet_core::RecycleSolver>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub before_acceleration: bool,
+    /// Full balance and closure checks accepted the material prediction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reduced_start: bool,
 }
 
 /// Snapshot of one successful flowsheet calculation.
@@ -1811,6 +1814,7 @@ impl ResultSet {
                 fallbacks: r.fallbacks.clone(),
                 requested: Some(r.requested),
                 before_acceleration: r.before_acceleration,
+                reduced_start: r.reduced_start,
             }),
             provenance,
             solved_at_unix_s,

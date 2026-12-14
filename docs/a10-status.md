@@ -144,9 +144,11 @@ after the full workspace run.
 
 ## Limits
 
-Direct substitution need not converge for arbitrary loops. There is no
-Wegstein/Newton recycle acceleration, optimal tear selection, or desktop tear
-configuration form. The explicit API supplies process-specific starting states
+The original A10 measurements above describe direct substitution. The
+[current default](../validation/solver-defaults.md) adds material prediction,
+dependency scheduling and bounded Wegstein updates. Direct substitution
+and Broyden remain selectable. No method guarantees convergence for arbitrary loops.
+The explicit API supplies process-specific starting states
 and iteration limits when the automatic start is unsuitable.
 Disconnected material loops need an explicit circulation flow and tear state.
 Pressure-loss loops still need a supported pressure-raising operation; drawing

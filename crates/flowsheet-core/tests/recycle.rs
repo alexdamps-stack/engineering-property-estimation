@@ -862,6 +862,8 @@ fn recycle_matches_analytic_flow_component_and_energy_solution_reproducibly() {
             let repeat = run();
             let closure = report.recycle.as_ref().unwrap();
             assert_eq!(closure.iterations, repeat.recycle.unwrap().iterations);
+            assert!(closure.reduced_start);
+            assert_eq!(closure.iterations, 2);
             assert!(closure.max_scaled_residual <= 1e-10);
             assert_eq!(fs.automatic_tears(), [tear].into());
             assert_eq!(
@@ -1010,6 +1012,37 @@ fn rejected_wegstein_flash_keeps_the_direct_pass_sequence() {
 }
 
 #[test]
+fn rejected_automatic_prediction_recovers_and_deferred_cancellation_is_atomic() {
+    let (fs, pkg, feeds, tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let package = CountingPackage::new(pkg);
+    let mixer = fs.stream(tear).unwrap().to.unit;
+    let product = fs.units().find(|u| u.kind == UnitKind::Product).unwrap().id;
+    let report = fs
+        .solve_network_with_progress(&package, &feeds, |step| {
+            package
+                .reject_ph
+                .store(step.iteration == 2 && step.unit == mixer, Ordering::Relaxed);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    assert_eq!(package.rejected_ph_calls.load(Ordering::Relaxed), 1);
+    assert!(!report.recycle.as_ref().unwrap().reduced_start);
+    assert!((report.streams[&tear].molar_flow_mol_s - 100.0).abs() < 1e-7);
+    assert_eq!(report.performance.units[&product].executions, 1);
+    let err = fs
+        .solve_network_with_progress(&package, &feeds, |step| {
+            if step.unit == product && step.iteration > 0 {
+                assert_eq!(step.iteration, 2);
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_err();
+    assert!(err.cancelled);
+}
+
+#[test]
 fn failed_accelerated_pass_retries_the_direct_iterate() {
     let (fs, pkg, feeds, tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
     let package = CountingPackage::new(pkg);
@@ -1059,7 +1092,17 @@ fn rejected_broyden_flash_retries_with_wegstein() {
     let (fs, pkg, feeds, _) = network(CubicVariant::PengRobinson, 0.5, 1.0);
     let package = CountingPackage::new(pkg);
     let product = fs.units().find(|u| u.kind == UnitKind::Product).unwrap().id;
-    let baseline = fs.solve_network(&package, &feeds).unwrap();
+    let baseline = fs
+        .solve_network_with_recycle_options(
+            &package,
+            &feeds,
+            RecycleOptions {
+                method: RecycleMethod::BOUNDED_WEGSTEIN,
+                ..Default::default()
+            },
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
     let attempted = fs
         .solve_network_with_recycle_options(
             &package,
@@ -1092,7 +1135,17 @@ fn non_improving_broyden_pass_retries_the_original_wegstein_proposal() {
     let (fs, pkg, feeds, _) = network(CubicVariant::PengRobinson, 0.5, 1.0);
     let package = CountingPackage::new(pkg);
     let product = fs.units().find(|u| u.kind == UnitKind::Product).unwrap().id;
-    let baseline = fs.solve_network(&package, &feeds).unwrap();
+    let baseline = fs
+        .solve_network_with_recycle_options(
+            &package,
+            &feeds,
+            RecycleOptions {
+                method: RecycleMethod::BOUNDED_WEGSTEIN,
+                ..Default::default()
+            },
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
     let attempted = fs
         .solve_network_with_recycle_options(
             &package,
@@ -1278,7 +1331,7 @@ fn cancellation_on_a_later_pass_and_iteration_exhaustion_return_no_report() {
     let guesses = [(tear, start(&pkg, 0.0, 330.0))].into();
     let failure = fs
         .solve_recycles(&pkg, &feeds, &guesses, RecycleOptions::default(), |p| {
-            if p.iteration == 3 {
+            if p.iteration == 2 {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -1453,6 +1506,8 @@ fn two_recycles_and_a_large_downstream_chain_converge() {
         .solve_network_with_progress(&pkg, &feeds, |_| ControlFlow::Continue(()))
         .unwrap();
     assert_eq!(report.units.len(), 109);
+    assert_eq!(report.performance.units[&p].executions, 1);
+    assert_eq!(report.performance.units[&from].executions, 1);
     assert_eq!(report.recycle.unwrap().tear_residuals.len(), 2);
     let product = &report.streams[&fs.stream_at(PortRef::new(p, 0)).unwrap().id];
     assert!((product.molar_flow_mol_s - 20.0).abs() < 1e-8);

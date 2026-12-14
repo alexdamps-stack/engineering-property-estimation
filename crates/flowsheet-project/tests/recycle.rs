@@ -160,7 +160,14 @@ fn recycle_method_defaults_for_legacy_projects_and_round_trips() {
         }
         let results = solve(&loaded);
         let closure = results.recycle.as_ref().unwrap();
-        assert_eq!(closure.solver, Some(solver));
+        if solver == RecycleSolver::Wegstein {
+            assert_eq!(closure.requested, Some(solver));
+            assert!(closure.reduced_start);
+            assert_eq!(closure.iterations, 2);
+        } else {
+            assert_eq!(closure.solver, Some(solver));
+            assert!(!closure.reduced_start);
+        }
         assert!(closure.max_scaled_residual <= 1e-10);
         loaded.results = Some(results);
         let reopened = Project::from_json(&loaded.to_json().unwrap()).unwrap();
