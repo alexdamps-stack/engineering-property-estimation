@@ -12,6 +12,7 @@ mod assay;
 pub use assay::*;
 pub mod aqueous;
 pub mod aqueous_glycol;
+pub mod cosmo_sac;
 mod henry;
 pub mod lemmon_air;
 pub mod rp1485;
