@@ -107,24 +107,9 @@ fn comparison_reports_renames_and_display_changes_without_result_or_spec_noise()
             .collect::<Vec<_>>(),
         [
             change("Project", "Display units", "process_metric", "si"),
-            change(
-                &format!("Unit {} (Fresh feed)", feed.id.0),
-                "Name",
-                &feed.name,
-                "Fresh feed"
-            ),
-            change(
-                &format!("Unit {} (Fresh feed)", feed.id.0),
-                "Canvas position",
-                "(-100, 0)",
-                "(50, 100)"
-            ),
-            change(
-                &format!("Stream {} (Fresh stream)", stream.id.0),
-                "Name",
-                &stream.name,
-                "Fresh stream"
-            ),
+            change("Fresh feed", "Name", &feed.name, "Fresh feed"),
+            change("Fresh feed", "Canvas position", "(-100, 0)", "(50, 100)"),
+            change("Fresh stream", "Name", &stream.name, "Fresh stream"),
         ]
     );
 }
