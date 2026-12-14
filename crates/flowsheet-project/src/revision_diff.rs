@@ -111,21 +111,18 @@ pub fn compare_projects(before: &Project, after: &Project) -> Vec<RevisionChange
     for &id in units(before).union(&units(after)) {
         let left = before.flowsheet.unit(id);
         let right = after.flowsheet.unit(id);
-        let object = format!("Unit {}", id.0);
         let identity = ReviewObject::Unit(id.0);
         match (left, right) {
-            (Some(left), Some(right)) => changes.unit(
-                Target(identity, &format!("{object} ({})", right.name)),
-                left,
-                right,
-                before,
-                after,
-            ),
+            (Some(left), Some(right)) => {
+                changes.unit(Target(identity, &right.name), left, right, before, after)
+            }
             _ => changes.presence(
-                Target(identity, &object),
+                Target(
+                    identity,
+                    left.or(right).map(|u| u.kind.label()).unwrap_or("Unit"),
+                ),
                 left.map(|u| u.name.as_str()),
                 right.map(|u| u.name.as_str()),
-                left.or(right).map(|u| u.kind.label()).unwrap_or("Unit"),
             ),
         }
     }
@@ -140,7 +137,6 @@ pub fn compare_projects(before: &Project, after: &Project) -> Vec<RevisionChange
     for &id in streams(before).union(&streams(after)) {
         let left = before.flowsheet.stream(id);
         let right = after.flowsheet.stream(id);
-        let object = format!("Stream {}", id.0);
         let identity = ReviewObject::Stream(id.0);
         let stream_kind = || match after
             .flowsheet
@@ -152,18 +148,13 @@ pub fn compare_projects(before: &Project, after: &Project) -> Vec<RevisionChange
             None => "Stream",
         };
         match (left, right) {
-            (Some(left), Some(right)) => changes.stream(
-                Target(identity, &format!("{object} ({})", right.name)),
-                left,
-                right,
-                before,
-                after,
-            ),
+            (Some(left), Some(right)) => {
+                changes.stream(Target(identity, &right.name), left, right, before, after)
+            }
             _ => changes.presence(
-                Target(identity, &object),
+                Target(identity, stream_kind()),
                 left.map(|s| s.name.as_str()),
                 right.map(|s| s.name.as_str()),
-                stream_kind(),
             ),
         }
     }
@@ -213,13 +204,7 @@ impl Changes {
         None
     }
 
-    fn presence(
-        &mut self,
-        target: Target<'_>,
-        before: Option<&str>,
-        after: Option<&str>,
-        object_type: &str,
-    ) {
+    fn presence(&mut self, target: Target<'_>, before: Option<&str>, after: Option<&str>) {
         if let Some(change) = self.push(
             target,
             "Presence",
@@ -228,9 +213,10 @@ impl Changes {
             after.map_or_else(|| "Absent".into(), |name| format!("Present ({name})")),
         ) {
             change.kind = RevisionChangeKind::from_presence(before.is_some(), after.is_some());
-            change.present_object = before
-                .or(after)
-                .map(|name| format!("{name} ({object_type})"));
+            if let Some(name) = after.or(before) {
+                change.object = name.to_owned();
+                change.present_object = Some(format!("{name} ({})", target.1));
+            }
         }
     }
 
@@ -384,7 +370,7 @@ impl Changes {
             .collect();
         for id in reactions {
             self.reaction_record(
-                Target(ReviewObject::Reaction(id.0), &format!("Reaction {}", id.0)),
+                Target(ReviewObject::Reaction(id.0), "Reaction"),
                 id.0,
                 "reactions",
                 &left_record,
@@ -394,10 +380,7 @@ impl Changes {
         let sets: BTreeSet<_> = left.sets().keys().chain(right.sets().keys()).collect();
         for id in sets {
             self.reaction_record(
-                Target(
-                    ReviewObject::ReactionSet(id.0),
-                    &format!("Reaction set {}", id.0),
-                ),
+                Target(ReviewObject::ReactionSet(id.0), "Reaction set"),
                 id.0,
                 "sets",
                 &left_record,
@@ -418,19 +401,13 @@ impl Changes {
         let left = left[group].get(&key);
         let right = right[group].get(&key);
         if let (Some(left), Some(right)) = (left, right) {
-            let name = right["name"].as_str().unwrap_or_default();
-            let label = format!("{} ({name})", target.1);
-            self.fields(Target(target.0, &label), "", "", Some(left), Some(right));
+            let name = right["name"].as_str().unwrap_or(target.1);
+            self.fields(Target(target.0, name), "", "", Some(left), Some(right));
         } else {
             self.presence(
                 target,
                 left.and_then(|r| r["name"].as_str()),
                 right.and_then(|r| r["name"].as_str()),
-                if group == "sets" {
-                    "Reaction set"
-                } else {
-                    "Reaction"
-                },
             );
         }
     }

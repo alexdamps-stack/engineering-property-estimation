@@ -89,7 +89,7 @@ impl Run {
 
     pub(super) fn resume_reason(&self) -> Option<String> {
         if !self.is_ordered() {
-            return Some("Only Ordered Continuation runs can resume.".into());
+            return Some("Only ordered continuation runs can resume.".into());
         }
         let Some(summary) = self.summary else {
             return Some("The ordered study is running.".into());

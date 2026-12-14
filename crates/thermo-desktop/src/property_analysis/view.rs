@@ -1,13 +1,14 @@
 use eframe::egui::{
-    self, Align, Label, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, accesskit::Role, pos2,
-    vec2,
+    self, Align, Label, Response, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    accesskit::{Live, Role},
+    pos2, vec2,
 };
 use engineering_desktop_style::{fields, theme::ValueRole};
 use flowsheet_project::{PackageChoice, PreparedPackage};
 use property_packages::{AminePackage, EquilibriumState};
 use thermo_types::{COMPOSITION_SUM_TOLERANCE, Phase, ValidityStatus};
 
-use super::{Draft, MAX_SAMPLES, Measurement, PropertyAnalysis, Report};
+use super::{Condition, Draft, MAX_SAMPLES, PropertyAnalysis, Report};
 use crate::app::commands::{AnalysisAction, CommandId};
 use crate::dropdown::dropdown;
 use crate::panels::{
@@ -100,6 +101,7 @@ impl PropertyAnalysis {
                 &mut self.draft.first_temperature,
                 units,
                 Quantity::Temperature,
+                self.draft.attempted,
             );
         });
         changed |= self.draft.composition(ui, roster, self.project_generation);
@@ -196,6 +198,7 @@ impl Draft {
                 &mut self.pressure,
                 units,
                 Quantity::Pressure,
+                self.attempted,
             );
             changed |= measurement_row(
                 ui,
@@ -207,6 +210,7 @@ impl Draft {
                 &mut self.first_temperature,
                 units,
                 Quantity::Temperature,
+                self.attempted,
             );
             if self.sweep {
                 changed |= measurement_row(
@@ -215,20 +219,26 @@ impl Draft {
                     &mut self.last_temperature,
                     units,
                     Quantity::Temperature,
+                    self.attempted,
                 );
                 let role = if self.samples_edited {
                     required_input_role(&self.samples)
                 } else {
                     ValueRole::Default
                 };
-                let edited = text_row(
+                let response = text_row(
                     ui,
                     &format!("Samples (2–{MAX_SAMPLES})"),
                     &mut self.samples,
                     role,
                 );
-                self.samples_edited |= edited;
-                changed |= edited;
+                self.samples_edited |= response.changed();
+                if (self.attempted || self.samples_edited)
+                    && let Err(error) = self.sample_count()
+                {
+                    field_error(ui, &response, role, &error);
+                }
+                changed |= response.changed();
             }
         });
         ui.add_space(SECTION_SPACE);
@@ -247,8 +257,12 @@ impl Draft {
                 let name = format!("{id} mole fraction ({symbol})");
                 let label = ui.add(Label::new(&name).wrap());
                 let focus = !ui.is_sizing_pass() && self.reveal_fraction == Some(index);
+                let show_missing_error = self.attempted || self.edited_fractions.contains(id);
                 let (response, field_invalid) =
-                    composition_fraction(ui, label.id, value, units, focus, true);
+                    composition_fraction(ui, label.id, value, units, focus, show_missing_error);
+                if response.changed() && self.edited_fractions.insert(id.clone()) {
+                    ui.request_repaint();
+                }
                 response.accessible_name(name);
                 if focus {
                     self.reveal_fraction = None;
@@ -333,21 +347,33 @@ impl Draft {
 fn measurement_row(
     ui: &mut Ui,
     name: &str,
-    measurement: &mut Measurement,
+    condition: &mut Condition,
     units: UnitDisplay,
     quantity: Quantity,
+    attempted: bool,
 ) -> bool {
-    let role = required_input_role(&measurement.text);
-    let changed = text_row(
+    let role = required_input_role(&condition.measurement.text);
+    let response = text_row(
         ui,
         &format!("{name} ({})", units.symbol(quantity)),
-        &mut measurement.text,
+        &mut condition.measurement.text,
         role,
     );
-    if changed {
-        measurement.parse(units, quantity);
+    if response.changed() {
+        condition.edited = true;
+        condition.measurement.parse(units, quantity);
     }
-    changed
+    let (field, unit) = if quantity == Quantity::Pressure {
+        ("Absolute pressure", "Pa(a)")
+    } else {
+        (name, "K")
+    };
+    if (attempted || condition.edited)
+        && let Err(error) = condition.positive(field, unit)
+    {
+        field_error(ui, &response, role, &error);
+    }
+    response.changed()
 }
 
 fn required_input_role(value: &str) -> ValueRole {
@@ -358,7 +384,7 @@ fn required_input_role(value: &str) -> ValueRole {
     }
 }
 
-fn text_row(ui: &mut Ui, name: &str, value: &mut String, role: ValueRole) -> bool {
+fn text_row(ui: &mut Ui, name: &str, value: &mut String, role: ValueRole) -> Response {
     let label = ui.add(Label::new(name).wrap());
     let response = ui
         .horizontal(|ui| {
@@ -381,7 +407,16 @@ fn text_row(ui: &mut Ui, name: &str, value: &mut String, role: ValueRole) -> boo
         response.scroll_to_me(None);
     }
     ui.end_row();
-    response.changed()
+    response
+}
+
+fn field_error(ui: &mut Ui, field: &Response, role: ValueRole, error: &str) {
+    ui.label("");
+    let notice = ui.colored_label(Theme::for_ui(ui).error, error);
+    ui.ctx()
+        .accesskit_node_builder(notice.id, |node| node.set_live(Live::Polite));
+    fields::describe(ui, field, role, Some(error));
+    ui.end_row();
 }
 
 impl Report {

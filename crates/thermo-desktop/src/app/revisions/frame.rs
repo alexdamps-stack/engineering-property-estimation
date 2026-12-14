@@ -138,7 +138,7 @@ impl RevisionDialog {
     fn primary(&self, app: &FlowsheetApp) -> Option<PrimaryAction> {
         if app.editor.path.is_none() {
             return Some(PrimaryAction {
-                label: "Save Draft First",
+                label: "Save draft first",
                 action: Action::SaveDraft,
                 enabled: true,
             });

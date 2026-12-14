@@ -51,7 +51,7 @@ fn set_feed_conditions(project: &mut Project, kelvin: f64, pascal: f64) {
 }
 
 fn open_comparison(h: &mut egui_kittest::Harness<FlowsheetApp>) {
-    menu(h, "Revision History…");
+    menu(h, "Revision history…");
     button(h, "Compare");
     button(h, "With revision…");
 }
@@ -123,6 +123,40 @@ fn revision_ui_compare_filters_and_displays_active_project_units() {
 
     enter(&mut h, "Filter changes", " never matches");
     h.get_by_label("No changes match the filter.");
+}
+
+#[test]
+fn revision_ui_compare_uses_the_destination_tag_and_shows_both_names() {
+    let draft = revisions();
+    let store = draft.store();
+    let mut renamed = store.load_revision(3).unwrap();
+    let feed = renamed
+        .flowsheet
+        .units()
+        .find(|unit| unit.kind == UnitKind::Feed)
+        .unwrap();
+    let (id, old_name) = (feed.id, feed.name.clone());
+    assert!(renamed.flowsheet.rename_unit(id, "Fresh feed"));
+    store
+        .save_revision(Some(3), &renamed, "Engineer", "Renamed feed", None)
+        .unwrap();
+
+    let mut h = draft.window();
+    open_comparison(&mut h);
+    let assert_names = |h: &egui_kittest::Harness<FlowsheetApp>, heading, previous| {
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Compare saved revisions");
+        assert_eq!(dialog.get_all_by_label(heading).count(), 2);
+        dialog.get_by_label("Changed: Name");
+        dialog.get_by_label(previous);
+        assert!(
+            dialog
+                .query_by_label_contains(&format!("Unit {}", id.0))
+                .is_none()
+        );
+    };
+    assert_names(&h, "Fresh feed", old_name.as_str());
+    button(&mut h, "Swap direction");
+    assert_names(&h, &old_name, "Fresh feed");
 }
 
 #[test]

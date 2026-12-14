@@ -107,24 +107,9 @@ fn comparison_reports_renames_and_display_changes_without_result_or_spec_noise()
             .collect::<Vec<_>>(),
         [
             change("Project", "Display units", "process_metric", "si"),
-            change(
-                &format!("Unit {} (Fresh feed)", feed.id.0),
-                "Name",
-                &feed.name,
-                "Fresh feed"
-            ),
-            change(
-                &format!("Unit {} (Fresh feed)", feed.id.0),
-                "Canvas position",
-                "(-100, 0)",
-                "(50, 100)"
-            ),
-            change(
-                &format!("Stream {} (Fresh stream)", stream.id.0),
-                "Name",
-                &stream.name,
-                "Fresh stream"
-            ),
+            change("Fresh feed", "Name", &feed.name, "Fresh feed"),
+            change("Fresh feed", "Canvas position", "(-100, 0)", "(50, 100)"),
+            change("Fresh stream", "Name", &stream.name, "Fresh stream"),
         ]
     );
 }
@@ -172,44 +157,30 @@ fn comparison_reports_canonical_specs_topology_and_reaction_set_order() {
     assert_eq!(changes.len(), 5);
     let displayed: Vec<_> = changes.iter().map(display).collect();
     assert!(displayed.contains(&change(
-        &format!(
-            "Unit {} ({})",
-            feed.0,
-            after.flowsheet.unit(feed).unwrap().name
-        ),
+        &after.flowsheet.unit(feed).unwrap().name,
         "Specification.pressure_pa",
         "100000.0",
         "200000.0"
     )));
     assert!(changes.iter().any(|change| {
-        change.object
-            == format!(
-                "Stream {} ({})",
-                stream.0,
-                after.flowsheet.stream(stream).unwrap().name
-            )
+        change.object == after.flowsheet.stream(stream).unwrap().name
             && change.field == "To"
             && change.before.contains(&format!("unit {}", product.0))
             && change.after.contains(&format!("unit {}", alternate.0))
     }));
     assert!(displayed.contains(&change(
-        &format!("Reaction {} (First reaction)", first.0),
+        "First reaction",
         "name",
         "Conversion",
         "First reaction"
     )));
     assert!(displayed.contains(&change(
-        &format!("Reaction set {} (Ordered reactions)", set.0),
+        "Ordered reactions",
         "name",
         "Set",
         "Ordered reactions"
     )));
-    assert!(displayed.contains(&change(
-        &format!("Reaction set {} (Ordered reactions)", set.0),
-        "reactions",
-        "[1,2]",
-        "[2,1]"
-    )));
+    assert!(displayed.contains(&change("Ordered reactions", "reactions", "[1,2]", "[2,1]")));
 }
 
 #[test]

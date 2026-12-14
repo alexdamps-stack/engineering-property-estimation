@@ -33,9 +33,9 @@ fn revision_indicator_tracks_changes_since_the_revision() {
 }
 
 fn save_revision(h: &mut egui_kittest::Harness<thermo_desktop::FlowsheetApp>) {
-    menu(h, "Save Revision…");
+    menu(h, "Save revision…");
     enter(h, "Creator", "Process engineer");
-    button(h, "Save Revision");
+    button(h, "Save revision");
     button(h, "Close");
 }
 
@@ -43,7 +43,7 @@ fn save_revision(h: &mut egui_kittest::Harness<thermo_desktop::FlowsheetApp>) {
 fn revision_table_shows_at_least_ten_recent_notes() {
     let draft = seeded_history();
     let mut h = draft.window();
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     let bottom = h.get_by_role_and_label(Role::Button, "Close").rect().min.y;
     let mut previous_y = h.get_by_label("Note").rect().max.y;
     for number in (21..=30).rev() {
@@ -65,6 +65,7 @@ fn revision_table_shows_at_least_ten_recent_notes() {
     ] {
         h.get_by_label(label);
     }
+    assert!(h.query_by_label("Unissued").is_none());
     button(&mut h, "Refresh history");
     h.get_by_label("Revision 30 details");
     let compare = h.get_by_role_and_label(Role::Button, "Compare");
@@ -90,7 +91,7 @@ fn revision_details_stack_below_the_table_on_narrow_viewports() {
         egui::Theme::Light,
         vec2(850.0, 640.0),
     );
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     let table = h.get_by_label("Note").rect();
     let details = h.get_by_label("Revision 30 details").rect();
     assert!(table.max.y < details.min.y);
@@ -106,7 +107,7 @@ fn revision_table_gives_notes_room_without_horizontal_scrolling() {
             egui::Theme::Light,
             vec2(width, height),
         );
-        menu(&mut h, "Revision History…");
+        menu(&mut h, "Revision history…");
         let note = revision_note(30);
         let row = h.get_by_label("Revision 30").rect();
         let note_cell = h
@@ -184,7 +185,7 @@ fn snapshot_history(theme: egui::Theme, size: egui::Vec2, name: &str) {
     app.editor_mut().status = None;
     let mut h = harness_at_size(app, theme, size);
     fix_snapshot_clock(&h.ctx);
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     h.get_by_role_and_label(Role::Button, "Close").focus();
     h.event(egui::Event::PointerGone);
     h.run();
@@ -248,9 +249,9 @@ fn revision_ui_rejects_an_unreviewed_external_head() {
         .save_revision(None, &project, "Other window", "External revision", None)
         .unwrap();
 
-    menu(&mut h, "Save Revision…");
+    menu(&mut h, "Save revision…");
     enter(&mut h, "Creator", "Original window");
-    button(&mut h, "Save Revision");
+    button(&mut h, "Save revision");
     h.get_by_label_contains("revision head changed");
     assert_eq!(store.history().unwrap().head(), Some(1));
     back(&mut h);
@@ -262,9 +263,9 @@ fn revision_ui_rejects_an_unreviewed_external_head() {
         .add_unit_at(UnitKind::Product, Pos2::ZERO);
     assert!(allocated.0 > 100);
 
-    menu(&mut h, "Save Revision…");
+    menu(&mut h, "Save revision…");
     enter(&mut h, "Creator", "Original window");
-    button(&mut h, "Save Revision");
+    button(&mut h, "Save revision");
     assert_eq!(store.history().unwrap().head(), Some(2));
 }
 
@@ -282,14 +283,14 @@ fn revision_ui_refresh_does_not_authorize_a_dirty_stale_draft() {
         .save_revision(None, &project, "Other window", "", None)
         .unwrap();
 
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     h.get_by_label("Other window");
     h.get_by_label_contains("A newer revision was saved while this draft had changes.");
     button(&mut h, "Close");
-    menu(&mut h, "Save Revision…");
+    menu(&mut h, "Save revision…");
     enter(&mut h, "Creator", "First window");
     assert!(
-        h.get_by_role_and_label(Role::Button, "Save Revision")
+        h.get_by_role_and_label(Role::Button, "Save revision")
             .accesskit_node()
             .is_disabled()
     );

@@ -1189,7 +1189,7 @@ fn input_choice(
         let text = if let Some(input) = *selected {
             semibold(ui, label(input))
         } else {
-            semibold(ui, "Required").italics()
+            fields::required_text(ui)
         };
         ComboBox::from_id_salt("process_input")
             .selected_text(text)
@@ -1236,10 +1236,11 @@ fn stream_choice(
         ValueRole::Required
     };
     fields::field(ui, role, |ui| {
-        let mut text = semibold(ui, current);
-        if role.italic() {
-            text = text.italics();
-        }
+        let text = if role == ValueRole::Required {
+            fields::required_text(ui)
+        } else {
+            semibold(ui, current)
+        };
         ComboBox::from_id_salt("stream")
             .selected_text(text)
             .show_ui(ui, |ui| {

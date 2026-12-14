@@ -339,7 +339,7 @@ impl Studies {
                         ui.label(if job.cancel.load(Ordering::Relaxed) {
                             "Cancelling…"
                         } else if self.run.as_ref().is_some_and(Run::is_ordered) {
-                            "Running Ordered Continuation…"
+                            "Running ordered continuation…"
                         } else {
                             "Running independent points…"
                         });
@@ -791,7 +791,7 @@ impl Draft {
         let units = editor.display();
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.ordered, false, "Independent points");
-            ui.selectable_value(&mut self.ordered, true, "Ordered Continuation");
+            ui.selectable_value(&mut self.ordered, true, "Ordered continuation");
         });
         if self.ordered {
             ui.label("Runs one point at a time in the planned order, using the last accepted recycle seed.");

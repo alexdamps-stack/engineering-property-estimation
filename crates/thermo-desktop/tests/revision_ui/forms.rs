@@ -25,16 +25,16 @@ fn revision_ui_compares_issues_and_restores_with_a_dirty_draft_checkpoint() {
 
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
-    menu(&mut h, "Save Revision…");
-    button(&mut h, "Save Revision");
+    menu(&mut h, "Save revision…");
+    button(&mut h, "Save revision");
     let first = store.history().unwrap().revisions.remove(0);
     h.get_by_label("Verification").click();
     h.run();
     h.get_by_label(&format!("Snapshot digest {}", first.snapshot));
-    h.get_by_label("Unissued");
+    assert!(h.query_by_label("Unissued").is_none());
     button(&mut h, "Issue…");
     enter(&mut h, "Reason", "Approved for review");
-    button(&mut h, "Issue Revision");
+    button(&mut h, "Issue revision");
     h.get_by_label("Issued · current");
     h.get_by_role_and_label(Role::Link, "Copy issued record")
         .click();
@@ -50,7 +50,7 @@ fn revision_ui_compares_issues_and_restores_with_a_dirty_draft_checkpoint() {
         .state_mut()
         .editor_mut()
         .add_unit_at(UnitKind::Product, Pos2::ZERO);
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     button(&mut h, "Compare");
     button(&mut h, "With current draft");
     h.get_by_label_contains("Changes from revision 1 to the current draft");
@@ -63,7 +63,7 @@ fn revision_ui_compares_issues_and_restores_with_a_dirty_draft_checkpoint() {
     button(&mut h, "Return to draft");
     assert!(h.state().editor().fs.unit(added).is_some());
 
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     button(&mut h, "Open copy");
     button(&mut h, "Open editable copy");
     h.get_by_label("Editable copy · Revision 1 · changes are not saved to the draft");
@@ -77,11 +77,16 @@ fn revision_ui_compares_issues_and_restores_with_a_dirty_draft_checkpoint() {
     assert_eq!(h.state().editor().fs.units().count(), initial_count + 1);
     assert_eq!(store.history().unwrap().head(), Some(1));
 
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     button(&mut h, "Restore…");
     h.get_by_label_contains("A checkpoint revision will preserve your current draft");
+    let reason = h.get_by_role_and_label(Role::TextInput, "Restore reason");
+    assert_eq!(
+        reason.accesskit_node().data().placeholder(),
+        Some("Required")
+    );
     enter(&mut h, "Restore reason", "Return to approved basis");
-    button(&mut h, "Restore as New Revision");
+    button(&mut h, "Restore as new revision");
     h.get_by_label_contains("The previous draft was saved as revision 2");
     let history = store.history().unwrap();
     assert_eq!(history.head(), Some(3));
@@ -134,7 +139,7 @@ fn revision_ui_cites_a_completed_matching_run_when_issuing() {
         .unwrap();
 
     let mut h = window_with_name(&draft, egui::Theme::Light, "Process engineer");
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     button(&mut h, "Issue…");
     enter(&mut h, "Reason", "Approved for review");
     h.get_by_role_and_label(Role::ComboBox, "Cite run (optional)")
@@ -147,7 +152,7 @@ fn revision_ui_cites_a_completed_matching_run_when_issuing() {
     assert!(h.query_by_label_contains("Run 3 ·").is_none());
     h.get_by_label_contains("Run 2 ·").click();
     h.run();
-    button(&mut h, "Issue Revision");
+    button(&mut h, "Issue revision");
     assert_eq!(
         store.history().unwrap().issues[0].cited_run.as_deref(),
         Some(completed.id.as_str())
@@ -187,7 +192,7 @@ fn revision_ui_remembers_the_preferences_name_in_every_form_and_the_composer() {
     );
     let mut h = reopen(&draft, &storage, egui::Theme::Light);
 
-    menu(&mut h, "Save Revision…");
+    menu(&mut h, "Save revision…");
     assert_name(&h, "Creator");
     assert!(
         h.get_by_role_and_label(Role::TextInput, "Note")
@@ -210,11 +215,11 @@ fn revision_ui_remembers_the_preferences_name_in_every_form_and_the_composer() {
     button(&mut h, "Restore…");
     assert_name(&h, "Creator");
     back(&mut h);
-    button(&mut h, "Feedback");
+    button(&mut h, "Review");
     button(&mut h, "Request review…");
     assert_name(&h, "Creator");
     back(&mut h);
-    button(&mut h, "Recorded Runs");
+    button(&mut h, "Recorded runs");
     button(&mut h, "Save inputs as revision");
     assert_name(&h, "Creator");
 }
@@ -224,7 +229,7 @@ fn revision_ui_focuses_the_missing_name_and_saves_on_enter_when_valid() {
     let draft = TestDraft::new();
     let store = draft.store();
     let mut h = window_with_name(&draft, egui::Theme::Light, "");
-    menu(&mut h, "Save Revision…");
+    menu(&mut h, "Save revision…");
     let creator = h.get_by_role_and_label(Role::TextInput, "Creator");
     assert!(creator.is_focused());
     assert_eq!(
@@ -233,9 +238,12 @@ fn revision_ui_focuses_the_missing_name_and_saves_on_enter_when_valid() {
     );
     let note = h.get_by_role_and_label(Role::TextInput, "Note");
     assert_eq!(note.accesskit_node().data().description(), Some("Optional"));
-    h.get_by_label("Required");
+    assert_eq!(
+        creator.accesskit_node().data().placeholder(),
+        Some("Required")
+    );
     h.get_by_label("Enter your name.");
-    let save = h.get_by_role_and_label(Role::Button, "Save Revision");
+    let save = h.get_by_role_and_label(Role::Button, "Save revision");
     assert!(save.accesskit_node().is_disabled());
     assert_eq!(
         save.accesskit_node().data().description(),
@@ -264,7 +272,7 @@ fn revision_ui_labels_a_reissue_and_shows_the_previous_issue() {
         .issue_revision(Some(1), 1, "Previous engineer", "First approval")
         .unwrap();
     let mut h = window_with_name(&draft, egui::Theme::Light, "Taylor Example");
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     button(&mut h, "Issue…");
     h.get_by_role_and_label(Role::Dialog, "Re-issue revision 1");
     h.get_by_label_contains("Issued by Previous engineer · ");
@@ -276,6 +284,10 @@ fn revision_ui_labels_a_reissue_and_shows_the_previous_issue() {
     assert!(reason.rect().max.y < cite.rect().min.y);
     assert_eq!(
         reason.accesskit_node().data().description(),
+        Some("Required")
+    );
+    assert_eq!(
+        reason.accesskit_node().data().placeholder(),
         Some("Required")
     );
     let submit = h.get_by_role_and_label(Role::Button, "Re-issue revision");
@@ -298,9 +310,9 @@ fn revision_ui_exposes_the_required_cue_in_every_theme() {
         ThemePreset::save(Some(theme), &mut storage);
         eframe::set_value(&mut storage, "desktop_your_name_v1", &"");
         let mut h = reopen(&draft, &storage, theme.base());
-        menu(&mut h, "Save Revision…");
-        h.get_by_label("Required");
+        menu(&mut h, "Save revision…");
         let name = h.get_by_role_and_label(Role::TextInput, "Creator");
+        assert_eq!(name.accesskit_node().data().placeholder(), Some("Required"));
         assert_eq!(name.accesskit_node().data().description(), Some("Required"));
         assert!(name.is_focused(), "{theme:?}");
     }
@@ -320,7 +332,7 @@ fn revision_ui_links_to_the_full_comparison_for_a_large_restore() {
             .editor_mut()
             .add_unit_at(UnitKind::Product, Pos2::ZERO);
     }
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     button(&mut h, "Restore…");
     h.get_by_label("6 changes");
     h.get_by_label_contains("A checkpoint revision will preserve your current draft");
@@ -390,11 +402,11 @@ fn revision_ui_frame_dark() {
 fn snapshot_frame(theme: eframe::egui::Theme, name: &str) {
     let draft = TestDraft::new();
     let mut h = window_with_name(&draft, theme, "Engineer");
-    menu(&mut h, "Save Revision…");
+    menu(&mut h, "Save revision…");
     enter(&mut h, "Note", "Initial design");
     let back = h.get_by_role_and_label(Role::Link, "← Revision history");
     let close = h.get_by_role_and_label(Role::Button, "Close");
-    let save = h.get_by_role_and_label(Role::Button, "Save Revision");
+    let save = h.get_by_role_and_label(Role::Button, "Save revision");
     assert!(close.rect().min.x < save.rect().min.x);
     assert!((close.rect().center().y - save.rect().center().y).abs() < 1.0);
     assert!(back.rect().max.y < close.rect().min.y);
@@ -422,7 +434,7 @@ fn snapshot_issue(theme: egui::Theme, name: &str) {
         .save_revision(None, &project, "Engineer", "Baseline", None)
         .unwrap();
     let mut h = window_with_name(&draft, theme, "Engineer");
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     button(&mut h, "Issue…");
     h.event(egui::Event::PointerGone);
     h.run();

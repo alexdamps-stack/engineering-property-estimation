@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use eframe::egui::{self, ScrollArea, Ui};
-use engineering_desktop_style::{fields, theme::ValueRole, value_text};
 use flowsheet_project::Project;
 use flowsheet_project::review::{
     ReviewAction, ReviewAnchor, ReviewEvent, ReviewObject, ReviewStore,
@@ -439,13 +438,13 @@ impl FeedbackUi {
                 return Some(Share::Package);
             }
             if ui
-                .add_enabled(requested, egui::Button::new("Export feedback…"))
+                .add_enabled(requested, egui::Button::new("Export review comments…"))
                 .clicked()
             {
                 ui.close();
                 return Some(Share::Export);
             }
-            if ui.button("Import feedback…").clicked() {
+            if ui.button("Import review comments…").clicked() {
                 ui.close();
                 return Some(Share::Import);
             }
@@ -468,21 +467,21 @@ impl FeedbackUi {
             }
             Some(Share::Export) => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Review feedback", &["flowfeedback"])
-                    .set_file_name(format!("revision-{}-feedback.flowfeedback", data.revision))
+                    .add_filter("Review comments", &["flowfeedback"])
+                    .set_file_name(format!("revision-{}-comments.flowfeedback", data.revision))
                     .save_file()
                 {
                     self.set_notice(
                         ReviewStore::new(&data.store)
                             .export_revision_feedback(data.revision, &path)
-                            .map(|()| format!("Exported feedback to {}.", path.display()))
+                            .map(|()| format!("Exported review comments to {}.", path.display()))
                             .map_err(stringify),
                     );
                 }
             }
             Some(Share::Import) => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Review feedback", &["flowfeedback"])
+                    .add_filter("Review comments", &["flowfeedback"])
                     .pick_file()
                 {
                     self.set_notice(import_feedback(data, &path));
@@ -492,8 +491,8 @@ impl FeedbackUi {
         }
         if ui
             .button("↻")
-            .accessible_name("Refresh feedback")
-            .on_hover_text("Refresh feedback")
+            .accessible_name("Refresh review comments")
+            .on_hover_text("Refresh review comments")
             .clicked()
         {
             let refreshed =
@@ -510,7 +509,7 @@ impl FeedbackUi {
                         })
                         .unwrap_or_default();
                     *data = refreshed;
-                    Ok("Feedback refreshed.".into())
+                    Ok("Review comments refreshed.".into())
                 });
             self.set_notice(refreshed);
         }
@@ -781,23 +780,7 @@ impl FeedbackUi {
         };
         ui.heading(mode.label().trim_end_matches('…'));
         ui.horizontal(|ui| {
-            let caption = ui.label("Creator");
-            let was_empty = self.actor.trim().is_empty();
-            let role = if was_empty {
-                ValueRole::Required
-            } else {
-                ValueRole::Specified
-            };
-            let field = fields::field(ui, role, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.actor).desired_width(200.0))
-            })
-            .labelled_by(caption.id);
-            if let Some(cue) = role.cue() {
-                ui.label(value_text(ui, cue, role));
-            }
-            if field.changed() && was_empty != self.actor.trim().is_empty() {
-                ui.request_repaint();
-            }
+            super::forms::text_field(ui, "Creator", &mut self.actor, true, 200.0);
         });
         if mode == ComposerMode::Reply {
             choose_revision(
@@ -903,7 +886,7 @@ impl FeedbackUi {
                     self.actor = app.preferences.your_name();
                     self.addressed_revision = None;
                     self.addressed_run = None;
-                    Ok("Feedback saved.".into())
+                    Ok("Review saved.".into())
                 }
                 Err(error) => Err(error.to_string()),
             };
@@ -912,7 +895,7 @@ impl FeedbackUi {
     }
 
     fn choose_anchor(&mut self, ui: &mut Ui, anchors: &[AnchorChoice]) {
-        const LABEL: &str = "Feedback anchor";
+        const LABEL: &str = "Comment anchor";
         ui.horizontal_wrapped(|ui| {
             let label = ui.label(LABEL);
             let was_open = egui::ComboBox::is_open(ui.ctx(), ui.make_persistent_id(LABEL));
@@ -1071,7 +1054,7 @@ fn import_feedback(data: &mut ReviewData, path: &Path) -> Result<String, String>
         .map_err(stringify)?;
     data.reload_events()?;
     Ok(if added == 0 {
-        "This feedback is already recorded.".into()
+        "These review comments are already recorded.".into()
     } else {
         format!("Imported {added} review event(s).")
     })

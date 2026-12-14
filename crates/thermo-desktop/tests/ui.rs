@@ -335,7 +335,7 @@ fn ordered_continuation_controls_are_available_only_for_flowsheet_studies() {
 
     h.get_by_label("Run study");
     h.get_by_label("Point timeout (s)");
-    h.get_by_label("Ordered Continuation").click();
+    h.get_by_label("Ordered continuation").click();
     h.run();
     h.get_by_label("Run study");
     h.get_by_label("Attempt timeout (s)");
@@ -348,7 +348,7 @@ fn ordered_continuation_controls_are_available_only_for_flowsheet_studies() {
     h.run();
     h.get_by_label("Run study");
     h.get_by_label("Point timeout (s)");
-    assert!(h.query_by_label("Ordered Continuation").is_none());
+    assert!(h.query_by_label("Ordered continuation").is_none());
     assert!(h.query_by_label("Stop the run").is_none());
 }
 
@@ -1074,7 +1074,7 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     key(&mut h, Key::Enter);
     feedback_text(&h, "Energy streams copied");
 
-    h.get_by_role_and_label(Role::Button, "Open Utilities")
+    h.get_by_role_and_label(Role::Button, "Open utilities")
         .focus();
     h.run();
     key(&mut h, Key::Enter);
@@ -6398,7 +6398,7 @@ fn user_unit_mode_editor_configures_and_solves_a_portless_calculator() {
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Operating mode").click();
     h.run();
-    h.get_by_label("Custom Unit").click();
+    h.get_by_label("Custom unit").click();
     h.run();
     h.get_by_label("Output mappings");
     h.get_by_label("Inlet values and formulas");
@@ -6531,7 +6531,7 @@ fn desktop_equation_model_loads_a_starter_and_solves_it() {
     let mut h = harness(app, egui::Theme::Dark);
     for label in [
         "Operating mode",
-        "Equation Model",
+        "Equation model",
         "Load model example",
         "Temperature offset",
     ] {
@@ -6995,8 +6995,8 @@ fn module_builder_guides_the_first_heater_in_each_theme() {
     ed.selection = Some(Selection::Unit(unit));
     let mut h = harness(app, egui::Theme::Light);
     for label in [
-        "Custom Unit · Map worksheet cells to outlet pressure, temperature or duty.",
-        "Equation Model · Write equations for the outlet conditions and solve for unknowns.",
+        "Custom unit · Map worksheet cells to outlet pressure, temperature or duty.",
+        "Equation model · Write equations for the outlet conditions and solve for unknowns.",
         "Calculator · Use a portless worksheet to set other units' inputs.",
         "Module assembly · Wire modules together in a visual heater model.",
     ] {
@@ -8657,7 +8657,7 @@ fn desktop_custom_unit_configures_connects_solves_and_reloads() {
     let mut h = harness(app, egui::Theme::Dark);
     for (role, label) in [
         (Role::ComboBox, "Operating mode"),
-        (Role::Button, "Custom Unit"),
+        (Role::Button, "Custom unit"),
         (Role::ComboBox, "Add cell"),
         (Role::Button, "A1"),
         (Role::ComboBox, "A1 input type"),
@@ -12821,7 +12821,7 @@ fn comfortable_inspector_reveals_focused_rows_and_handoffs_above_results() {
         );
 
         for (selection, label, destination) in [
-            (Selection::Stream(energy), "Open Utilities", "Utilities"),
+            (Selection::Stream(energy), "Open utilities", "Utilities"),
             (
                 Selection::Unit(reactor),
                 "Edit in Properties → Reactions",
@@ -16658,12 +16658,12 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
 
     // Reach the diagnostic from Stream table using only Tab and Enter.
     for _ in 0..50 {
-        if h.get_by_label("Show Messages").is_focused() {
+        if h.get_by_label("Show messages").is_focused() {
             break;
         }
         key(&mut h, Key::Tab);
     }
-    assert!(h.get_by_label("Show Messages").is_focused());
+    assert!(h.get_by_label("Show messages").is_focused());
     key(&mut h, Key::Enter);
     h.get_by_label("! The flowsheet has no feed.");
     assert!(
@@ -17958,6 +17958,109 @@ fn properties_exposes_read_only_data_at_compact_and_wide_sizes() {
         h.get_by_label_contains("Source · data/source-extracts/");
         assert_eq!(h.state().editor().package.as_ref(), Some(&package));
     }
+}
+
+#[test]
+fn property_analysis_reveals_errors_per_field_and_after_a_run_attempt() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::PackageChoice::{Amine, PengRobinson};
+
+    let fraction_error = "Enter a mole fraction from 0 to 100 mol%.";
+    let temperature_error = "Temperature must be finite and above 0 K.";
+    let pressure_error = "Absolute pressure must be finite and above 0 Pa(a).";
+    for (variant, roster, command) in [
+        (PengRobinson, &["methane", "propane"][..], "Run analysis"),
+        (
+            Amine,
+            &["carbon-dioxide", "water", "monoethanolamine"][..],
+            "Estimate CO₂ partial pressure",
+        ),
+    ] {
+        let mut h = property_analysis_harness(variant, roster, egui::Theme::Light);
+        assert!(h.query_by_label(fraction_error).is_none());
+        assert!(h.query_by_label(temperature_error).is_none());
+        assert!(h.query_by_label(pressure_error).is_none());
+
+        let first = format!("{} mole fraction (mol%)", roster[0]);
+        let field = h.get_by_role_and_label(Role::SpinButton, &first);
+        assert_eq!(
+            field.accesskit_node().data().placeholder(),
+            Some("Required")
+        );
+        field.focus();
+        h.run();
+        assert!(h.query_by_label(fraction_error).is_none());
+        type_and_accept(&mut h, "120");
+        assert_eq!(h.query_all_by_label(fraction_error).count(), 1);
+
+        h.get_by_label(command).focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        assert_eq!(h.query_all_by_label(fraction_error).count(), roster.len());
+        h.get_by_label(temperature_error);
+        if variant == PengRobinson {
+            h.get_by_label(pressure_error);
+        }
+
+        assert!(
+            h.get_by_role_and_label(Role::SpinButton, &first)
+                .is_focused()
+        );
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        type_and_accept(&mut h, "50");
+        assert_eq!(
+            h.query_all_by_label(fraction_error).count(),
+            roster.len() - 1
+        );
+        h.get_by_role_and_label(Role::TextInput, "Temperature (°C)")
+            .focus();
+        h.run();
+        h.event(Event::Text("80".into()));
+        h.run();
+        assert!(h.query_by_label(temperature_error).is_none());
+    }
+}
+
+#[test]
+fn snapshot_property_analysis_required_light() {
+    snapshot_property_analysis_required(egui::Theme::Light, "property_analysis_required_light");
+}
+
+#[test]
+fn snapshot_property_analysis_required_dark() {
+    snapshot_property_analysis_required(egui::Theme::Dark, "property_analysis_required_dark");
+}
+
+fn snapshot_property_analysis_required(theme: egui::Theme, name: &str) {
+    use flowsheet_project::PackageChoice::PengRobinson;
+
+    let mut h = property_analysis_harness(PengRobinson, &["methane", "propane"], theme);
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, name);
+}
+
+fn property_analysis_harness(
+    variant: flowsheet_project::PackageChoice,
+    roster: &[&str],
+    theme: egui::Theme,
+) -> Harness<'static, FlowsheetApp> {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::default();
+    app.editor_mut()
+        .new_project(flowsheet_project::PackageSelection::default_for(
+            variant,
+            roster.iter().map(|id| (*id).into()).collect(),
+            "Synthetic zero-kij fixture",
+        ));
+    let mut h = harness(app, theme);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    select_property_section(&mut h, "Property analysis");
+    h.get_by_role_and_label(Role::TextInput, "Temperature (°C)");
+    h
 }
 
 #[test]

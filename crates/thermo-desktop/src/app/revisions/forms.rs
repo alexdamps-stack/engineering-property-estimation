@@ -25,19 +25,15 @@ pub(super) fn text_field(
         (true, false) => ValueRole::Plain,
         (false, _) => ValueRole::Specified,
     };
-    ui.horizontal(|ui| {
-        ui.label(label);
-        if let Some(cue) = role.cue() {
-            ui.label(engineering_desktop_style::value_text(ui, cue, role));
-        }
-    });
-    let response = fields::field(ui, role, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .desired_width(width)
-                .return_key(None),
-        )
-    })
+    let caption = ui.label(label);
+    let response = fields::text_edit(
+        ui,
+        role,
+        egui::TextEdit::singleline(value)
+            .desired_width(width)
+            .return_key(None),
+    )
+    .labelled_by(caption.id)
     .accessible_name(label);
     if response.changed() && was_empty != value.trim().is_empty() {
         ui.request_repaint();
@@ -187,10 +183,10 @@ impl RevisionDialog {
         let label = match self.screen {
             Screen::Save if app.observed_history().is_err() => return None,
             Screen::SaveRun if self.selected_run().is_none() => return None,
-            Screen::Save | Screen::SaveRun => "Save Revision",
+            Screen::Save | Screen::SaveRun => "Save revision",
             Screen::Issue(_) if self.existing_issue(app).is_some() => "Re-issue revision",
-            Screen::Issue(_) => "Issue Revision",
-            Screen::Restore(_) => "Restore as New Revision",
+            Screen::Issue(_) => "Issue revision",
+            Screen::Restore(_) => "Restore as new revision",
             _ => unreachable!("form screen"),
         };
         Some(PrimaryAction {

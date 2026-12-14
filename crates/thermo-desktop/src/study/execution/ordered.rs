@@ -219,7 +219,7 @@ fn coordinate_with_worker(
 ) -> Result<RunSummary, String> {
     validate(manifest)?;
     if manifest.mode.is_independent() {
-        return Err("Only Ordered Continuation runs can be resumed.".into());
+        return Err("Only ordered continuation runs can be resumed.".into());
     }
     // The OS releases this lock if the coordinator exits unexpectedly.
     let lock = File::options()

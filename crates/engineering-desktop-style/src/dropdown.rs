@@ -128,7 +128,7 @@ fn dropdown_inner<T: Copy + PartialEq, Label: AsRef<str>>(
     let draw = |ui: &mut Ui| {
         egui::ComboBox::from_id_salt(id_salt)
             .selected_text(match role {
-                Some(ValueRole::Required) => crate::semibold(ui, "Required"),
+                Some(ValueRole::Required) => fields::required_text(ui),
                 Some(ValueRole::Specified) => crate::semibold(ui, selected_label),
                 Some(ValueRole::Default) => RichText::new(selected_label).italics(),
                 _ => RichText::new(selected_label),

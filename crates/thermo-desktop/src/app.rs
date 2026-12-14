@@ -1262,7 +1262,7 @@ impl FlowsheetApp {
                             if response.clicked() {
                                 revision_opener = Some(response.id);
                             }
-                            response.on_hover_text("Open Revision History");
+                            response.on_hover_text("Open revision history");
                         }
                     },
                 )

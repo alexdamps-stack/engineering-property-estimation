@@ -29,8 +29,8 @@ fn revision_ui_promotes_the_recorded_baseline_instead_of_the_live_draft() {
         .state_mut()
         .editor_mut()
         .add_unit_at(UnitKind::Product, Pos2::ZERO);
-    menu(&mut h, "Revision History…");
-    button(&mut h, "Recorded Runs");
+    menu(&mut h, "Revision history…");
+    button(&mut h, "Recorded runs");
     h.get_by_label_contains("Inventory control study · Cancelled");
     assert!(h.query_by_label_contains(&run.id).is_none());
     button(&mut h, "Open inputs (read-only)");
@@ -40,17 +40,17 @@ fn revision_ui_promotes_the_recorded_baseline_instead_of_the_live_draft() {
     h.run();
     h.get_by_label("Cancelled in UI test");
     button(&mut h, "Return to draft");
-    menu(&mut h, "Revision History…");
-    button(&mut h, "Recorded Runs");
+    menu(&mut h, "Revision history…");
+    button(&mut h, "Recorded runs");
     button(&mut h, "Re-run in editable copy");
     h.get_by_label_contains("Editable copy · Run 1 ·");
     assert!(h.query_by_label_contains(&run.id).is_none());
     button(&mut h, "Return to draft");
-    menu(&mut h, "Revision History…");
-    button(&mut h, "Recorded Runs");
+    menu(&mut h, "Revision history…");
+    button(&mut h, "Recorded runs");
     button(&mut h, "Save inputs as revision");
     enter(&mut h, "Creator", "Process engineer");
-    button(&mut h, "Save Revision");
+    button(&mut h, "Save revision");
     assert_eq!(store.history().unwrap().revisions[1].snapshot, run.snapshot);
     assert!(
         store
@@ -96,7 +96,7 @@ fn revision_ui_returns_to_the_matching_run_and_selected_revision() {
     let unrelated = list_runs(&store).unwrap().remove(0);
 
     let mut h = draft.window();
-    menu(&mut h, "Revision History…");
+    menu(&mut h, "Revision history…");
     h.get_by_label("Revision 1").click();
     h.run();
     h.get_by_label("Verification").click();
@@ -135,7 +135,7 @@ fn revision_ui_returns_to_the_matching_run_and_selected_revision() {
     button(&mut h, "Open read-only copy");
     button(&mut h, "Return to draft");
     h.get_by_role_and_label(Role::MenuItem, "File");
-    assert!(h.query_by_label("Revision History").is_none());
+    assert!(h.query_by_label("Revision history").is_none());
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn revision_ui_titles_and_inspects_copies_in_every_theme() {
                 .with_saved_workspace_layout(Some(&storage)),
             theme.base(),
         );
-        menu(&mut h, "Revision History…");
+        menu(&mut h, "Revision history…");
         let mut icon_heights = Vec::new();
         for (action, state) in [
             ("Open read-only copy", "Read-only copy"),
@@ -278,8 +278,8 @@ fn snapshot_runs_and_copies(theme: egui::Theme, suffix: &str) {
     }
     let mut h = draft.window_with_theme(theme);
     fix_snapshot_clock(&h.ctx);
-    menu(&mut h, "Revision History…");
-    button(&mut h, "Recorded Runs");
+    menu(&mut h, "Revision history…");
+    button(&mut h, "Recorded runs");
     for column in ["Run", "Started", "Kind", "Outcome", "Matches"] {
         h.get_by_label(column);
     }

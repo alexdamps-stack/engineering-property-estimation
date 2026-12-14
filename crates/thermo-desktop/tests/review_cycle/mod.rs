@@ -34,13 +34,13 @@ impl Drop for Scratch {
     }
 }
 
-fn open_feedback(window: &mut Harness<FlowsheetApp>) {
+fn open_review(window: &mut Harness<FlowsheetApp>) {
     open_menu_path(window, &["File"]);
     window
-        .get_by_role_and_label(Role::MenuItem, "Revision History…")
+        .get_by_role_and_label(Role::MenuItem, "Revision history…")
         .click();
     window.run();
-    button(window, "Feedback");
+    button(window, "Review");
 }
 
 fn button(window: &mut Harness<FlowsheetApp>, label: &str) {
@@ -96,7 +96,7 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         FlowsheetApp::with_file(project_path.clone()),
         egui::Theme::Light,
     );
-    open_feedback(&mut author);
+    open_review(&mut author);
     button(&mut author, "Request review…");
     enter(&mut author, "Creator", "Author");
     enter(
@@ -114,7 +114,7 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
     let copy_store = RevisionStore::for_project(&copy).unwrap();
     assert!(copy_store.is_review_copy().unwrap());
     let mut review = harness(FlowsheetApp::with_file(copy), egui::Theme::Light);
-    open_feedback(&mut review);
+    open_review(&mut review);
     review.get_by_label("Check the cooling margin.");
     button(&mut review, "New comment");
     enter(&mut review, "Creator", "Reviewer");
@@ -136,7 +136,7 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
     assert_eq!(feedback.import_feedback(&feedback_file).unwrap(), 0);
 
     let mut author = harness(FlowsheetApp::with_file(project_path), egui::Theme::Light);
-    open_feedback(&mut author);
+    open_review(&mut author);
     author
         .get_by_label_contains("Open · Reviewer · Confirm the condenser duty limit.")
         .click();
@@ -167,7 +167,7 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         .export_revision_feedback(second.number, &reply_file)
         .unwrap();
     assert_eq!(reviewer_feedback.import_feedback(&reply_file).unwrap(), 1);
-    button(&mut review, "Refresh feedback");
+    button(&mut review, "Refresh review comments");
     review.get_by_label_contains("Reviewed the limit against the cited run.");
     button(&mut review, "Reply");
     enter(&mut review, "Creator", "Reviewer");
@@ -182,7 +182,7 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         .export_revision_feedback(second.number, &resolution_file)
         .unwrap();
     assert_eq!(feedback.import_feedback(&resolution_file).unwrap(), 1);
-    button(&mut author, "Refresh feedback");
+    button(&mut author, "Refresh review comments");
     author.get_by_label("Review comments · 0 open");
     author.get_by_label_contains("Resolved · Reviewer · Confirm the condenser duty limit.");
     let events = feedback.events().unwrap();

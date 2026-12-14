@@ -79,15 +79,33 @@ fn paint_pattern(ui: &Ui, points: &[Pos2; 5], stroke: Stroke, outline: FieldOutl
         .extend(Shape::dashed_line(points, stroke, dash, gap));
 }
 
-/// Style a numeric text editor while preserving its draft and keyboard behavior.
-pub fn number_edit(ui: &mut Ui, role: ValueRole, mut edit: TextEdit<'_>) -> Response {
+/// The caption for a missing required value.
+pub fn required_text(ui: &Ui) -> RichText {
+    let ink = Theme::for_ui(ui).value_colors(ValueRole::Required).ink;
+    RichText::new("Required")
+        .text_style(egui::TextStyle::Body)
+        .italics()
+        .color(ink)
+}
+
+/// Give a text editor the shared required cue, preserving any other hint.
+pub fn required_hint<'a>(ui: &Ui, role: ValueRole, mut edit: TextEdit<'a>) -> TextEdit<'a> {
     if role == ValueRole::Required {
-        let hint = crate::value_text(ui, "Required", role).italics();
-        edit = edit.hint_text(hint);
+        edit = edit.hint_text(required_text(ui));
     }
-    field(ui, role, |ui| {
-        ui.add(edit.font(ui.style().drag_value_text_style.clone()))
-    })
+    edit
+}
+
+/// Style a text editor while preserving its draft and keyboard behavior.
+pub fn text_edit(ui: &mut Ui, role: ValueRole, edit: TextEdit<'_>) -> Response {
+    let edit = required_hint(ui, role, edit);
+    field(ui, role, |ui| ui.add(edit))
+}
+
+/// Style a numeric text editor while preserving its draft and keyboard behavior.
+pub fn number_edit(ui: &mut Ui, role: ValueRole, edit: TextEdit<'_>) -> Response {
+    let edit = edit.font(crate::number_style(role));
+    text_edit(ui, role, edit)
 }
 
 /// Activate the existing draft editor with an empty required or optional field.
@@ -96,7 +114,9 @@ pub fn empty_field(ui: &mut Ui, role: ValueRole, width: f32, optional_label: &st
     let available = ui.clip_rect().right() - ui.cursor().left() - 2.0;
     let narrow = available < width;
     let caption = role.cue().unwrap_or(optional_label);
-    let mut text = if role.semibold() {
+    let mut text = if role == ValueRole::Required {
+        required_text(ui)
+    } else if role.semibold() {
         crate::semibold(ui, caption)
     } else {
         caption.into()

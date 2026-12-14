@@ -77,14 +77,14 @@ enum Screen {
 impl Screen {
     fn title(self) -> &'static str {
         match self {
-            Self::Save => "Save Revision",
-            Self::History => "Revision History",
+            Self::Save => "Save revision",
+            Self::History => "Revision history",
             Self::Compare(pair) => pair.title(),
-            Self::Issue(_) => "Issue Revision",
-            Self::Restore(_) => "Restore as New Revision",
-            Self::Review(_) => "Revision Feedback",
-            Self::Runs(Some(_)) => "Matching Recorded Runs",
-            Self::Runs(None) => "Recorded Runs",
+            Self::Issue(_) => "Issue revision",
+            Self::Restore(_) => "Restore as new revision",
+            Self::Review(_) => "Revision review",
+            Self::Runs(Some(_)) => "Matching recorded runs",
+            Self::Runs(None) => "Recorded runs",
             Self::SaveRun => "Save inputs as revision",
         }
     }
@@ -221,7 +221,7 @@ impl FlowsheetApp {
             .observed
             .as_ref()
             .filter(|observed| Some(&observed.path) == self.editor.path.as_ref())
-            .ok_or("Open Revision History and refresh before writing a revision.")
+            .ok_or("Open Revision history and refresh before writing a revision.")
     }
 
     fn expected_revision_head(&self) -> Result<Option<u64>, &str> {
