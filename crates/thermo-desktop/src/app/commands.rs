@@ -27,7 +27,7 @@ mod search;
 mod specialist;
 pub(super) use dialog::CommandDialog;
 pub(super) use search::{SearchDialog, show_search};
-pub(super) use specialist::utility_profile_commands;
+use specialist::utility_profile_commands;
 pub(crate) use specialist::{AnalysisAction, ColumnCatalogAction, UtilityAction, WorksheetAction};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -294,7 +294,7 @@ impl CommandId {
             Self::RecycleMethod(solver) => (solver.label(), None),
             Self::Equipment => ("Equipment and streams…", None),
             Self::Components => ("Components…", None),
-            Self::PropertyModel => ("Property model…", None),
+            Self::PropertyModel => ("Property package…", None),
             Self::EditComponents => ("Edit components", None),
             Self::ChangeModel => ("Change model", None),
             Self::EditReactions => ("Edit in Properties → Reactions", None),

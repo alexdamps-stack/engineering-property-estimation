@@ -277,7 +277,7 @@ and expected solve result. Use **Save as** to keep an editable project file.
   empty result cells. **View → Results tools** also provides message and energy
   stream copy commands and the stream table row chooser.
 - Select a material stream with a current thermodynamic state and a supported
-  property package. Use **Tools → Analysis actions → Calculate phase plot**
+  property package. Use **Tools → Calculate phase plot** in the **Properties** group
   or choose **Calculate phase plot** in the stream's context menu. The
   **Stream phase plot** section in the inspector offers the same action, draws
   the sampled bubble and dew branches, and marks the operating point.
@@ -326,6 +326,10 @@ calculated role.
 - Open **Help → Command search…** (`Ctrl+K`) to find commands, place a unit by
   kind, or reveal an existing equipment tag or stream. Use the arrow keys
   and Enter to choose a result.
+- **Tools** groups commands under **Properties**, **Studies**, and **Catalogs**.
+  Edit components and change the property package from their Properties sections
+  or command search. Utility profile, property analysis, and study actions
+  are available inside their tools and through command search.
 - Right-click an item or blank canvas for actions specific to equipment,
   streams, or the drawing. With canvas focus use `Shift+F10` or the Menu key
   to open the context menu.

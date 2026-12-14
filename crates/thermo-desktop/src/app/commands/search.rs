@@ -332,7 +332,9 @@ fn results(app: &mut FlowsheetApp, ctx: &Context, query: &str) -> Vec<SearchResu
             if aliases.is_empty() {
                 return None;
             }
-            match_rank(&terms, &format!("{key} {aliases}")).map(|rank| rank + 2)
+            match_rank(&terms, aliases)
+                .or_else(|| match_rank(&terms, &format!("{key} {aliases}")))
+                .map(|rank| rank + 2)
         });
         if let Some(rank) = rank {
             ranked.push((

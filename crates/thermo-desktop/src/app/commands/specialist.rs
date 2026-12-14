@@ -6,15 +6,19 @@ use crate::editor::Editor;
 impl CommandId {
     pub(super) fn specialist_search_terms(self) -> &'static str {
         match self {
+            Self::PropertyModel => "property model",
+            Self::ChangeModel => "change property package",
             Self::Worksheet(WorksheetAction::Open) => "spreadsheet",
             Self::Worksheet(WorksheetAction::Import) => "worksheet spreadsheet import",
             Self::Worksheet(WorksheetAction::Export | WorksheetAction::Set) => {
                 "worksheet spreadsheet"
             }
-            Self::Analysis(AnalysisAction::Run) => "property tp",
-            Self::Analysis(AnalysisAction::Estimate) => "amine mea screening",
-            Self::CalculatePhasePlot => "stream phase envelope",
-            Self::ColumnCatalog(_) => "column internals",
+            Self::Analysis(AnalysisAction::Run) => "analysis actions property tp",
+            Self::Analysis(AnalysisAction::Estimate) => "analysis actions amine mea screening",
+            Self::CalculatePhasePlot => "analysis actions stream phase envelope",
+            Self::ColumnCatalog(_) => "column catalogs internals",
+            Self::Utility(_) => "utility profile actions",
+            Self::Study(_) => "study actions",
             Self::RecycleMethod(_) => "recycle method",
             Self::CopyTable | Self::CopyMessages | Self::CopyEnergyStreams | Self::StreamRows => {
                 "results"
