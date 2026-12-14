@@ -280,10 +280,10 @@ mod tests {
                 "B",
                 "mix",
                 "cool",
-                "expand",
-                "separator_vapor",
-                "separator_liquid",
-                "Unsolved"
+                "S5 · expand",
+                "S6 · separator_vapor",
+                "S7 · separator_liquid",
+                "S8 · Unsolved"
             ]
         );
         assert_eq!(
