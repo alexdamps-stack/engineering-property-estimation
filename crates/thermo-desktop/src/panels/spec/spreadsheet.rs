@@ -19,6 +19,7 @@ use flowsheet_project::{SpreadsheetCsvDialect, SpreadsheetCsvSource};
 use crate::app::commands::{CommandId, WorksheetAction};
 use crate::dialog_focus;
 use crate::editor::{Editor, FeedbackAction, Selection, edit_field};
+use crate::panels::inspector::wrapped_note;
 use crate::panels::numeric_readout;
 use crate::panels::stream_table::{finish_row, set_cell_role};
 use crate::symbols::Theme;
@@ -944,7 +945,10 @@ pub(super) fn form(
     local_inlet: bool,
     reveal: Option<CellAddress>,
 ) {
-    ui.label("Use A1-style references and +, -, *, / in formulas. Formulas use SI units and decimal points (1.5). Typed decimal commas convert to points. Outlet pressure is absolute in Pa.");
+    wrapped_note(
+        ui,
+        "Use A1-style references and +, -, *, / in formulas. Formulas use SI units and decimal points (1.5). Typed decimal commas convert to points. Outlet pressure is absolute in Pa.",
+    );
     ui.small(format!("Each formula allows up to {MAX_FORMULA_BYTES} bytes and {MAX_EXPRESSION_NESTING} nesting levels."));
     let focus_id = ui.make_persistent_id("worksheet_cell_to_focus");
     let focus_cell = if ui.is_sizing_pass() {

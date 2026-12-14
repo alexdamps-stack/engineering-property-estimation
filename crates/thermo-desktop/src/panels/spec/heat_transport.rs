@@ -2,6 +2,7 @@
 //! heat-transport work package.
 
 use eframe::egui::{ComboBox, Ui};
+use engineering_desktop_style::theme::ValueRole;
 use flowsheet_core::DefaultSpecField;
 use flowsheet_core::units::heat_transport::{
     AirCoolerAirSide, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec,
@@ -502,6 +503,7 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
             &format!("{pass_name} direction"),
             usize::from(cold),
             &["Hot", "Cold"],
+            ValueRole::Specified,
         ) {
             spec.passes[i].direction = if pick == 0 { Hot } else { Cold };
         }
@@ -531,6 +533,7 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
                 "Heat balance",
                 "Automatic duty",
             ],
+            ValueRole::Specified,
         ) {
             let thermal = match pick {
                 0 => OutletTemperature(None),

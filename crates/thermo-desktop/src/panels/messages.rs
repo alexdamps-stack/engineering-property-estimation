@@ -465,6 +465,19 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             text: i.message,
         });
     }
+    for unit in ed.fs.units() {
+        for field in super::spec::vessel_sizing::missing_fields(&unit.spec) {
+            out.push(Message {
+                unit: Some(unit.id),
+                target: Some(MessageTarget::Specification(field)),
+                module_target: None,
+                tears: Vec::new(),
+                status: ItemStatus::Underspecified,
+                currency: None,
+                text: format!("{}: FEL sizing needs {field}.", unit.name),
+            });
+        }
+    }
     if let Some(r) = &ed.results {
         for (id, u) in &r.units {
             if ed.fs.unit(*id).is_none() || u.warnings.is_empty() {

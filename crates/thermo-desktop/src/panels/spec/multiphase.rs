@@ -2,6 +2,7 @@
 //! work package.
 
 use eframe::egui::Ui;
+use engineering_desktop_style::theme::ValueRole;
 use flowsheet_core::units::MultiphaseSpec;
 use flowsheet_core::units::columns::packing::{
     PackedSectionBasis, PackedSectionSpec, StageRounding,
@@ -13,8 +14,8 @@ use flowsheet_core::units::multiphase::{
 };
 
 use super::{
-    FieldLookup, choice, count_field, note_row, opt_field, optional_field, quantity_input,
-    vessel_thermal_fields,
+    FieldLookup, choice, count_field, named_choice, note_row, opt_field, optional_field,
+    quantity_input, vessel_thermal_fields,
 };
 use crate::units::{Quantity, UnitDisplay};
 
@@ -59,11 +60,18 @@ fn decanter_sizing_form(ui: &mut Ui, sizing: &mut Option<DecanterSizingBasis>, u
         Some(DecanterLiquid::Light) => 1,
         Some(DecanterLiquid::Heavy) => 2,
     };
-    if let Some(selected) = choice(
+    let (placeholder, role) = if selected == 0 {
+        ("Required", ValueRole::Required)
+    } else {
+        ("Select phase", ValueRole::Specified)
+    };
+    if let Some(selected) = named_choice(
         ui,
         "Continuous liquid",
+        "Continuous liquid",
         selected,
-        &["Select phase", "Light liquid", "Heavy liquid"],
+        &[placeholder, "Light liquid", "Heavy liquid"],
+        role,
     ) {
         s.continuous_phase = [
             None,

@@ -1,7 +1,8 @@
 //! Pinned selection header and navigation for long inspector forms.
 
 use eframe::egui::{
-    self, Button, FontId, Frame, Id, Key, Popup, Response, RichText, TextEdit, TextStyle, Ui,
+    self, Button, FontId, FontSelection, Frame, Id, Key, Popup, Response, RichText, TextEdit,
+    TextStyle, TextWrapMode, Ui, WidgetText,
     accesskit::{Action, HasPopup, Live},
     style::ScrollAnimation,
 };
@@ -79,20 +80,51 @@ pub(super) fn header(
             action
         })
         .inner;
-    let (glyph, label, color) = status_style(status, &theme);
+    let sizing_incomplete = match selection {
+        Selection::Unit(id) => ed
+            .fs
+            .unit(id)
+            .is_some_and(|unit| !super::spec::vessel_sizing::missing_fields(&unit.spec).is_empty()),
+        Selection::Stream(_) => false,
+    };
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(kind).weak());
-        Frame::new()
-            .fill(color.gamma_multiply(0.10))
-            .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.65)))
-            .corner_radius(4)
-            .inner_margin(egui::Margin::symmetric(6, 2))
-            .show(ui, |ui| {
-                ui.label(RichText::new(format!("{glyph} {label}")).color(color))
-                    .accessible_name(format!("Status: {label}"));
-            });
+        status_badge(ui, status_style(status, &theme));
+        if sizing_incomplete {
+            let (glyph, _, color) = status_style(ItemStatus::Underspecified, &theme);
+            status_badge(ui, (glyph, "FEL sizing underspecified", color));
+        }
     });
     action
+}
+
+fn status_badge(ui: &mut Ui, (glyph, label, color): (&str, &str, egui::Color32)) {
+    Frame::new()
+        .fill(color.gamma_multiply(0.10))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.65)))
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(format!("{glyph} {label}")).color(color))
+                .accessible_name(format!("Status: {label}"));
+        });
+}
+
+pub(super) fn wrapped_note(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
+    // Grids in the scrollable inspector can have more layout space than the
+    // viewport. Keep notes within the visible width at their starting column.
+    let visible_width = ui.clip_rect().right() - ui.cursor().left();
+    let width = ui.available_width().min(visible_width).max(0.0);
+    let galley =
+        text.into()
+            .into_galley(ui, Some(TextWrapMode::Wrap), width, FontSelection::Default);
+    let tooltip = (galley.size().x > width).then(|| galley.text().to_owned());
+    let response = ui.label(galley);
+    if let Some(tooltip) = tooltip {
+        response.on_hover_text(tooltip)
+    } else {
+        response
+    }
 }
 
 #[derive(Clone, Default)]

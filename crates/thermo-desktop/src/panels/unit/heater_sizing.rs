@@ -3,6 +3,7 @@ use flowsheet_core::UnitId;
 use flowsheet_project::{Fingerprints, HeaterSizingBasis, HeaterUtilityMode};
 
 use crate::editor::Editor;
+use crate::panels::inspector::wrapped_note;
 use crate::panels::{draft_value, numeric_readout, result_warning};
 use crate::ui_style::inspector_grid;
 
@@ -11,7 +12,7 @@ pub(super) fn show(ui: &mut Ui, ed: &Editor, id: UnitId, fingerprints: &Fingerpr
         return;
     };
     ui.collapsing("FEL heater sizing", |ui| {
-        ui.label("Use the profile assigned to the heater's Q stream. This screen assumes sensible process heating with liquid water or condensing steam.");
+        wrapped_note(ui, "Use the profile assigned to the heater's Q stream. This screen assumes sensible process heating with liquid water or condensing steam.");
         let draft_id = ui.make_persistent_id(("heater_sizing", ed.project_generation, id));
         let mut fields = ui.data_mut(|data| data.get_temp::<[String; 3]>(draft_id).unwrap_or_default());
         inspector_grid(ui, ("heater_sizing_inputs", id)).show(ui, |ui| {
@@ -28,7 +29,7 @@ pub(super) fn show(ui: &mut Ui, ed: &Editor, id: UnitId, fingerprints: &Fingerpr
             }
         });
         if fields.iter().any(|field| field.trim().is_empty()) {
-            ui.label("Enter all three sizing inputs. Use 0.10 for a 10% duty margin.");
+            wrapped_note(ui, "Enter all three sizing inputs. Use 0.10 for a 10% duty margin.");
         } else if let [Ok(u), Ok(approach), Ok(margin)] = fields.each_ref().map(|field| field.trim().parse()) {
             let basis = HeaterSizingBasis {
                 effective_u_w_m2_k: u,
@@ -64,7 +65,7 @@ pub(super) fn show(ui: &mut Ui, ed: &Editor, id: UnitId, fingerprints: &Fingerpr
         } else {
             result_warning(ui, "Enter a number in each sizing field.", false);
         }
-        ui.label("Thermal surface only. Sizing inputs are kept for this editing session.");
+        wrapped_note(ui, "Thermal surface only. Sizing inputs are kept for this editing session.");
         ui.data_mut(|data| data.insert_temp(draft_id, fields));
     });
 }

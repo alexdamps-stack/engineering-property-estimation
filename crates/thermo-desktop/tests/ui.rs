@@ -15408,7 +15408,7 @@ fn solids_outlet_readouts_show_particles_and_preserve_absent_phase() {
             .build_eframe(|_| FlowsheetApp::with_file(examples.join(file)));
         h.run();
         key(&mut h, Key::F5);
-        finish_solve(&mut h);
+        finish_stress_test_solve(&mut h);
         for &(name, detail) in outlets {
             let ed = h.state().editor();
             assert!(ed.failure.is_none(), "{:?}", ed.failure);
@@ -15772,8 +15772,18 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
         if kind == UnitKind::Decanter {
             h.get_by_label("Horizontal gravity settling").click();
             h.run();
+            h.get_by_label("! FEL sizing underspecified");
+            h.get_by_label("Show 6 missing inputs in Messages");
+            assert_eq!(
+                h.get_by_role_and_label(Role::RadioButton, "Required")
+                    .accesskit_node()
+                    .data()
+                    .description(),
+                Some("Required")
+            );
             h.get_by_label("Light liquid").click();
             h.run();
+            h.get_by_label("Show 5 missing inputs in Messages");
             let UnitSpec::Multiphase(MultiphaseSpec::Decanter(spec)) =
                 &h.state().editor().fs.unit(vessel).unwrap().spec
             else {
@@ -16365,18 +16375,18 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_with_zones_from_prope
     h.get_by_label("Pass specifications");
     h.get_by_role_and_label(Role::RadioGroup, "Pass 2 specification")
         .get_by_role_and_label(Role::RadioButton, "Fixed approach")
-        .click();
+        .click_accesskit();
     h.run();
     h.get_by_label("Hot inlet − cold outlet");
     h.get_by_label("Enter pass 2 fixed terminal approach")
-        .click();
+        .click_accesskit();
     h.run();
     type_and_accept(&mut h, "0");
     spec.passes[1].thermal = ExchangerPassThermal::TerminalApproach {
         reference_pass: 1,
         approach_k: Some(0.0),
     };
-    h.get_by_label("Full-span zones").click();
+    h.get_by_label("Full-span zones").click_accesskit();
     h.run();
     spec.check_internal_zones = true;
     assert_eq!(
@@ -20402,7 +20412,7 @@ fn snapshot_value_roles_in_every_theme() {
             .find(|unit| unit.kind == UnitKind::Separator)
             .unwrap()
             .id;
-        // An incomplete design basis can coexist with current process results.
+        // The process solve can complete while the sizing basis is incomplete.
         ed.fs.set_spec(
             separator,
             UnitSpec::Separator {
@@ -20455,6 +20465,10 @@ fn snapshot_value_roles_in_every_theme() {
                 .description(),
             Some("Required")
         );
+        h.get_by_label("! FEL sizing underspecified");
+        h.get_by_label("Show 1 missing input in Messages");
+        assert!(h.query_by_label("Minimum free vapor area").is_none());
+        assert!(h.query_by_label("Liquid working volume").is_none());
         h.get_by_role_and_label(Role::Label, "Duty (+ into unit)");
         let ed = h.state().editor();
         let duty = ed.results.as_ref().unwrap().units[&separator].duty_w;
@@ -20475,6 +20489,17 @@ fn snapshot_value_roles_in_every_theme() {
         );
         check_snapshot(&mut h, name);
         snapshots.extend_harness(&mut h);
+        if preset == ThemePreset::LightClassic {
+            h.get_by_label("Enter liquid holdup time").click_accesskit();
+            h.run();
+            type_and_accept(&mut h, "120 s");
+            solve_now(h.state_mut());
+            h.run();
+            assert!(h.query_by_label("! FEL sizing underspecified").is_none());
+            h.get_by_label("Show 0 missing inputs in Messages");
+            h.get_by_label("Minimum free vapor area");
+            h.get_by_label("Liquid working volume");
+        }
     }
     snapshots.unwrap();
 }
@@ -20509,6 +20534,36 @@ fn inspector_value_roles_cover_heater_column_reactor_and_feed() {
                 .is_some_and(|s| s.starts_with("Calculated"))
                 && h.ctx.content_rect().contains_rect(node.rect())
         }));
+    };
+    let assert_labelled_outlet = |h: &Harness<FlowsheetApp>| {
+        let outlet = h.get_by_role_and_label(Role::Group, "S2");
+        let mut right_edges = Vec::new();
+        for quantity in ["Temperature", "Pressure", "Molar flow"] {
+            let caption = outlet
+                .children_recursive()
+                .find(|child| child.accesskit_node().data().value() == Some(quantity))
+                .expect(quantity);
+            let reading = outlet
+                .children_recursive()
+                .find(|child| {
+                    let node = child.accesskit_node();
+                    node.labelled_by()
+                        .any(|label| label.id() == caption.accesskit_node().id())
+                        && node
+                            .data()
+                            .description()
+                            .is_some_and(|s| s.starts_with("Calculated."))
+                        && node.data().value().is_some_and(|s| s.contains(' '))
+                })
+                .expect(quantity);
+            assert!(h.ctx.content_rect().contains_rect(reading.rect()));
+            right_edges.push(reading.rect().right());
+        }
+        assert!(
+            right_edges
+                .windows(2)
+                .all(|pair| (pair[0] - pair[1]).abs() < 1.0)
+        );
     };
     let mut snapshots = SnapshotResults::new();
     for (preset, suffix) in [
@@ -20555,6 +20610,7 @@ fn inspector_value_roles_cover_heater_column_reactor_and_feed() {
         assert_role(&h, "Outlet temperature", "Specified");
         assert_role(&h, "Pressure drop", "Default");
         assert_calculated(&h);
+        assert_labelled_outlet(&h);
         snapshot(&mut h, "heater");
         h.state_mut()
             .editor_mut()
@@ -20614,8 +20670,9 @@ fn inspector_value_roles_cover_heater_column_reactor_and_feed() {
         assert_role(&h, "Pressure drop", "Default");
         h.get_by_role_and_label(Role::Button, "Connections")
             .click_accesskit();
-        h.run();
+        h.set_size(vec2(1240.0, 960.0)).run();
         assert_calculated(&h);
+        assert_labelled_outlet(&h);
         snapshot(&mut h, "reactor");
 
         let (mut app, heater, feed) = value_role_heater_flowsheet();
@@ -20664,8 +20721,31 @@ fn inspector_value_roles_cover_heater_column_reactor_and_feed() {
         }
         h.event(Event::PointerGone);
         h.run();
-        assert_calculated(&h);
+        let assert_guidance = |h: &Harness<FlowsheetApp>| {
+            for text in [
+                "Choose one top and one bottom specification that control different quantities. For example, pair Reflux ratio with Distillate to feed.",
+                "Stage 1 is the condenser. The last stage is the partial reboiler. Specifications other than flows and the reflux ratio are met by iteration.",
+            ] {
+                let guidance = h.get_by_role_and_label(Role::Label, text).rect();
+                assert!(
+                    guidance.height() > 25.0,
+                    "guidance should wrap: {guidance:?}"
+                );
+                assert!(
+                    guidance.right() <= h.ctx.content_rect().right(),
+                    "guidance crosses the inspector's right edge: {guidance:?}"
+                );
+            }
+        };
+        assert_guidance(&h);
         snapshot(&mut h, "column");
+        h.get_by_label("Jump to Results").click_accesskit();
+        h.run();
+        assert_calculated(&h);
+        h.set_size(vec2(1024.0, 640.0)).run();
+        h.get_by_label("Jump to Specifications").click_accesskit();
+        h.run();
+        assert_guidance(&h);
     }
     snapshots.unwrap();
 }
@@ -22025,16 +22105,17 @@ fn distillation_form_offers_condenser_pressure_drop_and_specification_choices() 
     h.get_by_label("Vapor side draws");
     h.get_by_label("Condenser pressure drop");
     h.get_by_label("Drop per stage");
-    h.get_by_label("Partial (vapor and liquid)").click();
+    h.get_by_label("Partial (vapor and liquid)")
+        .click_accesskit();
     h.run();
     h.get_by_label("Liquid distillate");
-    h.get_by_label("Whole column").click();
+    h.get_by_label("Whole column").click_accesskit();
     h.run();
     h.get_by_label("Drop first tray to reboiler");
-    h.get_by_label("Condenser duty").click();
+    h.get_by_label("Condenser duty").click_accesskit();
     h.run();
     h.get_by_label("Condenser duty (removed)");
-    h.get_by_label("Bottoms purity").click();
+    h.get_by_label("Bottoms purity").click_accesskit();
     h.run();
     h.get_by_label("Bottoms mole fraction component");
     h.get_by_label("Bottoms mole fraction");
@@ -22055,7 +22136,7 @@ fn distillation_form_offers_condenser_pressure_drop_and_specification_choices() 
     // The partial vapor-liquid condenser adds the liquid distillate port.
     let ports = h.state().editor().fs.unit(column).unwrap().ports();
     assert_eq!(ports.last().unwrap().label(), "liquid distillate");
-    h.get_by_label("Reboiler duty").click();
+    h.get_by_label("Reboiler duty").click_accesskit();
     h.run();
     h.get_by_label("Reboiler duty (supplied)");
     assert_eq!(spec(&h).bottom, BottomSpecification::ReboilerDuty(None));
