@@ -1,0 +1,9 @@
+name = "flowsheetProofs"
+defaultTargets = ["Flowsheet"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Flowsheet"
+globs = ["Flowsheet", "Flowsheet.+"]

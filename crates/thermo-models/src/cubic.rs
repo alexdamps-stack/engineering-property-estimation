@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::f64::consts::SQRT_2;
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
 use thermo_data::{Component, ComponentDatabase, REFERENCE_PRESSURE};
 use thermo_types::{
     CalculationError as Error, CaloricReference, Composition, CompositionBasis, DataMetadata,
@@ -113,6 +115,28 @@ struct CubicMixture {
     data: DataMetadata,
 }
 
+// Flash iterations change composition while holding temperature fixed.
+// Only these pure-species terms are invariant across those iterations.
+#[derive(Debug)]
+struct TemperatureTerms {
+    bi: Vec<f64>,
+    g: Vec<f64>,
+    dg: Vec<f64>,
+    d2g: Vec<f64>,
+}
+
+struct TemperatureEntry {
+    // Weak keeps the allocation address unique without retaining the database.
+    mixture: Weak<CubicMixture>,
+    variant: CubicVariant,
+    kelvin_bits: u64,
+    terms: Rc<TemperatureTerms>,
+}
+
+thread_local! {
+    static LAST_TEMPERATURE: RefCell<Option<TemperatureEntry>> = const { RefCell::new(None) };
+}
+
 #[derive(Debug)]
 struct Parameters {
     variant: CubicVariant,
@@ -120,10 +144,8 @@ struct Parameters {
     da: f64,
     d2a: f64,
     b: f64,
-    bi: Vec<f64>,
+    terms: Rc<TemperatureTerms>,
     cross: Vec<f64>,
-    g: Vec<f64>,
-    dg: Vec<f64>,
 }
 
 impl Parameters {
@@ -230,12 +252,38 @@ impl CubicModel {
         self.parameters_at(t, &self.fractions)
     }
 
-    fn parameters_at(&self, t: f64, fractions: &[f64]) -> Result<Parameters, Error> {
+    fn temperature_terms(&self, t: f64) -> Result<Rc<TemperatureTerms>, Error> {
+        let cached = LAST_TEMPERATURE.try_with(|slot| {
+            let entry = slot.borrow();
+            let entry = entry.as_ref()?;
+            (entry.kelvin_bits == t.to_bits()
+                && entry.variant == self.variant
+                && entry.mixture.as_ptr() == Arc::as_ptr(&self.mixture))
+            .then(|| Rc::clone(&entry.terms))
+        });
+        if let Ok(Some(terms)) = cached {
+            return Ok(terms);
+        }
+        let terms = Rc::new(self.build_temperature_terms(t)?);
+        // A thread in teardown can still calculate without a cache.
+        let _ = LAST_TEMPERATURE.try_with(|slot| {
+            slot.replace(Some(TemperatureEntry {
+                mixture: Arc::downgrade(&self.mixture),
+                variant: self.variant,
+                kelvin_bits: t.to_bits(),
+                terms: Rc::clone(&terms),
+            }));
+        });
+        Ok(terms)
+    }
+
+    fn build_temperature_terms(&self, t: f64) -> Result<TemperatureTerms, Error> {
         let (omega_a, omega_b) = self.variant.constants();
-        let mut bi = Vec::new();
-        let mut g = Vec::new();
-        let mut dg = Vec::new();
-        let mut d2g = Vec::new();
+        let n = self.mixture.components.len();
+        let mut bi = Vec::with_capacity(n);
+        let mut g = Vec::with_capacity(n);
+        let mut dg = Vec::with_capacity(n);
+        let mut d2g = Vec::with_capacity(n);
         for c in &self.mixture.components {
             let (alpha, d, d2) = alpha_derivatives(
                 self.variant,
@@ -253,6 +301,12 @@ impl CubicModel {
             );
             bi.push(omega_b * R * tc / c.critical_pressure());
         }
+        Ok(TemperatureTerms { bi, g, dg, d2g })
+    }
+
+    fn parameters_at(&self, t: f64, fractions: &[f64]) -> Result<Parameters, Error> {
+        let terms = self.temperature_terms(t)?;
+        let TemperatureTerms { bi, g, dg, d2g } = terms.as_ref();
         let mut a = 0.0;
         let mut da = 0.0;
         let mut d2a = 0.0;
@@ -278,10 +332,8 @@ impl CubicModel {
             da,
             d2a,
             b,
-            bi,
+            terms,
             cross,
-            g,
-            dg,
         })
     }
 
@@ -473,6 +525,11 @@ impl CubicModel {
         self.variant
     }
 
+    /// Constant binary interaction matrix in component order.
+    pub fn binary_interactions(&self) -> &[Vec<f64>] {
+        &self.mixture.kij
+    }
+
     /// Mixture covolume b in m³/mol at the model fractions (temperature independent).
     pub fn covolume(&self) -> f64 {
         let (_, omega_b) = self.variant.constants();
@@ -644,7 +701,7 @@ impl CubicModel {
         let pressure_b = rt / (v - par.b).powi(2) + par.a * denom_b / denom.powi(2);
         let mut jacobian = vec![vec![0.0; n]; n];
         for j in 0..n {
-            let db = par.bi[j] - par.b;
+            let db = par.terms.bi[j] - par.b;
             let da = 2.0 * (par.cross[j] - par.a);
             // Implicit root sensitivity from p(T, v, x) = p_spec. The
             // attraction integral is homogeneous of degree -1 in (v,b).
@@ -653,9 +710,10 @@ impl CubicModel {
             let dq = -dv / denom + (v / denom - q) * (db / par.b);
             let log_free_volume_slope = (dv - db) / (v - par.b);
             for (i, row) in jacobian.iter_mut().enumerate() {
-                let bi_over_b = par.bi[i] / par.b;
+                let bi_over_b = par.terms.bi[i] / par.b;
                 let db_ratio = -bi_over_b * db / par.b;
-                let dcross = (1.0 - self.mixture.kij[i][j]) * par.g[i] * par.g[j] - par.cross[i];
+                let dcross =
+                    (1.0 - self.mixture.kij[i][j]) * par.terms.g[i] * par.terms.g[j] - par.cross[i];
                 let attraction = 2.0 * par.cross[i] - par.a * bi_over_b;
                 let d_attraction = 2.0 * dcross - da * bi_over_b - par.a * db_ratio;
                 row[j] = db_ratio * (z - 1.0) + bi_over_b * dz
@@ -690,10 +748,10 @@ impl CubicModel {
                     .enumerate()
                     .map(|(j, x)| {
                         x * (1.0 - self.mixture.kij[i][j])
-                            * (par.dg[i] * par.g[j] + par.g[i] * par.dg[j])
+                            * (par.terms.dg[i] * par.terms.g[j] + par.terms.g[i] * par.terms.dg[j])
                     })
                     .sum();
-                let bi_over_b = par.bi[i] / par.b;
+                let bi_over_b = par.terms.bi[i] / par.b;
                 bi_over_b * dz
                     - log_free_volume_slope
                     - (2.0 * d_cross - par.da * bi_over_b) * q / rt
@@ -822,11 +880,12 @@ fn ln_phi(par: &Parameters, t: f64, p: f64, z: f64) -> Vec<f64> {
     thermo_types::performance::Work::FugacityEvaluation.record();
     let b_red = par.b * p / (R * t);
     let q = par.attraction_integral(z * R * t / p);
-    (0..par.bi.len())
+    let bi = &par.terms.bi;
+    (0..bi.len())
         .map(|i| {
-            par.bi[i] / par.b * (z - 1.0)
+            bi[i] / par.b * (z - 1.0)
                 - (z - b_red).ln()
-                - (2.0 * par.cross[i] - par.a * par.bi[i] / par.b) * q / (R * t)
+                - (2.0 * par.cross[i] - par.a * bi[i] / par.b) * q / (R * t)
         })
         .collect()
 }
@@ -1043,6 +1102,55 @@ fn halley_guide(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn temperature_reuse_is_exact_and_local_to_the_mixture() {
+        use thermo_types::{ComponentId, NormalizationPolicy};
+        let db = ComponentDatabase::embedded().unwrap();
+        let composition = Composition::new(
+            CompositionBasis::Mole,
+            ["methane", "propane"]
+                .into_iter()
+                .map(|id| (ComponentId::new(id).unwrap(), 0.5))
+                .collect(),
+            NormalizationPolicy::RequireUnitSum,
+        )
+        .unwrap();
+        for variant in [
+            CubicVariant::PengRobinson,
+            CubicVariant::PengRobinsonBostonMathias,
+            CubicVariant::SoaveRedlichKwong,
+        ] {
+            let make = || {
+                CubicModel::new(
+                    &db,
+                    &composition,
+                    variant,
+                    vec![vec![0.0; 2]; 2],
+                    "temperature reuse test",
+                )
+                .unwrap()
+            };
+            let model = make();
+            let t = 310.0_f64;
+            let first = model.parameters(t).unwrap();
+            let changed = model.with_fractions(&[0.0, 1.0]).unwrap();
+            let second = changed.parameters(t).unwrap();
+            assert!(Rc::ptr_eq(&first.terms, &second.terms));
+            assert_ne!(first.a, second.a);
+            assert_ne!(first.b, second.b);
+            let neighbor = changed.parameters(t.next_up()).unwrap();
+            assert!(!Rc::ptr_eq(&second.terms, &neighbor.terms));
+            let independent = make().with_fractions(&[0.0, 1.0]).unwrap();
+            let cold = independent.parameters(t).unwrap();
+            let reloaded = changed.parameters(t).unwrap();
+            assert!(!Rc::ptr_eq(&cold.terms, &reloaded.terms));
+            assert_eq!(
+                (second.a, second.da, second.d2a, second.b, second.cross),
+                (cold.a, cold.da, cold.d2a, cold.b, cold.cross)
+            );
+        }
+    }
+
     #[test]
     fn bounded_root_solver_reports_exhaustion() {
         assert!(matches!(

@@ -11,6 +11,26 @@ permissions:
   contents: read
 
 jobs:
+  lean:
+    name: Lean flowsheet proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: validation/lean
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned Lean toolchain
+        run: |
+          version=$(sed -n 's/^leanprover\/lean4:v//p' lean-toolchain)
+          archive="lean-$version-linux.tar.zst"
+          curl --fail --location --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar --zstd -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - name: Check proofs with warnings as errors
+        run: lake build
+
   clapeyron:
     uses: ./.github/workflows/clapeyron.yml
 

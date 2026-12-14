@@ -349,7 +349,11 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             && r.tears.iter().all(|(id, _)| {
                 results.stream_currency(&ed.fs, StreamId(*id), &fps) == Currency::Current
             });
-        let methods = recycle_methods(r.requested, r.solver, &r.fallbacks, r.before_acceleration);
+        let methods = if r.reduced_start {
+            " Material balance prediction verified before Wegstein updates.".to_owned()
+        } else {
+            recycle_methods(r.requested, r.solver, &r.fallbacks, r.before_acceleration)
+        };
         out.push(Message {
             unit: None,
             target: None,

@@ -79,6 +79,77 @@ struct Scenario {
     load: fn(&Project, &ResultSet) -> f64,
 }
 
+fn compare_defaults(project: &Project, name: &str, mode: &str, factor: f64, upset: bool) {
+    use flowsheet_core::{RecycleMethod, RecycleOptions};
+    let package = project.package.prepare().unwrap();
+    let feeds = project.feed_compositions().unwrap();
+    let mut samples = [[0u128; 6]; 2];
+    let mut passes = [0; 2];
+    let mut units = [0u64; 2];
+    let mut reference = None;
+    for round in 0..=6 {
+        for offset in 0..2 {
+            let i = (round + offset) % 2;
+            let mut options = RecycleOptions::default();
+            if i == 0 {
+                options.method = RecycleMethod::BOUNDED_WEGSTEIN;
+            }
+            let report = project
+                .flowsheet
+                .solve_network_with_recycle_options(package.package(), &feeds, options, |_| {
+                    ControlFlow::Continue(())
+                })
+                .unwrap();
+            if round > 0 {
+                samples[i][round - 1] = report.performance.elapsed.as_micros();
+            }
+            let closure = report.recycle.as_ref().unwrap();
+            assert!(closure.max_scaled_residual <= options.tolerance);
+            assert_eq!(closure.reduced_start, i == 1);
+            passes[i] = closure.iterations;
+            units[i] = report
+                .performance
+                .units
+                .values()
+                .map(|u| u.executions)
+                .sum();
+            let baseline = reference.get_or_insert_with(|| report.clone());
+            let close =
+                |x: f64, y: f64| assert!((x - y).abs() <= 1e-7 * y.abs().max(1.0), "{x} vs {y}");
+            for (id, stream) in &report.streams {
+                let expected = &baseline.streams[id];
+                close(stream.molar_flow_mol_s, expected.molar_flow_mol_s);
+                close(stream.enthalpy_flow_w(), expected.enthalpy_flow_w());
+                if let (Some(a), Some(b)) = (&stream.state, &expected.state) {
+                    close(a.temperature_k, b.temperature_k);
+                    close(a.pressure_pa, b.pressure_pa);
+                    assert_eq!(a.phases.len(), b.phases.len());
+                    for (left, right) in a.phases.iter().zip(&b.phases) {
+                        assert_eq!(left.phase, right.phase);
+                        close(left.phase_fraction, right.phase_fraction);
+                        for (&x, &y) in left.composition.iter().zip(&right.composition) {
+                            close(x, y);
+                        }
+                    }
+                } else {
+                    assert_eq!(stream.state.is_none(), expected.state.is_none());
+                }
+            }
+            for (id, unit) in &report.units {
+                close(unit.duty_w, baseline.units[id].duty_w);
+            }
+        }
+    }
+    let times = samples.map(|mut s| {
+        s.sort_unstable();
+        (s[2] + s[3]) / 2
+    });
+    println!(
+        "DEFAULT,{name},{mode},{factor},{upset},{},{},{},{},{},{}",
+        passes[0], passes[1], units[0], units[1], times[0], times[1]
+    );
+}
+
 fn run(case: Scenario) {
     let name = case.name;
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stress-tests");
@@ -94,6 +165,9 @@ fn run(case: Scenario) {
                 *project.feeds.get_mut(&UnitId(1)).unwrap() = case.upset_feed.to_vec();
             }
             let input = scale_feeds(&mut project, factor);
+            if std::env::var_os("FLOW_BENCHMARK_DEFAULTS").is_some() {
+                compare_defaults(&project, name, mode, factor, upset);
+            }
             let result = solve_project(
                 &project,
                 &project.package.prepare().unwrap(),
@@ -101,6 +175,12 @@ fn run(case: Scenario) {
                 0,
             )
             .unwrap_or_else(|e| panic!("{name} {mode} at {factor}x, upset={upset}: {}", e.message));
+            let closure = result.recycle.as_ref().unwrap();
+            assert!(
+                closure.reduced_start,
+                "{name} {mode} {factor}x upset={upset}"
+            );
+            assert_eq!(closure.iterations, 2);
             let reaction = result.units[&case.reactor]
                 .reaction
                 .as_ref()

@@ -345,6 +345,7 @@ pub struct SolveProgress {
 }
 
 /// Solve-local state for replaying invariant results in the original pass order.
+#[derive(Clone)]
 pub(crate) struct RecyclePassCache {
     invariant: BTreeSet<UnitId>,
     pub(crate) previous: Option<Calculation>,
@@ -734,20 +735,9 @@ impl Flowsheet {
         regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
         order: &[UnitId],
-        PassInputs {
-            tears,
-            mut cache,
-            warm_starts,
-        }: PassInputs<'_>,
-        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+        inputs: PassInputs<'_>,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        let fail = |id: UnitId, message: String| SolveError {
-            unit: Some(id),
-            message: format!("{}: {message}", self.unit(id).expect("unit exists").name),
-            diagnostics: Vec::new(),
-            recycle: None,
-            cancelled: false,
-        };
         let mut report = Calculation {
             saved_topology: saved.clone(),
             feeds: feeds.clone(),
@@ -761,6 +751,31 @@ impl Flowsheet {
             units: BTreeMap::new(),
             recycle: None,
             performance: crate::SolvePerformance::default(),
+        };
+        self.execute_units(&mut report, regions, feeds, order, inputs, progress)?;
+        Ok(report)
+    }
+
+    /// Append a topologically ordered block to a pass with known boundary inputs.
+    pub(crate) fn execute_units(
+        &self,
+        report: &mut Calculation,
+        regions: &PackageRegions<'_>,
+        feeds: &FeedCompositions,
+        order: &[UnitId],
+        PassInputs {
+            tears,
+            mut cache,
+            warm_starts,
+        }: PassInputs<'_>,
+        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<(), SolveError> {
+        let fail = |id: UnitId, message: String| SolveError {
+            unit: Some(id),
+            message: format!("{}: {message}", self.unit(id).expect("unit exists").name),
+            diagnostics: Vec::new(),
+            recycle: None,
+            cancelled: false,
         };
         let mut previous = cache.as_deref_mut().and_then(|c| c.previous.take());
         let mut next_starts = WarmStarts::new();
@@ -784,7 +799,7 @@ impl Flowsheet {
             // interleaved writes to different fields of the same target.
             for (source, target) in SetSpec::writes(u) {
                 let Some(source) = source else { continue };
-                let value = source.read(&report).map_err(|e| fail(id, e))?;
+                let value = source.read(report).map_err(|e| fail(id, e))?;
                 let linked = report.linked_units.entry(target.unit).or_insert_with(|| {
                     self.unit(target.unit)
                         .expect("checked write target")
@@ -1038,7 +1053,7 @@ impl Flowsheet {
         if let Some(starts) = warm_starts {
             *starts = next_starts;
         }
-        Ok(report)
+        Ok(())
     }
 
     pub(crate) fn audit_balances(
@@ -1171,6 +1186,26 @@ fn transfer_energy(
         }
     }
     Ok(())
+}
+
+/// Preserve the separator's equilibrium root at a saturation endpoint.
+pub(crate) fn phase_outlet(
+    flow: f64,
+    state: &property_packages::EquilibriumState,
+    index: usize,
+) -> MaterialStream {
+    let phase = &state.phases[index];
+    let mut single = phase.clone();
+    single.phase_fraction = 1.0;
+    MaterialStream {
+        molar_flow_mol_s: flow * phase.phase_fraction,
+        particles: Vec::new(),
+        state: Some(property_packages::EquilibriumState {
+            mole_fractions: phase.composition.clone(),
+            phases: vec![single],
+            ..state.clone()
+        }),
+    }
 }
 
 /// Zero-flow outlet without a thermodynamic state.
@@ -1631,7 +1666,7 @@ fn calculate_unit(
                 _ => n * (out.enthalpy() - a.enthalpy()),
             };
             let mut outlets = vec![empty(); 2];
-            for phase in &out.phases {
+            for (index_in_state, phase) in out.phases.iter().enumerate() {
                 if phase.phase_fraction == 0.0 {
                     continue;
                 }
@@ -1643,16 +1678,7 @@ fn calculate_unit(
                 if outlets[index].state.is_some() {
                     return Err("separator requires at most one vapor and one liquid phase".into());
                 }
-                let mut single = phase.clone();
-                single.phase_fraction = 1.0;
-                outlets[index] = stream(
-                    n * phase.phase_fraction,
-                    EquilibriumState {
-                        mole_fractions: phase.composition.clone(),
-                        phases: vec![single],
-                        ..out.clone()
-                    },
-                );
+                outlets[index] = phase_outlet(n, &out, index_in_state);
             }
             let warnings = if out.phases.iter().any(|p| p.phase == Phase::Supercritical) {
                 vec!["Single supercritical fluid routed to the vapor port by convention; phase label retained. Absent liquid outlet has zero flow and no thermodynamic state.".into()]

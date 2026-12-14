@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ops::ControlFlow;
 
 mod broyden;
+mod reduction;
 use broyden::BroydenUpdate;
 
 /// Inlets and Set dependencies. An inlet on a cut edge reads a tear guess.
@@ -23,6 +24,9 @@ type SeedInputs = BTreeMap<UnitId, Vec<(UnitId, Option<StreamId>)>>;
 /// Tear update method. All methods use the same closure and balance checks.
 #[derive(Debug, Clone, Copy)]
 pub enum RecycleMethod {
+    /// Predict eligible material returns and defer downstream work, with
+    /// standard bounded Wegstein updates for remaining iterations.
+    Automatic,
     DirectSubstitution,
     /// Accelerate each free-carrier component flow, enthalpy flow and pressure.
     /// Bounds must be finite and satisfy `q_min <= q_max <= 0`.
@@ -58,7 +62,7 @@ impl RecycleSolver {
     pub fn method(self) -> RecycleMethod {
         match self {
             Self::DirectSubstitution => RecycleMethod::DirectSubstitution,
-            Self::Wegstein => RecycleMethod::BOUNDED_WEGSTEIN,
+            Self::Wegstein => RecycleMethod::Automatic,
             Self::Broyden => RecycleMethod::Broyden,
         }
     }
@@ -72,7 +76,7 @@ impl RecycleMethod {
     fn solver(self) -> RecycleSolver {
         match self {
             Self::DirectSubstitution => RecycleSolver::DirectSubstitution,
-            Self::Wegstein { .. } => RecycleSolver::Wegstein,
+            Self::Automatic | Self::Wegstein { .. } => RecycleSolver::Wegstein,
             Self::Broyden => RecycleSolver::Broyden,
         }
     }
@@ -86,7 +90,7 @@ impl RecycleMethod {
     };
 }
 
-/// Defaults to bounded Wegstein after two direct substitution passes.
+/// Defaults to material prediction with bounded Wegstein fallback.
 /// There is no convergence claim for arbitrary loops.
 #[derive(Debug, Clone, Copy)]
 pub struct RecycleOptions {
@@ -102,7 +106,7 @@ pub struct RecycleOptions {
 impl Default for RecycleOptions {
     fn default() -> Self {
         Self {
-            method: RecycleMethod::BOUNDED_WEGSTEIN,
+            method: RecycleMethod::Automatic,
             maximum_iterations: 500,
             tolerance: 1e-10,
         }
@@ -118,6 +122,8 @@ pub struct RecycleConvergence {
     pub requested: RecycleSolver,
     /// Closure occurred during direct substitution before any acceleration attempt.
     pub before_acceleration: bool,
+    /// A reduced material prediction passed full verification.
+    pub reduced_start: bool,
     /// The update that supplied the final accepted tear inputs.
     pub solver: RecycleSolver,
     /// Methods retried after an unsuccessful acceleration, in retry order.
@@ -554,7 +560,9 @@ impl Flowsheet {
             matches!(options.method, RecycleMethod::Broyden).then(BroydenUpdate::default);
         let bounds = match options.method {
             RecycleMethod::DirectSubstitution => None,
-            RecycleMethod::Broyden => Some(RecycleMethod::WEGSTEIN_BOUNDS),
+            RecycleMethod::Automatic | RecycleMethod::Broyden => {
+                Some(RecycleMethod::WEGSTEIN_BOUNDS)
+            }
             RecycleMethod::Wegstein { q_min, q_max }
                 if q_min.is_finite() && q_max.is_finite() && q_min <= q_max && q_max <= 0.0 =>
             {
@@ -667,7 +675,15 @@ impl Flowsheet {
             );
         }
         let invariant = self.recycle_invariants(&ids);
-        let mut cache = (!invariant.is_empty()).then(|| RecyclePassCache::new(invariant));
+        let automatic = matches!(options.method, RecycleMethod::Automatic);
+        let (active, deferred) = if automatic {
+            self.recycle_blocks(&order, &ids)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let pass_order = if deferred.is_empty() { &order } else { &active };
+        let mut cache = (!invariant.is_empty()).then(|| RecyclePassCache::new(invariant.clone()));
+        let mut prediction = None;
         let mut warm_starts = WarmStarts::new();
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
@@ -695,23 +711,68 @@ impl Flowsheet {
         for iteration in 1..=options.maximum_iterations {
             final_solver = solver;
             let _timer = crate::performance::RecyclePassTimer::start(iteration);
-            let result = self.solve_pass(
-                saved,
-                &regions,
-                feeds,
-                &order,
-                PassInputs {
-                    tears: &tears,
-                    cache: cache.as_mut(),
-                    warm_starts: Some(&mut warm_starts),
-                },
-                |mut p| {
-                    p.iteration = iteration;
-                    progress(p)
-                },
-            );
-            let mut report = match result {
+            // Keep the first direct iterate, its cache and warm starts intact
+            // until the proposed tear has passed the ordinary acceptance tests.
+            let candidate = prediction.take();
+            let pass_tears = candidate.as_ref().unwrap_or(&tears);
+            let mut fork = candidate.as_ref().and_then(|_| cache.clone());
+            let mut trial_starts = WarmStarts::new();
+            let mut step = |mut p: SolveProgress| {
+                p.iteration = iteration;
+                p.total = order.len();
+                progress(p)
+            };
+            let result = self
+                .solve_pass(
+                    saved,
+                    &regions,
+                    feeds,
+                    pass_order,
+                    PassInputs {
+                        tears: pass_tears,
+                        cache: if candidate.is_some() {
+                            fork.as_mut()
+                        } else {
+                            cache.as_mut()
+                        },
+                        warm_starts: Some(if candidate.is_some() {
+                            &mut trial_starts
+                        } else {
+                            &mut warm_starts
+                        }),
+                    },
+                    &mut step,
+                )
+                .and_then(|mut report| {
+                    let residuals: BTreeMap<_, _> = pass_tears
+                        .iter()
+                        .map(|(&id, old)| (id, mismatch(old, &report.streams[&id], count)))
+                        .collect();
+                    let closure = residuals.values().copied().fold(0.0_f64, f64::max);
+                    if !deferred.is_empty() && closure <= options.tolerance {
+                        self.execute_units(
+                            &mut report,
+                            &regions,
+                            feeds,
+                            &deferred,
+                            PassInputs {
+                                tears: pass_tears,
+                                cache: None,
+                                warm_starts: None,
+                            },
+                            &mut step,
+                        )?;
+                        report.order = order
+                            .iter()
+                            .copied()
+                            .filter(|id| report.units.contains_key(id))
+                            .collect();
+                    }
+                    Ok((report, residuals, closure))
+                });
+            let (mut report, residuals, closure) = match result {
                 Ok(report) => report,
+                Err(e) if !e.cancelled && candidate.is_some() => continue,
                 Err(e) if !e.cancelled && broyden_retry.is_some() => {
                     broyden = None;
                     direct_fallback = broyden_retry.take().expect("pending Broyden step").retry(
@@ -733,12 +794,8 @@ impl Flowsheet {
                 }
                 Err(e) => return Err(recycle_failure(e, solver, fallbacks)),
             };
-            let residuals: BTreeMap<_, _> = tears
-                .iter()
-                .map(|(&id, old)| (id, mismatch(old, &report.streams[&id], count)))
-                .collect();
             let previous_residual = last;
-            last = residuals.values().copied().fold(0.0_f64, f64::max);
+            last = closure;
             if last <= options.tolerance {
                 match self.close_balances(&mut report, package) {
                     Ok(None) => {
@@ -747,7 +804,9 @@ impl Flowsheet {
                             max_scaled_residual: last,
                             tear_residuals: residuals,
                             requested,
-                            before_acceleration: requested != RecycleSolver::DirectSubstitution
+                            reduced_start: candidate.is_some(),
+                            before_acceleration: candidate.is_none()
+                                && requested != RecycleSolver::DirectSubstitution
                                 && !acceleration_started,
                             solver,
                             fallbacks,
@@ -757,10 +816,39 @@ impl Flowsheet {
                         return Ok(report);
                     }
                     Ok(Some(_)) | Err(_)
-                        if direct_fallback.is_some() || broyden_retry.is_some() => {}
+                        if candidate.is_some()
+                            || direct_fallback.is_some()
+                            || broyden_retry.is_some() => {}
                     Ok(Some(e)) => balance_failure = Some(e),
                     Err(e) => return Err(recycle_failure(e, solver, fallbacks)),
                 }
+            }
+            if candidate.is_some() {
+                last = previous_residual;
+                continue;
+            }
+            if automatic
+                && iteration == 1
+                && options.maximum_iterations >= 3
+                && last > options.tolerance
+                && tears
+                    .values()
+                    .all(|s| s.molar_flow_mol_s == 0.0 && s.particles.is_empty())
+            {
+                prediction = reduction::RecycleRun {
+                    flowsheet: self,
+                    regions: &regions,
+                    order: pass_order,
+                    components: count,
+                    total: order.len(),
+                }
+                .reduced_seed(
+                    &ids,
+                    &invariant,
+                    &report,
+                    options.tolerance,
+                    &mut progress,
+                )?;
             }
             if let Some(retry) = broyden_retry.take() {
                 let update = wegstein.as_mut().expect("Broyden uses bounded Wegstein");
@@ -856,6 +944,43 @@ impl Flowsheet {
             final_solver,
             fallbacks,
         ))
+    }
+
+    // Reverse reachability on the cut graph. Every dependency of a tear
+    // producer must run before testing closure, including energy sources.
+    // Keep the existing scheduler for cross-unit specification writes.
+    fn recycle_blocks(
+        &self,
+        order: &[UnitId],
+        tears: &BTreeSet<StreamId>,
+    ) -> (Vec<UnitId>, Vec<UnitId>) {
+        let links = self.link_plan();
+        if !links.edges.is_empty()
+            || !links.diagnostics.is_empty()
+            || self.outer_units().next().is_some()
+        {
+            return (Vec::new(), Vec::new());
+        }
+        let mut predecessors = BTreeMap::<UnitId, Vec<UnitId>>::new();
+        let mut needed = BTreeSet::new();
+        for edge in self.streams() {
+            if tears.contains(&edge.id) {
+                needed.insert(edge.from.unit);
+            } else {
+                predecessors
+                    .entry(edge.to.unit)
+                    .or_default()
+                    .push(edge.from.unit);
+            }
+        }
+        for id in order.iter().rev() {
+            if needed.contains(id)
+                && let Some(inputs) = predecessors.get(id)
+            {
+                needed.extend(inputs);
+            }
+        }
+        order.iter().copied().partition(|id| needed.contains(id))
     }
 
     /// Follow the same physical and logical inputs as a pass. Physical tear
