@@ -2187,7 +2187,7 @@ fn screening_package_keeps_drafting_available_with_auto_solve_off() {
         let app = FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
         let mut h = harness(app, theme.base());
         h.get_by_label("Auto-solve").click_accesskit();
-        h.run();
+        h.step(); // The background solve can keep repainting until the project changes.
         assert!(h.state().editor().auto_solve);
         h.state_mut().editor_mut().load_project(project.clone());
         h.run();
