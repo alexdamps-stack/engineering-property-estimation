@@ -1,6 +1,10 @@
 use eframe::egui::{self, PointerButton, ScrollArea, TextEdit, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection, ProjectError};
-use thermo_data::{ComponentDatabase, LocalCatalog};
+use thermo_data::{Component, LocalCatalog};
+
+use crate::component_display::{
+    ComponentDisplay, component_record, diagnostic_component_names, formula_subscripts,
+};
 
 const CATALOG_GUIDE: &str = "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/data/README.md#local-aspen-catalog";
 
@@ -37,61 +41,37 @@ struct CatalogEntry {
 }
 
 impl CatalogEntry {
-    fn new(id: String, database: &ComponentDatabase) -> Self {
-        let component = database.get(&id).ok();
-        let (source, slug) = if let Some(slug) = id.strip_prefix("aspen:") {
-            ("Local Aspen catalog", slug)
-        } else if let Some(slug) = id.strip_prefix("pseudo:") {
-            ("Project pseudo-component", slug)
-        } else {
-            ("Built-in", id.as_str())
-        };
-        let source_name = component.and_then(|component| component.source_name());
-        let name = match (id.starts_with("aspen:"), source_name, slug) {
-            (true, Some(name), _) => name.into(),
-            (_, _, "1-3-butadiene") => "1,3-butadiene".into(),
-            (_, _, "r114") => "R-114".into(),
-            (_, _, slug)
-                if slug.starts_with(|c: char| c.is_ascii_digit())
-                    || ["n-", "cis-", "trans-"]
-                        .iter()
-                        .any(|prefix| slug.starts_with(prefix)) =>
-            {
-                slug.into()
-            }
-            _ => slug.replace('-', " "),
-        };
-        let formula = component
-            .map_or_else(
-                // These are in the built-in model rosters without a shared cubic record.
-                || match id.as_str() {
-                    "ammonia" => "NH3",
-                    "chlorine" => "Cl2",
-                    "hydrogen-sulfide" => "H2S",
-                    "monoethanolamine" => "C2H7NO",
-                    "diethanolamine" => "C4H11NO2",
-                    "methyldiethanolamine" => "C5H13NO2",
-                    _ => "",
-                },
-                |component| component.formula(),
-            )
-            .to_owned();
-        let alias = source_name.unwrap_or_default();
-        let search = format!("{name} {formula} {id} {source} {alias}").to_lowercase();
+    fn new(id: String) -> Self {
+        let ComponentDisplay {
+            name,
+            formula,
+            source,
+        } = ComponentDisplay::new(&id);
+        let name = name.into_owned();
+        let alias = component_record(&id)
+            .and_then(Component::source_name)
+            .unwrap_or_default();
+        let rendered = formula_subscripts(formula);
+        let search = format!("{name} {formula} {rendered} {id} {source} {alias}").to_lowercase();
         Self {
             id,
             name,
-            formula,
+            formula: rendered,
             source,
             search,
         }
     }
 
-    fn metadata(&self) -> String {
-        if self.formula.is_empty() {
+    fn metadata(&self, include_id: bool) -> String {
+        let source = if include_id {
             format!("{} · {}", self.id, self.source)
         } else {
-            format!("{} · {} · {}", self.formula, self.id, self.source)
+            self.source.into()
+        };
+        if self.formula.is_empty() {
+            source
+        } else {
+            format!("{} · {source}", self.formula)
         }
     }
 }
@@ -122,13 +102,8 @@ impl ComponentPicker {
                 ids.push(id.clone());
             }
         }
-        let components = ComponentDatabase::simulation()
-            .map_err(|error| ProjectError::Package(error.to_string()))?;
         Ok(Self {
-            database: ids
-                .into_iter()
-                .map(|id| CatalogEntry::new(id, &components))
-                .collect(),
+            database: ids.into_iter().map(CatalogEntry::new).collect(),
             selected,
             filter: String::new(),
         })
@@ -192,8 +167,10 @@ impl ComponentPicker {
                     for entry in matches {
                         let reason = model_support
                             .filter(|(_, ids)| !ids.contains(&entry.id))
-                            .map(|(model, _)| unsupported_reason(model));
-                        let mut text = format!("{}\n{}", entry.name, entry.metadata());
+                            .map(|(model, _)| {
+                                diagnostic_component_names(&unsupported_reason(model))
+                            });
+                        let mut text = format!("{}\n{}", entry.name, entry.metadata(true));
                         if let Some(reason) = &reason {
                             text.push('\n');
                             text.push_str(reason);
@@ -220,17 +197,16 @@ impl ComponentPicker {
                         ui.label("Choose from the database.");
                     }
                     for id in &self.selected {
-                        let text = self
-                            .database
-                            .iter()
-                            .find(|entry| &entry.id == id)
-                            .map_or_else(
-                                || format!("Remove {id}"),
-                                |entry| format!("Remove {}\n{}", entry.name, entry.metadata()),
-                            );
+                        let entry = self.database.iter().find(|entry| &entry.id == id);
+                        let label =
+                            format!("Remove {}", entry.map_or(id.as_str(), |entry| &entry.name));
+                        let text = entry.map_or_else(
+                            || label.clone(),
+                            |entry| format!("{label}\n{}", entry.metadata(false)),
+                        );
                         let row = ui
                             .add(egui::Button::new(&text).wrap())
-                            .accessible_name(format!("Remove {id}"));
+                            .accessible_name(label);
                         ui.ctx()
                             .accesskit_node_builder(row.id, |node| node.set_description(text));
                         if row.gained_focus() {

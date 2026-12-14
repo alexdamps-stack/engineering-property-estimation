@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 use flowsheet_core::ReactionDefinition;
 use thermo_data::{ComponentDatabase, parse_formula};
 
+use crate::component_display::{SUBSCRIPTS, formula_subscripts};
+
 #[derive(Clone, Copy)]
 pub(super) enum Notation {
     Formula,
@@ -40,7 +42,7 @@ impl Chemistry {
         self.components
             .get(id)
             .and_then(Option::as_deref)
-            .map_or_else(|| component_name(id), display_formula)
+            .map_or_else(|| component_name(id), formula_subscripts)
     }
 
     fn resolve(&self, token: &str) -> Result<&str, String> {
@@ -300,27 +302,14 @@ fn numeric_prefix(term: &str) -> usize {
     mantissa
 }
 
-const SUBSCRIPTS: &str = "₀₁₂₃₄₅₆₇₈₉";
-
 pub(super) fn ascii_formula(formula: &str) -> String {
     formula
         .chars()
         .map(|c| {
             SUBSCRIPTS
-                .chars()
-                .position(|s| s == c)
+                .iter()
+                .position(|&s| s == c)
                 .map_or(c, |i| char::from(b'0' + i as u8))
-        })
-        .collect()
-}
-
-fn display_formula(formula: &str) -> String {
-    formula
-        .chars()
-        .map(|c| {
-            c.to_digit(10)
-                .and_then(|i| SUBSCRIPTS.chars().nth(i as usize))
-                .unwrap_or(c)
         })
         .collect()
 }

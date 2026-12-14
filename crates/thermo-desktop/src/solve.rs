@@ -27,7 +27,7 @@ pub(crate) struct CachedPackage {
 /// Project and unit failures carry formatted diagnostics. Remove the engine's
 /// kind prefixes at the display boundary, including after a diagnostic's context.
 pub(crate) fn plain_diagnostic(message: &str) -> String {
-    message
+    let simplified: String = message
         .split_inclusive(['\n', '('])
         .flat_map(|line| line.split_inclusive(": "))
         .filter(|part| {
@@ -41,7 +41,8 @@ pub(crate) fn plain_diagnostic(message: &str) -> String {
                     | "numerical failure: "
             )
         })
-        .collect()
+        .collect();
+    crate::component_display::diagnostic_component_names(&simplified)
 }
 
 impl PackageCache {

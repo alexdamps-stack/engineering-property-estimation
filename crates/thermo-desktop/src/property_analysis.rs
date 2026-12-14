@@ -258,7 +258,8 @@ impl Draft {
     fn fraction_error(&self, component: &str) -> String {
         let max = self.units.si_to_display(Quantity::Fraction, 1.0);
         let symbol = self.units.mole_fraction_symbol();
-        format!("Enter a mole fraction from 0 to {max} {symbol} for {component}.")
+        let name = crate::component_display::ComponentDisplay::new(component).name;
+        format!("Enter a mole fraction from 0 to {max} {symbol} for {name}.")
     }
 
     fn reconcile_fractions(&mut self, previous: &[String], roster: &[String]) {

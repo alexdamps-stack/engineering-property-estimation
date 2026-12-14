@@ -2017,7 +2017,7 @@ fn local_catalog_failures_keep_builtin_components_available() {
                         let description = node.data().description().unwrap();
                         for label in [
                             "Imported calibration tracer",
-                            "CH4",
+                            "CH₄",
                             LOCAL_ID,
                             "Local Aspen catalog",
                         ] {
@@ -2028,7 +2028,28 @@ fn local_catalog_failures_keep_builtin_components_available() {
                 check_local_row(&mut h);
                 h.get_by_label(LOCAL_ID).click();
                 h.run();
-                h.get_by_label(&format!("Remove {LOCAL_ID}"));
+                h.get_by_label("Remove Imported calibration tracer");
+
+                let mut local = FlowsheetApp::default();
+                local
+                    .editor_mut()
+                    .new_project(PackageSelection::zero_interactions(
+                        PackageChoice::PengRobinson,
+                        vec![LOCAL_ID.into()],
+                        "test",
+                    ));
+                let mut local = harness(local, egui::Theme::Light);
+                local.get_by_role_and_label(Role::Tab, "Properties").click();
+                local.run();
+                let properties = local.get_by_role_and_label(Role::TabPanel, "Components");
+                for label in [
+                    "Imported calibration tracer",
+                    "CH₄",
+                    LOCAL_ID,
+                    "Local Aspen catalog",
+                ] {
+                    properties.get_by_label(label);
+                }
 
                 let mut editor = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
                 editor
@@ -2314,7 +2335,7 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     for (field, value) in [
         ("water mole fraction (mol%)", "85,4234703366011"),
         ("monoethanolamine mole fraction (mol%)", "10,7974293802955"),
-        ("carbon-dioxide mole fraction (mol%)", "3,7791002831034"),
+        ("carbon dioxide mole fraction (mol%)", "3,7791002831034"),
     ] {
         h.get_by_role_and_label(Role::SpinButton, field).focus();
         h.run();
@@ -17438,7 +17459,10 @@ fn properties_tab_creates_a_package_and_feeds_take_a_composition() {
     h.run();
     key(&mut h, Key::Enter);
     let properties = h.get_by_role_and_label(Role::TabPanel, "Properties");
-    properties.get_by_label("methane, propane");
+    let components = properties.get_by_role_and_label(Role::Table, "Project components");
+    for name in ["methane", "propane"] {
+        components.get_by_role_and_label(Role::RowHeader, name);
+    }
     properties.get_by_label("Edit components");
     assert_eq!(h.state().editor().selection, Some(Selection::Unit(feed)));
     key(&mut h, Key::ArrowLeft);
@@ -17669,7 +17693,7 @@ fn component_removal_reviews_and_clears_fractionator_targets() {
         h.run();
         h.event(Event::Text("pseudo:light".into()));
         h.run();
-        h.get_by_role_and_label(Role::Button, "Remove pseudo:light")
+        h.get_by_role_and_label(Role::Button, "Remove light")
             .click();
         h.run();
         h.get_by_label("Review changes").click();
@@ -17819,7 +17843,7 @@ fn edit_project_components_disables_unsupported_and_empty_selections() {
     assert_eq!(
         choice.accesskit_node().data().description(),
         Some(
-            "propane\nC3H8 · propane · Built-in\nEOS-CG-2021 has no qualified flowsheet data for this component."
+            "propane\nC₃H₈ · propane · Built-in\nEOS-CG-2021 has no qualified flowsheet data for this component."
         )
     );
     choice.click();
@@ -17836,8 +17860,12 @@ fn edit_project_components_disables_unsupported_and_empty_selections() {
     key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
     h.event(Event::Text("carbon-dioxide".into()));
     h.run();
-    h.get_by_role_and_label(Role::Button, "Remove carbon-dioxide")
-        .click();
+    let remove = h.get_by_role_and_label(Role::Button, "Remove carbon dioxide");
+    assert_eq!(
+        remove.accesskit_node().data().description(),
+        Some("Remove carbon dioxide\nCO₂ · Built-in")
+    );
+    remove.click();
     h.run();
     h.get_by_label("Mixture · 0 selected");
     assert!(
@@ -18072,7 +18100,10 @@ fn properties_exposes_read_only_data_at_compact_and_wide_sizes() {
         h.get_by_role_and_label(Role::Tab, "Properties").click();
         h.run();
         let panel = h.get_by_role_and_label(Role::TabPanel, "Properties");
-        panel.get_by_label("methane, ethane");
+        let components = panel.get_by_role_and_label(Role::Table, "Project components");
+        for name in ["methane", "ethane"] {
+            components.get_by_role_and_label(Role::RowHeader, name);
+        }
         assert!(
             panel
                 .query_by_label("Select a unit or stream to inspect it.")
@@ -18141,7 +18172,7 @@ fn property_analysis_reveals_errors_per_field_and_after_a_run_attempt() {
         assert!(h.query_by_label(temperature_error).is_none());
         assert!(h.query_by_label(pressure_error).is_none());
 
-        let first = format!("{} mole fraction (mol%)", roster[0]);
+        let first = format!("{} mole fraction (mol%)", roster[0].replace('-', " "));
         let field = h.get_by_role_and_label(Role::SpinButton, &first);
         assert_eq!(
             field.accesskit_node().data().placeholder(),
@@ -18344,7 +18375,7 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     h.step();
     key(&mut h, Key::Enter);
     h.get_by_label_contains("Caloric reference ·");
-    h.get_by_label("methane · 50.0000");
+    h.get_by_label("methane (CH₄) · 50.0000");
     key(&mut h, Key::Enter);
     let table = h.get_by_role_and_label(Role::Table, "Property analysis results");
     table.get_by_role_and_label(Role::ColumnHeader, "Molar enthalpy (kJ/kmol)");
@@ -18716,6 +18747,110 @@ fn snapshot_project_properties_default_light() {
     h.event(Event::PointerGone);
     h.run();
     check_snapshot(&mut h, "properties_light");
+}
+
+#[test]
+fn component_table_shows_brine_metadata_in_project_order_in_every_theme() {
+    use egui::accesskit::Role;
+    use engineering_desktop_style::theme::ThemePreset;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/kcl-brine-crystallizer.flowsheet.json");
+    let project = flowsheet_project::Project::load(&path).unwrap();
+    for theme in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{theme:?}"),
+        )]));
+        let mut app = FlowsheetApp::default().with_saved_workspace_layout(Some(&storage));
+        app.editor_mut().load_project(project.clone());
+        app.editor_mut().select(Some(Selection::Unit(UnitId(1))));
+        let mut h = harness(app, theme.base());
+        h.get_by_role_and_label(Role::SpinButton, "potassium chloride");
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        let table = h.get_by_role_and_label(Role::Table, "Project components");
+        for heading in ["Name", "Formula", "ID", "Source", "Molar mass (g/mol)"] {
+            table.get_by_role_and_label(Role::ColumnHeader, heading);
+        }
+        let water = table.get_by_role_and_label(Role::RowHeader, "water").rect();
+        let salt = table
+            .get_by_role_and_label(Role::RowHeader, "potassium chloride")
+            .rect();
+        assert!(water.top() < salt.top(), "{theme:?}");
+        for text in ["KCl", "potassium_chloride", "74.551"] {
+            let cell = table.get_by_label(text).rect();
+            assert!((salt.top()..=salt.bottom()).contains(&cell.center().y));
+        }
+        table.get_by_label("H₂O");
+        if theme == ThemePreset::DarkClassic {
+            h.event(Event::PointerGone);
+            h.run();
+            check_snapshot(&mut h, "components_brine_dark");
+        }
+        h.get_by_label("Edit components").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.get_by_role_and_label(Role::TextInput, "Filter components");
+    }
+}
+
+#[test]
+fn component_table_identifies_characterised_cuts() {
+    use egui::accesskit::Role;
+
+    let (app, _) = pseudo_component_app();
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    let table = h.get_by_role_and_label(Role::Table, "Project components");
+    let cut = table.get_by_label("cut 2").rect();
+    table.get_by_label("pseudo:cut-2");
+    assert_eq!(
+        table.query_all_by_label("Project pseudo-component").count(),
+        2
+    );
+    let mass = table.get_by_label("150").rect();
+    assert!((cut.top()..=cut.bottom()).contains(&mass.center().y));
+}
+
+#[test]
+fn component_names_reach_analysis_stream_rows_and_messages() {
+    use egui::accesskit::Role;
+    use flowsheet_project::PackageChoice::PengRobinson;
+
+    let mut h = property_analysis_harness(
+        PengRobinson,
+        &["carbon-dioxide", "water"],
+        egui::Theme::Light,
+    );
+    h.get_by_label("carbon dioxide (CO₂)");
+    h.get_by_role_and_label(Role::SpinButton, "carbon dioxide mole fraction (mol%)");
+    let ed = h.state_mut().editor_mut();
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(150.0, 0.0));
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_role_and_label(Role::RowHeader, "x carbon dioxide");
+    let ed = h.state_mut().editor_mut();
+    ed.failure = Some(thermo_desktop::editor::Failure {
+        unit: None,
+        field: None,
+        module_target: None,
+        unit_fingerprint: None,
+        message: "unsupported: component carbon-dioxide.".into(),
+        inputs: ed.fingerprints().combined(),
+        completed_at_unix_s: None,
+        recycle: None,
+    });
+    h.get_by_label_contains("Messages, ").click();
+    h.run();
+    h.get_by_label_contains("Solve failed: component carbon dioxide.");
 }
 
 #[test]
@@ -19155,7 +19290,7 @@ fn stream_inspector_and_table_use_localized_molar_readings() {
         choose_preference(&mut h, "Result table significant figures", figures);
         h.get_by_label("Close").click();
         h.run();
-        h.get_by_label("methane mole fraction (mol%)");
+        h.get_by_label("methane (CH₄) mole fraction (mol%)");
         h.get_by_role_and_label(
             Role::GridCell,
             &format!("Stream A, Mole fraction of methane, {number} mol%. Current result"),
@@ -19167,7 +19302,7 @@ fn stream_inspector_and_table_use_localized_molar_readings() {
         );
     }
     switch_to_si(&mut h);
-    h.get_by_label("methane mole fraction (mol/mol)");
+    h.get_by_label("methane (CH₄) mole fraction (mol/mol)");
     assert!(h.query_all_by_label("0,88000000").count() > 0);
     let tsv = thermo_desktop::panels::stream_table_tsv(h.state_mut().editor_mut());
     assert!(tsv.contains("\nx methane\tmol/mol\t0,87999"), "{tsv}");
@@ -20065,6 +20200,17 @@ fn result_tools_remain_usable_at_150_percent_in_comfortable_density() {
     h.get_by_role_and_label(Role::Grid, "Stream results");
     h.get_by_label("Export CSV").click();
     h.run();
+    let csv_ids = "Use component IDs in CSV";
+    h.get_by_role_and_label(Role::CheckBox, csv_ids).focus();
+    h.run();
+    key(&mut h, Key::Space);
+    assert_eq!(
+        h.get_by_role_and_label(Role::CheckBox, csv_ids)
+            .accesskit_node()
+            .data()
+            .toggled(),
+        Some(Toggled::True)
+    );
     h.get_by_label("Export stream table as CSV (comma)");
     h.get_by_label("Export stream table as CSV (semicolon)");
     key(&mut h, Key::Escape);

@@ -613,13 +613,14 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
         ValueRole::Specified
     };
     let relevant = x.iter().position(|v| !(0.0..=1.0).contains(v)).unwrap_or(0);
-    let editor = egui::Grid::new(("composition", ed.project_generation, id))
-        .num_columns(2)
+    let editor = ui_style::inspector_grid(ui, ("composition", ed.project_generation, id))
         .show(ui, |ui| {
             let mut editor = None;
-            for (index, (name, value)) in package.components.iter().zip(&mut x).enumerate() {
-                let label = ui.label(name);
-                let response = quantity_edit::mole_fraction(ui, label.id, value, units, role);
+            for (index, (id, value)) in package.components.iter().zip(&mut x).enumerate() {
+                let component = crate::component_display::ComponentDisplay::new(id);
+                let label = ui.add(egui::Label::new(component.label()).wrap());
+                let response = quantity_edit::mole_fraction(ui, label.id, value, units, role)
+                    .accessible_name(component.name.as_ref());
                 if response.changed() && seeded {
                     seeded = false;
                     ui.request_repaint();
