@@ -11,8 +11,8 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flowsheet_project::{
-    Fingerprint, Fingerprints, MAX_PROJECT_FILE_BYTES, PackageChoice, PreparedPackage, Project,
-    RecycleStudySeed, ResultSet, solve_project, solve_project_with_recycle_seed, write_atomically,
+    Fingerprint, Fingerprints, MAX_PROJECT_FILE_BYTES, PreparedPackage, Project, RecycleStudySeed,
+    ResultSet, solve_project, solve_project_with_recycle_seed, write_atomically,
 };
 use serde::de::DeserializeOwned;
 
@@ -322,12 +322,8 @@ pub(super) fn check_selection(selection: &PackageSelection, property: bool) -> R
     {
         return Err("Studies currently require embedded component data. Local Aspen component data cannot yet be pinned.".into());
     }
-    if property
-        && matches!(
-            selection.variant,
-            PackageChoice::Amine | PackageChoice::EosCg2021
-        )
-    {
+    let capabilities = selection.variant.descriptor().capabilities;
+    if property && (!capabilities.tp || capabilities.gas_branch_only) {
         return Err("Select a model that supports TP equilibrium in Properties.".into());
     }
     Ok(())

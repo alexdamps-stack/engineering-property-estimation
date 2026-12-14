@@ -16,6 +16,9 @@ use thermo_types::{
 pub const QUALIFIED_DRY_COMPONENTS: [&str; 5] =
     ["methane", "ethane", "propane", "nitrogen", "carbon-dioxide"];
 
+/// Absolute pressure limits of the dry-gas equilibrium path, in Pa.
+pub const GERG_EQUILIBRIUM_PRESSURE_RANGE_PA: [f64; 2] = [1e5, 1e7];
+
 pub(crate) fn validate(model: &GergModel, t: Temperature, p: Pressure) -> Result<(), Error> {
     if model
         .component_ids()
@@ -27,7 +30,8 @@ pub(crate) fn validate(model: &GergModel, t: Temperature, p: Pressure) -> Result
             QUALIFIED_DRY_COMPONENTS.join("/")
         )));
     }
-    if !(230.0..=350.0).contains(&t.value()) || !(1e5..=1e7).contains(&p.value()) {
+    let [p_min, p_max] = GERG_EQUILIBRIUM_PRESSURE_RANGE_PA;
+    if !(230.0..=350.0).contains(&t.value()) || !(p_min..=p_max).contains(&p.value()) {
         return Err(Error::OutsideValidityDomain(
             "GERG equilibrium computational envelope: 230..=350 K, 0.1..=10 MPa".into(),
         ));

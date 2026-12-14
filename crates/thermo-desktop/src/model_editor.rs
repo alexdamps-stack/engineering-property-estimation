@@ -6,6 +6,14 @@ use crate::editor::Editor;
 use crate::model_edit::{ModelChange, ModelEditBasis};
 use crate::symbols::Theme;
 
+fn choice_label(choice: PackageChoice) -> std::borrow::Cow<'static, str> {
+    let descriptor = choice.descriptor();
+    descriptor.secondary_code().map_or_else(
+        || descriptor.display_name.into(),
+        |code| format!("{} · {code}", descriptor.display_name).into(),
+    )
+}
+
 pub(crate) struct ModelEditor {
     basis: ModelEditBasis,
     proposed: PackageChoice,
@@ -51,7 +59,10 @@ impl ModelEditor {
         const DRAFT_MODEL: &str = "draft_model";
         ui.heading("Change model");
         let package = self.basis.package();
-        ui.label(format!("Current model · {}", package.variant.label()));
+        ui.label(format!(
+            "Current model · {}",
+            package.variant.descriptor().display_name
+        ));
         ui.horizontal(|ui| {
             if entering {
                 ui.memory_mut(|mem| mem.request_focus(trigger_id(ui, DRAFT_MODEL)));
@@ -62,7 +73,7 @@ impl ModelEditor {
                 DRAFT_MODEL,
                 "Proposed model",
                 self.proposed,
-                PackageChoice::label,
+                choice_label,
                 PackageChoice::ALL
                     .into_iter()
                     .map(|choice| (choice, package.model_change_refusal(choice))),
@@ -70,6 +81,7 @@ impl ModelEditor {
                 self.proposed = proposed;
                 self.error = None;
             }
+            crate::package_display::maturity_badge(ui, self.proposed.descriptor().maturity);
         });
         if let Some(error) = &self.error {
             ui.colored_label(Theme::for_ui(ui).error, error);
@@ -102,8 +114,8 @@ impl ModelEditor {
         ui.heading("Review model change");
         ui.label(format!(
             "Current {} · Proposed {}",
-            self.basis.package().variant.label(),
-            self.proposed.label()
+            self.basis.package().variant.descriptor().display_name,
+            self.proposed.descriptor().display_name
         ));
         let theme = Theme::for_ui(ui);
         let height = ui.ctx().content_rect().height() * 0.53;

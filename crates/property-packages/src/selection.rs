@@ -59,18 +59,11 @@ impl PackageChoice {
         Self::Amine,
     ];
 
+    /// Historical label used by engine diagnostics and provenance.
+    /// Use the descriptor's display name for new interface labels.
     pub fn label(self) -> &'static str {
-        match self {
-            Self::PengRobinson => "PR",
-            Self::PengRobinsonBostonMathias => "PR-BM",
-            Self::SoaveRedlichKwong => "SRK",
-            Self::Gerg2008 => "GERG-2008",
-            Self::EosCg2021 => "EOS-CG-2021",
-            Self::NrtlIdealGas => "NRTL-IG",
-            Self::AqueousHenryIdealGas => "Aqueous-Henry-IG",
-            Self::KclBrine => KclBrinePackage::LABEL,
-            Self::Amine => AminePackage::LABEL,
-        }
+        let descriptor = self.descriptor();
+        descriptor.legacy_label.unwrap_or(descriptor.short_code)
     }
 
     pub fn temperature_range(self) -> [f64; 2] {
@@ -118,16 +111,7 @@ pub fn available_components() -> Result<Vec<String>, PackageBuildError> {
 }
 
 pub fn available_components_for(variant: PackageChoice) -> Result<Vec<String>, PackageBuildError> {
-    match variant {
-        PackageChoice::Gerg2008 => Ok(GergPackage::COMPONENTS.map(String::from).to_vec()),
-        PackageChoice::EosCg2021 => Ok(EosCgPackage::COMPONENTS.map(String::from).to_vec()),
-        PackageChoice::NrtlIdealGas => Ok(NrtlPackage::COMPONENTS.map(String::from).to_vec()),
-        PackageChoice::AqueousHenryIdealGas => NrtlPackage::aqueous_henry_components()
-            .map_err(|error| PackageBuildError(error.to_string())),
-        PackageChoice::Amine => Ok(AminePackage::COMPONENTS.map(String::from).to_vec()),
-        PackageChoice::KclBrine => Ok(KclBrinePackage::COMPONENTS.map(String::from).to_vec()),
-        _ => available_components(),
-    }
+    variant.descriptor().roster_rule.available_components()
 }
 
 /// Invalid package inputs or unavailable package data.

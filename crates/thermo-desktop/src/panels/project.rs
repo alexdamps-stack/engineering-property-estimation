@@ -5,12 +5,8 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::CutterDestination;
 use flowsheet_core::{Flowsheet, UnitId, UnitSpec};
 use flowsheet_project::{PackageChoice, PackageSelection, PreparedPackage, Provenance};
-use property_packages::{
-    AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage,
-    KclBrinePackage, NrtlPackage,
-};
+use property_packages::{ComponentRole, InteractionData, RosterRule};
 use thermo_data::{ComponentDatabase, LiquidDatabase};
-use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
 
 use super::{ProjectAction, accessibility_bounds, finish_row, set_cell_role};
 use crate::app::commands::CommandId;
@@ -18,7 +14,7 @@ use crate::component_display::{ComponentDisplay, component_record, formula_subsc
 use crate::component_picker::component_database;
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
-use crate::model_edit::embedded_interactions;
+use crate::package_display::{name_details, operating_range};
 use crate::property_analysis::PropertyAnalysis;
 use crate::ui_style::SECTION_SPACE;
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, UnitDisplay, format_quantity};
@@ -144,9 +140,10 @@ pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectActio
     };
     ui.label("Select a unit or stream to inspect it.");
     ui.separator();
-    ui.strong(format!("Default model · {}", package.variant.label()));
-    if package.variant == PackageChoice::Amine {
-        ui.label("Pressure screening only. Open Property analysis from the Tools menu.");
+    let descriptor = package.variant.descriptor();
+    ui.strong(format!("Default model · {}", descriptor.display_name));
+    if !descriptor.capabilities.flowsheet_solve {
+        ui.label(descriptor.limitations);
     }
     let change = CommandId::ChangeModel.command();
     let edit = CommandId::EditComponents.command();
@@ -227,21 +224,35 @@ fn component_table(
                 .collect::<std::collections::BTreeMap<_, _>>(),
         )
     });
-    let column_width = ((ui.available_width() - 48.0) / 5.0).clamp(90.0, 220.0);
+    let roles = selection.variant.descriptor().component_roles;
+    let headings = [
+        "Name",
+        "Formula",
+        "ID",
+        "Source",
+        "Molar mass (g/mol)",
+        "Role",
+    ];
+    let column_count = headings.len() - usize::from(roles.is_none());
+    let column_width = ((ui.available_width() - 12.0 * (column_count - 1) as f32)
+        / column_count as f32)
+        .clamp(90.0, 220.0);
     egui::ScrollArea::horizontal()
         .id_salt("components_table")
         .show(ui, |ui| {
             egui::Grid::new("components")
-                .num_columns(5)
+                .num_columns(column_count)
                 .spacing([12.0, 6.0])
                 .max_col_width(column_width)
                 .striped(true)
                 .show(ui, |ui| {
-                    let headers =
-                        ["Name", "Formula", "ID", "Source", "Molar mass (g/mol)"].map(|title| {
+                    let headers: Vec<_> = headings[..column_count]
+                        .iter()
+                        .map(|&title| {
                             ui.add(egui::Label::new(RichText::new(title).strong()).wrap())
                                 .accessible_name(title)
-                        });
+                        })
+                        .collect();
                     for (column, header) in headers.iter().enumerate() {
                         set_cell_role(header, Role::ColumnHeader, 0, column);
                     }
@@ -267,17 +278,23 @@ fn component_table(
                             id,
                             component.source,
                             &mass,
+                            roles
+                                .and_then(|roles| roles.role(id))
+                                .map_or("—", ComponentRole::label),
                         ];
-                        let cells: [_; 5] = std::array::from_fn(|column| {
-                            let value = values[column];
-                            let text = RichText::new(value);
-                            let text = if matches!(column, 1 | 2 | 4) {
-                                text.monospace()
-                            } else {
-                                text
-                            };
-                            ui.add(egui::Label::new(text).wrap()).accessible_name(value)
-                        });
+                        let cells: Vec<_> = values[..column_count]
+                            .iter()
+                            .enumerate()
+                            .map(|(column, &value)| {
+                                let text = RichText::new(value);
+                                let text = if matches!(column, 1 | 2 | 4) {
+                                    text.monospace()
+                                } else {
+                                    text
+                                };
+                                ui.add(egui::Label::new(text).wrap()).accessible_name(value)
+                            })
+                            .collect();
                         let row = index + 1;
                         for (column, cell) in cells.iter().enumerate() {
                             let role = if column == 0 {
@@ -327,9 +344,11 @@ fn catalog_molar_mass(id: &str, selection: &PackageSelection) -> Option<f64> {
 
 fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectAction> {
     let package = ed.package.as_ref()?;
+    let descriptor = package.variant.descriptor();
     let change = ui
-        .horizontal(|ui| {
-            ui.strong(package.variant.label());
+        .horizontal_wrapped(|ui| {
+            ui.strong(descriptor.display_name);
+            name_details(ui, descriptor);
             let command = CommandId::ChangeModel.command();
             command.button(ui, command.label, None)
         })
@@ -347,10 +366,9 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
             None
         }
     };
-    let data_label = if package.variant == PackageChoice::Amine {
-        "Pressure data"
-    } else {
-        "Interaction data"
+    let data_label = match descriptor.interactions {
+        InteractionData::None => "Embedded data",
+        _ => "Interaction data",
     };
     ui.label(format!("{data_label} · {}", interaction_source(package)));
     let mut cutter = None;
@@ -381,15 +399,16 @@ fn reference_data(ui: &mut Ui, ed: &mut Editor) {
         return;
     };
     let cached = ed.package_cache.get(package);
-    if package.variant != PackageChoice::Amine {
+    let descriptor = package.variant.descriptor();
+    if descriptor.interactions != InteractionData::None {
         project_section(ui, "Binary interactions", |ui| {
             binary_interactions(ui, units, package)
         });
     }
-    let identity_label = if package.variant == PackageChoice::Amine {
-        "Model and data identity"
-    } else {
+    let identity_label = if descriptor.capabilities.ph {
         "PH bounds, model and data identity"
+    } else {
+        "Model and data identity"
     };
     project_section(ui, identity_label, |ui| {
         package_identity(ui, units, package, cached.provenance.as_ref());
@@ -448,79 +467,43 @@ pub(crate) fn units_dropdown(ui: &mut Ui, units: &mut DisplayUnits) {
 }
 
 fn model_scope(ui: &mut Ui, package: &PackageSelection) {
-    if package.variant == PackageChoice::Amine {
-        let [lo, hi] = AminePackage::TEMPERATURE_RANGE_K;
-        let [min_loading, max_loading] = AminePackage::LOADING_RANGE;
-        ui.label("Roster · Water, monoethanolamine and carbon dioxide.");
+    let descriptor = package.variant.descriptor();
+    if !matches!(descriptor.roster_rule, RosterRule::Subset(_)) {
+        ui.label(descriptor.roster_message);
+    }
+    if !matches!(descriptor.roster_rule, RosterRule::CubicCatalog)
+        && let Ok(ids) = PackageSelection::available_components_for(package.variant)
+    {
+        ui.label(format!("Accepted roster · {}", ids.join(", ")));
+    }
+    if descriptor.interactions == InteractionData::EmbeddedNrtlPairs
+        && let Ok(db) = LiquidDatabase::embedded()
+    {
+        let ids: Vec<_> = db.pure_liquids().iter().map(|liquid| liquid.id()).collect();
+        ui.label(format!("Pure-liquid records · {}", ids.join(", ")));
+    }
+    let range = operating_range(descriptor.envelope);
+    if let Some(analysis) = descriptor.analysis_only {
         ui.label(format!(
-            "Nominal 30 wt% unloaded MEA · {lo:.2}–{hi:.2} K · {min_loading:.2}–{max_loading:.2} mol CO₂/mol MEA."
+            "Operating scope · {range}. {}",
+            analysis.operating_basis
         ));
         ui.colored_label(
             crate::symbols::Theme::for_ui(ui).warning,
-            AminePackage::SOLVE_LIMITATION,
+            descriptor.limitations,
         );
-        return;
+    } else {
+        ui.label(format!(
+            "Operating scope · {range}. {}",
+            descriptor.limitations
+        ));
     }
-    let (temperature, pressure, note) = match package.variant {
-        PackageChoice::EosCg2021 => (
-            EosCgPackage::TEMPERATURE_RANGE_K,
-            EosCgPackage::PRESSURE_RANGE_PA,
-            "Gas branch only. Independent references cover CO₂/normal H₂. Some mixtures can lack a gas root or return a metastable state. Phase equilibrium and transport are unavailable.",
-        ),
-        PackageChoice::Gerg2008 => (
-            GergPackage::TEMPERATURE_RANGE_K,
-            [100_000.0, 10_000_000.0],
-            "Dry-gas equilibrium. Check the phase and validity of each result.",
-        ),
-        PackageChoice::NrtlIdealGas => (
-            NrtlPackage::TEMPERATURE_RANGE_K,
-            ACTIVITY_PRESSURE_RANGE_PA,
-            "NRTL liquid with ideal-gas vapor and no Poynting correction. Pair-specific regression limits also apply.",
-        ),
-        PackageChoice::AqueousHenryIdealGas => (
-            thermo_models::HENRY_TEMPERATURE_RANGE_K,
-            thermo_models::HENRY_PRESSURE_RANGE_PA,
-            "Water required. Ideal-gas vapor and molecular solubility in liquid with at least 99 mol% water. Reaction and dissociation are excluded.",
-        ),
-        PackageChoice::KclBrine => (
-            KclBrinePackage::TEMPERATURE_RANGE_K,
-            KclBrinePackage::PRESSURE_RANGE_PA,
-            "Single liquid with 4.5–5.0 mol KCl/kg water. Supersaturated feed is treated as metastable.",
-        ),
-        _ => {
-            let [t_lo, t_hi] = CUBIC_TEMPERATURE_RANGE_K;
-            let [p_lo, p_hi] = CUBIC_PRESSURE_RANGE_PA;
-            ui.label("Roster · Embedded cubic data and stored petroleum pseudo-components.");
-            ui.label(format!(
-                "Homogeneous EOS limits · {t_lo}–{t_hi} K, {p_lo} Pa to {} MPa. Phase equilibrium, caloric and other property limits depend on the mixture and available data.",
-                p_hi / 1e6
-            ));
-            return;
-        }
-    };
-    if package.variant == PackageChoice::NrtlIdealGas {
-        if let Ok(db) = LiquidDatabase::embedded() {
-            let ids: Vec<_> = db.pure_liquids().iter().map(|liquid| liquid.id()).collect();
-            ui.label(format!(
-                "Pure-liquid records · {}. Every mixture pair needs NRTL parameters.",
-                ids.join(", ")
-            ));
-        }
-    } else if let Ok(ids) = PackageSelection::available_components_for(package.variant) {
-        ui.label(format!("Accepted roster · {}", ids.join(", ")));
-    }
-    ui.label(format!(
-        "Operating scope · {}–{} K, {}–{} MPa. {note}",
-        temperature[0],
-        temperature[1],
-        pressure[0] / 1e6,
-        pressure[1] / 1e6
-    ));
 }
 
 pub(crate) fn interaction_source(package: &PackageSelection) -> &str {
-    if let Some(embedded) = embedded_interactions(package.variant) {
-        embedded
+    let descriptor = package.variant.descriptor();
+    if descriptor.interactions != InteractionData::CubicMatrix {
+        descriptor.embedded_data
     } else if package.interaction_source.trim().is_empty() {
         "No cubic interaction source recorded."
     } else {
@@ -532,7 +515,7 @@ fn binary_interactions(ui: &mut Ui, units: UnitDisplay, package: &PackageSelecti
     ui.label(format!("Source · {}", interaction_source(package)));
     if !package.variant.uses_kij() {
         ui.label("This model uses embedded coefficients. A cubic kij matrix is unavailable.");
-        if package.variant == PackageChoice::NrtlIdealGas {
+        if package.variant.descriptor().interactions == InteractionData::EmbeddedNrtlPairs {
             nrtl_sources(ui, &package.components);
         }
         return;
@@ -606,7 +589,8 @@ fn package_identity(
     package: &PackageSelection,
     provenance: Option<&Provenance>,
 ) {
-    if package.variant != PackageChoice::Amine {
+    let descriptor = package.variant.descriptor();
+    if descriptor.capabilities.ph {
         ui.label(format!(
             "PH temperature search bounds · {} to {}",
             units.value(
@@ -621,22 +605,14 @@ fn package_identity(
     }
     if let Some(prov) = provenance {
         ui.label(format!("Model · {} ({})", prov.model, prov.model_version));
-        let data = if package.variant == PackageChoice::EosCg2021 {
-            "EOS-CG-2021 pure-fluid and binary coefficients"
-        } else {
-            prov.data.as_str()
-        };
-        ui.label(format!("Data · {data} ({})", prov.data_version));
+        ui.label(format!("Data · {} ({})", prov.data, prov.data_version));
         ui.label(format!("Engine · {}", prov.engine));
-        if package.variant.uses_kij() {
-            let reference = CubicModel::caloric_reference();
+        if let Some(reference) = descriptor.reference_details {
+            let reference = reference();
             ui.label(format!("Caloric reference · {}", reference.identifier));
             ui.label(reference.definition);
         } else if let Some(reference) = &prov.caloric_reference {
             ui.label(format!("Caloric reference · {reference}"));
-            if package.variant == PackageChoice::KclBrine {
-                ui.label(KclBrinePackage::caloric_reference().definition);
-            }
         } else {
             ui.label("Caloric reference unavailable.");
         }
@@ -782,9 +758,11 @@ fn cutter_assignments(
         let assignment = match (alternate, spec.destination) {
             (None, _) => "Package assignment unavailable".into(),
             (Some(_), None) => "Choose a destination".into(),
-            (Some(_), Some(CutterDestination::Project)) => format!("Project ({})", variant.label()),
+            (Some(_), Some(CutterDestination::Project)) => {
+                format!("Project ({})", variant.descriptor().short_code)
+            }
             (Some(other), Some(CutterDestination::Alternate)) => {
-                format!("Alternate ({})", other.label())
+                format!("Alternate ({})", other.descriptor().short_code)
             }
         };
         let link = ui.link(format!("{} · {assignment}", unit.name));

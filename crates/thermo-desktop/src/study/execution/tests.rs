@@ -1,5 +1,6 @@
 use crate::editor::Editor;
 use flowsheet_core::UnitKind;
+use flowsheet_project::PackageChoice;
 
 use super::*;
 

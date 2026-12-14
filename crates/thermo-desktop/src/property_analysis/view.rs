@@ -187,8 +187,14 @@ impl PropertyAnalysis {
 
     fn show_amine(&mut self, ui: &mut Ui, units: UnitDisplay, prepared: &PreparedPackage) {
         let theme = Theme::for_ui(ui);
-        ui.colored_label(theme.warning, "Experimental CO₂ partial-pressure screening");
-        ui.label("Use apparent liquid mole fractions at nominal 30 wt% MEA on a CO₂-free water/MEA basis.");
+        let descriptor = prepared.selection().variant.descriptor();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(descriptor.display_name);
+            crate::package_display::name_details(ui, descriptor);
+        });
+        if let Some(analysis) = descriptor.analysis_only {
+            ui.label(analysis.input_help);
+        }
         let roster = &prepared.selection().components;
         self.draft.set_units(units);
         let mut changed = false;
@@ -223,7 +229,10 @@ impl PropertyAnalysis {
                     "Previous analysis results"
                 },
             );
-            ui.colored_label(theme.warning, "Experimental result");
+            ui.colored_label(
+                theme.warning,
+                format!("{} result", descriptor.maturity.label()),
+            );
             let estimate = result.estimate;
             let factor = units
                 .decimal()
@@ -594,7 +603,7 @@ impl Report {
         ui.label(format!(
             "{} · {} · {pressure}{range}",
             calculation.label(),
-            package.variant.label()
+            package.variant.descriptor().display_name
         ));
         ui.label(format!(
             "Completed {completed} of {requested} requested points."

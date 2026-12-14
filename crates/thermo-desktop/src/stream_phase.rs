@@ -84,10 +84,9 @@ impl Editor {
             .as_ref()
             .map_err(Clone::clone)?;
         // Only PR / PR-BM projects can assign a different package with a cutter.
-        default
-            .package()
-            .a13_trace_components()
-            .map_err(|error| format!("{} · {error}", selection.variant.label()))?;
+        default.package().a13_trace_components().map_err(|error| {
+            format!("{} · {error}", selection.variant.descriptor().display_name)
+        })?;
         if self
             .failure
             .as_ref()
@@ -153,7 +152,12 @@ impl Editor {
         package
             .package()
             .validate_a13_trace(&key.fractions)
-            .map_err(|error| format!("{} · {error}", package.selection().variant.label()))?;
+            .map_err(|error| {
+                format!(
+                    "{} · {error}",
+                    package.selection().variant.descriptor().display_name
+                )
+            })?;
         if !key.temperature_k.is_finite()
             || key.temperature_k <= 0.0
             || !key.pressure_pa.is_finite()

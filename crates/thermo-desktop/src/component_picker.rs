@@ -76,24 +76,6 @@ impl CatalogEntry {
     }
 }
 
-pub(crate) fn unsupported_reason(model: PackageChoice) -> String {
-    match model {
-        PackageChoice::Amine => property_packages::AminePackage::ROSTER_REQUIREMENT.into(),
-        PackageChoice::NrtlIdealGas => "NRTL-IG has mixture data for methanol and water.".into(),
-        PackageChoice::AqueousHenryIdealGas => {
-            "Aqueous-Henry-IG has no qualified solubility data for this component.".into()
-        }
-        model if model.uses_kij() => format!(
-            "{} has no cubic and ideal-gas data for this component.",
-            model.label(),
-        ),
-        model => format!(
-            "{} has no qualified flowsheet data for this component.",
-            model.label(),
-        ),
-    }
-}
-
 impl ComponentPicker {
     pub(crate) fn new(selected: Vec<String>) -> Result<Self, ProjectError> {
         let mut ids = component_database()?;
@@ -168,7 +150,7 @@ impl ComponentPicker {
                         let reason = model_support
                             .filter(|(_, ids)| !ids.contains(&entry.id))
                             .map(|(model, _)| {
-                                diagnostic_component_names(&unsupported_reason(model))
+                                diagnostic_component_names(model.descriptor().roster_message)
                             });
                         let mut text = format!("{}\n{}", entry.name, entry.metadata(true));
                         if let Some(reason) = &reason {

@@ -10,7 +10,7 @@ use flowsheet_core::units::simple_logical::{
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{DefaultSpecField, Flowsheet, PortMedium};
-use flowsheet_project::{PackageChoice, PackageSelection};
+use flowsheet_project::PackageSelection;
 
 use super::{
     DefaultFields, choice, count_field, drawn_only_note, note_row, opt_field, spreadsheet,
@@ -145,19 +145,18 @@ pub(super) fn form(
             );
         }
         SimpleLogicalSpec::StreamCutter(s) => {
-            let choices = match package.map(|p| p.variant) {
-                Some(PackageChoice::PengRobinson) => Some(["Project (PR)", "Alternate (PR-BM)"]),
-                Some(PackageChoice::PengRobinsonBostonMathias) => {
-                    Some(["Project (PR-BM)", "Alternate (PR)"])
-                }
-                _ => None,
-            };
-            if let Some([project, alternate]) =
-                choices.filter(|_| package.is_some_and(|p| p.pseudo_components.is_empty()))
-            {
+            let choices = package
+                .filter(|p| p.pseudo_components.is_empty())
+                .and_then(|p| {
+                    p.cutter_alternate_choice()
+                        .map(|alternate| (p.variant, alternate))
+                });
+            if let Some((project, alternate)) = choices {
+                let project = format!("Project ({})", project.descriptor().short_code);
+                let alternate = format!("Alternate ({})", alternate.descriptor().short_code);
                 let text = match s.destination {
-                    Some(CutterDestination::Project) => project,
-                    Some(CutterDestination::Alternate) => alternate,
+                    Some(CutterDestination::Project) => &project,
+                    Some(CutterDestination::Alternate) => &alternate,
                     None => "Choose a destination",
                 };
                 let label = ui.label("Destination package");
