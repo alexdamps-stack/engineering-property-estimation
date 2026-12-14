@@ -40,6 +40,45 @@ fn save_revision(h: &mut egui_kittest::Harness<thermo_desktop::FlowsheetApp>) {
 }
 
 #[test]
+fn revision_dialog_keeps_its_bounds_when_changing_screens() {
+    let draft = seeded_history();
+    for size in [vec2(1280.0, 800.0), vec2(850.0, 640.0)] {
+        let mut h = harness_at_size(
+            thermo_desktop::FlowsheetApp::with_file(draft.0.clone()),
+            egui::Theme::Light,
+            size,
+        );
+        menu(&mut h, "Revision history…");
+        let bounds = |h: &egui_kittest::Harness<thermo_desktop::FlowsheetApp>| {
+            h.ctx.memory(|memory| {
+                memory
+                    .area_rect(egui::Id::unique("project revisions"))
+                    .unwrap()
+            })
+        };
+        let initial = bounds(&h);
+        let footer = h.get_by_role_and_label(Role::Button, "Close").rect();
+        assert!(h.ctx.content_rect().contains_rect(initial));
+        h.get_by_role_and_label(Role::Button, "Issue…")
+            .scroll_to_me();
+        h.run();
+        button(&mut h, "Issue…");
+        h.get_by_role_and_label(Role::Dialog, "Re-issue revision 30");
+        assert_eq!(bounds(&h), initial);
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, "Close").rect(),
+            footer
+        );
+        back(&mut h);
+        button(&mut h, "Recorded runs");
+        h.get_by_role_and_label(Role::Dialog, "Recorded runs");
+        assert_eq!(bounds(&h), initial);
+        back(&mut h);
+        assert_eq!(bounds(&h), initial);
+    }
+}
+
+#[test]
 fn revision_table_shows_at_least_ten_recent_notes() {
     let draft = seeded_history();
     let mut h = draft.window();

@@ -38,13 +38,13 @@ pub(crate) fn show(
     }
     let mut session = std::mem::take(&mut editor.inventory_control_session);
     let popup_was_open = egui::Popup::is_any_open(ctx);
-    let window = egui::Window::new("PI inventory study")
-        .open(open)
-        .collapsible(false)
-        .default_width(440.0)
+    let title = "PI inventory study";
+    let window = crate::ui_style::tool_window(ctx, title, open)
+        .default_size(egui::vec2(440.0, 420.0).min(ctx.content_rect().size()))
+        .vscroll(true)
         .show(ctx, |ui| session.contents(ui, editor, entering));
     if let Some(window) = window {
-        dialog_focus::name_window(ctx, window.response.id, "PI inventory study");
+        dialog_focus::name_window(ctx, window.response.id, title);
         if dialog_focus::window_escape(ctx, window.response.layer_id, popup_was_open) {
             *open = false;
         }

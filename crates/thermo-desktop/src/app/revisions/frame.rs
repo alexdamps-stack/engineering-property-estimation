@@ -1,4 +1,4 @@
-use eframe::egui::{Align, Button, Context, Id, Layout, ScrollArea, Ui};
+use eframe::egui::{Align, Button, Context, Frame, Id, Layout, ScrollArea, Separator, Ui, vec2};
 
 use super::{Action, FlowsheetApp, ProjectFeedback, RevisionDialog, Screen};
 use crate::dialog_focus;
@@ -22,17 +22,18 @@ impl FlowsheetApp {
             .unwrap_or_else(|| view.screen.title());
         let modal = dialog_focus::modal(ctx, Id::unique("project revisions"), title, |ui| {
             let history = matches!(view.screen, Screen::History);
-            let max_width = if history { 1_160.0 } else { 720.0 };
-            ui.set_width((ctx.content_rect().width() - 48.0).clamp(220.0, max_width));
-            // Keep the body height independent of the modal's previous position.
-            let modal_height = (ctx.content_rect().height() - 32.0).max(0.0);
-            ui.set_max_height(modal_height);
+            let viewport = ctx.content_rect().size();
+            let frame = Frame::popup(ui.style()).total_margin().sum();
+            let size =
+                (viewport - frame - vec2(24.0, 24.0)).clamp(vec2(1.0, 1.0), vec2(1_160.0, 640.0));
+            ui.set_width(size.x);
+            ui.set_height(size.y);
             let mut action = None;
+            ui.heading(title);
             if !matches!(view.screen, Screen::History) && ui.link("← Revision history").clicked()
             {
                 action = Some(Action::History);
             }
-            ui.heading(title);
             ui.add_space(4.0);
             if let Some(message) = &view.message {
                 if message.is_error {
@@ -42,23 +43,31 @@ impl FlowsheetApp {
                 }
             }
 
-            let footer_height = ui.spacing().interact_size.y + 2.0 * ui.spacing().item_spacing.y;
-            let height = (modal_height - ui.min_size().y - footer_height).max(0.0);
-            let body_action = if self.editor.path.is_none() {
-                ui.label("Save the draft to choose where to keep its revision history.");
-                None
-            } else if history {
-                view.history(ui, self, height)
-            } else {
-                ScrollArea::vertical()
-                    .id_salt(("revision screen body", title))
-                    .max_height(height)
-                    .show(ui, |ui| view.content(ui, self))
-                    .inner
-            };
+            let separator_height = 1.0;
+            let footer_height =
+                ui.spacing().interact_size.y + separator_height + 2.0 * ui.spacing().item_spacing.y;
+            let height = (ui.available_height() - footer_height).max(0.0);
+            let body_action = ui
+                .allocate_ui_with_layout(vec2(size.x, height), Layout::top_down(Align::Min), |ui| {
+                    ui.set_min_height(height);
+                    if self.editor.path.is_none() {
+                        ui.label("Save the draft to choose where to keep its revision history.");
+                        None
+                    } else if history {
+                        view.history(ui, self, height)
+                    } else {
+                        ScrollArea::both()
+                            .id_salt(("revision screen body", title))
+                            .auto_shrink(false)
+                            .min_scrolled_height(0.0)
+                            .show(ui, |ui| view.content(ui, self))
+                            .inner
+                    }
+                })
+                .inner;
             action = action.or(body_action);
 
-            ui.separator();
+            ui.add(Separator::default().spacing(separator_height));
             ui.horizontal(|ui| {
                 let close = ui.button("Close");
                 dialog_focus::initial(ui, &close, &mut view.entering);
@@ -130,7 +139,11 @@ impl RevisionDialog {
             Screen::Review(number) => self.feedback.show(ui, app, number),
             Screen::Compare(pair) => self.compare(ui, app, pair),
             Screen::Save | Screen::Issue(_) | Screen::Restore(_) | Screen::SaveRun => {
-                self.form(ui, app)
+                ui.scope(|ui| {
+                    ui.set_width(ui.available_width().min(720.0));
+                    self.form(ui, app)
+                })
+                .inner
             }
         }
     }
