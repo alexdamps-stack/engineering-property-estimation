@@ -102,6 +102,15 @@ fn compare_defaults(project: &Project, name: &str, mode: &str, factor: f64, upse
                 .unwrap();
             if round > 0 {
                 samples[i][round - 1] = report.performance.elapsed.as_micros();
+            } else if i == 1 {
+                let work = report.performance.work;
+                println!(
+                    "WORK,{name},{mode},{factor},{upset},{},{},{},{}",
+                    work.tp_requests,
+                    work.tp_samples,
+                    work.tpd_iterations,
+                    work.fugacity_evaluations
+                );
             }
             let closure = report.recycle.as_ref().unwrap();
             assert!(closure.max_scaled_residual <= options.tolerance);
@@ -165,7 +174,9 @@ fn run(case: Scenario) {
                 *project.feeds.get_mut(&UnitId(1)).unwrap() = case.upset_feed.to_vec();
             }
             let input = scale_feeds(&mut project, factor);
-            if std::env::var_os("FLOW_BENCHMARK_DEFAULTS").is_some() {
+            if std::env::var_os("FLOW_BENCHMARK_DEFAULTS").is_some()
+                && std::env::var_os("FLOW_FIXED_EXTENT").is_none()
+            {
                 compare_defaults(&project, name, mode, factor, upset);
             }
             let result = solve_project(
@@ -237,6 +248,46 @@ fn run(case: Scenario) {
                 .unwrap();
             let purity = outlet.state.as_ref().unwrap().mole_fractions[index];
             let rate = outlet.molar_flow_mol_s;
+            // Freeze the attained reaction extent. This changes the recycle
+            // Jacobian but leaves the physical fixed point unchanged.
+            let mut fixed = project.clone();
+            let mut spec = fixed.flowsheet.unit(case.reactor).unwrap().spec.clone();
+            let UnitSpec::ConversionReactor { extents, .. } = &mut spec else {
+                unreachable!()
+            };
+            assert_eq!(extents.len(), 1);
+            *extents.values_mut().next().unwrap() =
+                flowsheet_core::ReactionExtent::MolarExtent(Some(extent));
+            assert!(fixed.flowsheet.set_spec(case.reactor, spec));
+            if std::env::var_os("FLOW_FIXED_EXTENT").is_some() {
+                compare_defaults(&fixed, name, mode, factor, upset);
+            }
+            let solved = solve_project(
+                &fixed,
+                &fixed.package.prepare().unwrap(),
+                |_| ControlFlow::Continue(()),
+                0,
+            )
+            .unwrap();
+            let closure = solved.recycle.as_ref().unwrap();
+            assert!(closure.reduced_start && closure.max_scaled_residual <= 1e-10);
+            let fixed_reaction = solved.units[&case.reactor].reaction.as_ref().unwrap();
+            assert_eq!(fixed_reaction.extents_mol_s[0], extent);
+            assert!(
+                fixed_reaction
+                    .details
+                    .as_ref()
+                    .unwrap()
+                    .max_scaled_element_residual
+                    < 1e-9
+            );
+            check_balance(&fixed, &solved, &available);
+            let returned = stream(&fixed, &solved, "Recycle").molar_flow_mol_s;
+            assert!(returned > 0.0 && (returned - recycle).abs() <= 1e-7 * recycle.max(1.0));
+            let product = stream(&fixed, &solved, case.product);
+            assert!((product.state.as_ref().unwrap().mole_fractions[index] - purity).abs() < 1e-8);
+            assert!((product.molar_flow_mol_s - rate).abs() <= 1e-7 * rate.max(1.0));
+
             let load = (case.load)(&project, &result);
             assert!(load > 0.0);
             let (nominal_rate, nominal_purity) = *nominal.get_or_insert((rate, purity));

@@ -1548,6 +1548,8 @@ fn interacting_loops_share_units_and_match_the_analytic_solution() {
     }
     assert_eq!(fs.automatic_tears().len(), 2);
     let report = fs.solve_network(&pkg, &feeds).unwrap();
+    assert!(report.recycle.as_ref().unwrap().reduced_start);
+    assert_eq!(report.performance.work.recycle_passes, 2);
     let candidate = fs
         .solve_network_with_recycle_options(
             &pkg,
@@ -1561,7 +1563,7 @@ fn interacting_loops_share_units_and_match_the_analytic_solution() {
         .unwrap();
     check_recycle_solution(&candidate, &report);
     eprintln!(
-        "Interacting loops pass counts, Wegstein {} / Broyden {}",
+        "Interacting loops pass counts, automatic {} / Broyden {}",
         report.performance.work.recycle_passes, candidate.performance.work.recycle_passes
     );
     let n = report.streams[&fs.stream_at(PortRef::new(heater, 1)).unwrap().id].molar_flow_mol_s;

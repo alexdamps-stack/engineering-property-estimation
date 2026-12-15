@@ -30,7 +30,7 @@ enum Transfer {
     Mix(StreamId, StreamId),
     Scale(StreamId, Vec<f64>),
     Convert(StreamId, Vec<(usize, Vec<f64>)>),
-    Heat(StreamId),
+    Pass(StreamId),
     Vapor(StreamId, f64, f64),
 }
 
@@ -94,15 +94,19 @@ impl RecycleRun<'_> {
                 let spec = &fs.unit(unit)?.spec;
                 let op = match spec {
                     UnitSpec::Mixer {
-                        outlet_pressure: MixerPressure::LowestInlet,
+                        outlet_pressure:
+                            MixerPressure::LowestInlet | MixerPressure::Specified(Some(_)),
                     } => Transfer::Mix(inlet, input(1)?),
                     UnitSpec::HeatExchange {
                         thermal: ThermalSpec::OutletTemperature(Some(_)),
                         pressure_drop_pa: 0.0,
-                    } => Transfer::Heat(inlet),
+                    } => Transfer::Pass(inlet),
                     UnitSpec::Splitter {
                         fraction_to_first: Some(f),
                     } => Transfer::Scale(inlet, vec![split(*f, edge.from.port)?; self.components]),
+                    UnitSpec::SimpleLogical(SimpleLogicalSpec::RecycleBlock(_)) => {
+                        Transfer::Pass(inlet)
+                    }
                     UnitSpec::SimpleLogical(SimpleLogicalSpec::ComponentSplitter(spec)) => {
                         let fractions = package
                             .component_ids()
@@ -124,6 +128,11 @@ impl RecycleRun<'_> {
                         };
                         let mut changes = Vec::new();
                         for (index, reaction) in reactions.iter().enumerate() {
+                            // Fixed extents contribute only to the constant term,
+                            // already evaluated by the first empty-tear pass.
+                            if matches!(reaction.extent, ReactionExtent::MolarExtent(Some(_))) {
+                                continue;
+                            }
                             let ReactionExtent::Conversion {
                                 key: Some(key),
                                 fraction: Some(x),
@@ -144,7 +153,11 @@ impl RecycleRun<'_> {
                             }
                             changes.push((key, nu));
                         }
-                        Transfer::Convert(inlet, changes)
+                        if changes.is_empty() {
+                            Transfer::Pass(inlet)
+                        } else {
+                            Transfer::Convert(inlet, changes)
+                        }
                     }
                     UnitSpec::Separator {
                         thermal: SeparatorThermal::Adiabatic,
@@ -257,6 +270,33 @@ fn two_phase(state: &property_packages::EquilibriumState) -> bool {
         })
 }
 
+// Depth-one Anderson mixing on component flow residuals. After two ordinary
+// maps x -> y -> z, minimize ||(z-y) + beta * ((z-y)-(y-x))|| in scaled
+// coordinates. Mix the images, not the residuals, to get the trial flow.
+fn extrapolate(x: &[f64], y: &[f64], z: &[f64]) -> Option<Vec<f64>> {
+    let mut dot = 0.0;
+    let mut square = 0.0;
+    for ((&a, &b), &c) in x.iter().zip(y).zip(z) {
+        let scale = c.max(1.0);
+        let r = (c - b) / scale;
+        let diff = r - (b - a) / scale;
+        dot += r * diff;
+        square += diff * diff;
+    }
+    let beta = -dot / square;
+    // Reject singular history and limit extrapolation for nearly parallel steps.
+    if !(-0.5..=4.0).contains(&beta) || beta.abs() < 1e-4 {
+        return None;
+    }
+    y.iter()
+        .zip(z)
+        .map(|(&b, &c)| {
+            let trial = c + beta * (c - b);
+            (trial.is_finite() && trial >= 0.0).then_some(trial)
+        })
+        .collect()
+}
+
 impl Plan<'_> {
     fn initial(&self) -> Vec<f64> {
         self.ids
@@ -280,7 +320,7 @@ impl Plan<'_> {
             let read = |id| initial.get(id).or_else(|| changes.get(id)).unwrap_or(&zero);
             let rates = match operation {
                 Transfer::Mix(a, b) => read(a).iter().zip(read(b)).map(|(a, b)| a + b).collect(),
-                Transfer::Heat(id) => read(id).clone(),
+                Transfer::Pass(id) => read(id).clone(),
                 Transfer::Scale(id, fractions) => {
                     if let Some(stream) = vapor_out
                         && !self.selective
@@ -331,19 +371,16 @@ impl Plan<'_> {
 
     fn linear(&self) -> Option<Vec<f64>> {
         let b = self.initial();
-        if self.ids.len() == 1 {
-            // Mixers add only fixed external flows along a single unbranched path.
-            if self
-                .steps
-                .iter()
-                .filter(|(_, op)| matches!(op, Transfer::Mix(..)))
-                .count()
-                == 1
-                && !self
-                    .steps
-                    .iter()
-                    .any(|(_, op)| matches!(op, Transfer::Convert(..)))
-            {
+        // With no conversion coupling the components, all off-component
+        // derivatives vanish. One perturbation per tear recovers every
+        // component's column at once, even through splits and recombination.
+        if !self
+            .steps
+            .iter()
+            .any(|(_, op)| matches!(op, Transfer::Convert(..)))
+        {
+            let tears = self.ids.len();
+            if tears == 1 {
                 let gain = self.change(&vec![1.0; self.count], &mut None)?;
                 return b
                     .iter()
@@ -351,42 +388,128 @@ impl Plan<'_> {
                     .map(|(base, a)| (a < 1.0 - 1e-10).then(|| base / (1.0 - a)))
                     .collect();
             }
-        }
-        let mut system = vec![vec![0.0; b.len()]; b.len()];
-        for col in 0..b.len() {
+            let mut systems = vec![vec![vec![0.0; tears]; tears]; self.count];
             let mut basis = vec![0.0; b.len()];
+            for start in (0..b.len()).step_by(self.count) {
+                let column = start / self.count;
+                let block = start..start + self.count;
+                basis[block.clone()].fill(1.0);
+                let change = self.change(&basis, &mut None)?;
+                for (i, value) in change.into_iter().enumerate() {
+                    systems[i % self.count][i / self.count][column] = basis[i] - value;
+                }
+                basis[block].fill(0.0);
+            }
+            let mut rates = vec![0.0; b.len()];
+            for (i, system) in systems.into_iter().enumerate() {
+                let rhs = b.iter().skip(i).step_by(self.count).copied().collect();
+                for (row, value) in crate::numerics::solve_dense(system, rhs)?
+                    .into_iter()
+                    .enumerate()
+                {
+                    rates[row * self.count + i] = value;
+                }
+            }
+            return Some(rates);
+        }
+        self.factor(b.len())?.solve(b)
+    }
+
+    fn factor(&self, n: usize) -> Option<crate::numerics::DenseFactor> {
+        let mut system = vec![vec![0.0; n]; n];
+        for col in 0..n {
+            let mut basis = vec![0.0; n];
             basis[col] = 1.0;
             let change = self.change(&basis, &mut None)?;
             for (row, value) in change.into_iter().enumerate() {
                 system[row][col] = basis[row] - value;
             }
         }
-        crate::numerics::solve_dense(system, b)
+        crate::numerics::DenseFactor::new(system)
+    }
+
+    // Warm-start the nonlinear solve by holding each component's first
+    // observed vapor recovery fixed. A missing component gets zero gain.
+    // Restore the real equilibrium operation before evaluating any trial.
+    fn frozen_split_factor(&mut self) -> Option<crate::numerics::DenseFactor> {
+        let index = self
+            .steps
+            .iter()
+            .position(|(_, op)| matches!(op, Transfer::Vapor(..)))?;
+        let (out, Transfer::Vapor(inlet, ..)) = self.steps[index] else {
+            return None;
+        };
+        let feed = self.first.streams[&inlet].component_flows_mol_s(self.count);
+        let vapor = self.first.streams[&out].component_flows_mol_s(self.count);
+        let recovery = vapor
+            .into_iter()
+            .zip(feed)
+            .map(|(v, f)| {
+                if f > 0.0 {
+                    (v / f).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let split = std::mem::replace(&mut self.steps[index].1, Transfer::Scale(inlet, recovery));
+        let factor = self.factor(self.count);
+        self.steps[index].1 = split;
+        factor
     }
 
     fn reduced_flash(
-        &self,
+        mut self,
         tol: f64,
         check: &mut impl FnMut() -> Result<(), SolveError>,
     ) -> Result<Option<Tears>, SolveError> {
         let base = self.initial();
-        let mut rates = base.clone();
+        let mut factor = self.frozen_split_factor();
+        let physical = |v: &[f64]| v.iter().all(|r| r.is_finite() && *r >= 0.0);
+        let mut rates = factor
+            .as_ref()
+            .and_then(|f| f.solve(base.clone()))
+            .filter(|v| physical(v))
+            .unwrap_or_else(|| base.clone());
         let mut previous = f64::INFINITY;
+        let mut history: Option<Vec<f64>> = None;
+        let mut backup = (rates != base).then(|| base.clone());
         for _ in 0..64 {
             check()?;
             let mut vapor = None;
-            let Some(delta) = self.change(&rates, &mut vapor) else {
+            let mapped = self.change(&rates, &mut vapor).map(|delta| {
+                base.iter()
+                    .zip(delta)
+                    .map(|(b, d)| b + d)
+                    .collect::<Vec<_>>()
+            });
+            let Some(next) = mapped.filter(|v| physical(v)) else {
+                if let Some(plain) = backup.take() {
+                    factor = None;
+                    rates = plain;
+                    continue;
+                }
                 return Ok(None);
             };
-            let next: Vec<_> = base.iter().zip(delta).map(|(b, d)| b + d).collect();
-            if next.iter().any(|&r| !r.is_finite() || r < 0.0) {
-                return Ok(None);
-            }
             let norm = next
                 .iter()
                 .zip(&rates)
                 .map(|(&x, &y)| (x - y).abs() / x.max(1.0))
                 .fold(0.0, f64::max);
+            if let Some(plain) = backup.take() {
+                if norm >= previous {
+                    factor = None;
+                    rates = plain;
+                    continue;
+                }
+                // Retire a weak chord model even after a successful trial.
+                if norm > 0.5 * previous {
+                    factor = None;
+                }
+                // A jump is not a substitution step. Its contraction ratio
+                // cannot predict the next ordinary residual.
+                previous = f64::INFINITY;
+            }
             // Estimate the residual after one more map application. Restrict
             // early exit to contracting steps and verify at full precision.
             let threshold = if previous.is_finite() && norm < previous {
@@ -403,8 +526,33 @@ impl Plan<'_> {
                     vapor.map(|stream| BTreeMap::from([(*self.ids.first().unwrap(), stream)]))
                 );
             }
+            // Chord iteration with the frozen component recoveries as an
+            // approximate Jacobian. Reuse its LU for (I - A) dx = F(x) - x.
+            // Only the true equilibrium residual above can accept the step.
+            if let Some(lu) = factor.as_ref() {
+                let residual = next.iter().zip(&rates).map(|(f, x)| f - x).collect();
+                if let Some(mut candidate) = lu.solve(residual) {
+                    for (step, x) in candidate.iter_mut().zip(&rates) {
+                        *step += x;
+                    }
+                    if physical(&candidate) {
+                        previous = norm;
+                        backup = Some(next);
+                        rates = candidate;
+                        continue;
+                    }
+                }
+                factor = None;
+            }
+            let trial = history.take().and_then(|x| extrapolate(&x, &rates, &next));
             previous = norm;
-            rates = next;
+            if let Some(candidate) = trial {
+                backup = Some(next);
+                rates = candidate;
+            } else {
+                history = Some(rates);
+                rates = next;
+            }
         }
         Ok(None)
     }
@@ -437,5 +585,25 @@ impl Plan<'_> {
             );
         }
         Some(tears)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extrapolate;
+
+    #[test]
+    fn one_mode_extrapolates_to_the_fixed_point_across_flow_scales() {
+        // F(x) = x/2 + [100, 0.125]. Both components share the same mode.
+        let result = extrapolate(&[0., 0.], &[100., 0.125], &[150., 0.1875]).unwrap();
+        assert_eq!(result, [200., 0.25]);
+    }
+
+    #[test]
+    fn unusable_or_unphysical_extrapolation_is_discarded() {
+        assert!(extrapolate(&[1.], &[2.], &[3.]).is_none());
+        assert!(extrapolate(&[1.], &[2.], &[2.99]).is_none());
+        assert!(extrapolate(&[1.], &[0.4], &[0.1]).is_none());
+        assert!(extrapolate(&[1.], &[2.], &[f64::NAN]).is_none());
     }
 }
