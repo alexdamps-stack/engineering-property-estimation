@@ -26,7 +26,8 @@ Lean, update the toolchain pin and the Linux archive checksum in CI together.
 
 | Module | Assumptions and claims | Corresponding simulator cases |
 | --- | --- | --- |
-| [Recycle](Flowsheet/Recycle.lean) | Exact rational flows and fixed fractions. Closed form and uniqueness for a return fraction other than one, impossibility at total return with positive feed, two interacting loops, selective nitrogen return, and the error after any number of ordinary passes from zero. | [Recycle tests](../../crates/flowsheet-core/tests/recycle.rs) and [saved example](../../examples/recycle.flowsheet.json) |
+| [Cubic](Flowsheet/Cubic.lean) | The single-division Halley correction equals the nested correction over exact rationals with nonzero slope and denominator. | [Cubic root guide](../../crates/thermo-models/src/cubic.rs) |
+| [Recycle](Flowsheet/Recycle.lean) | Exact rational flows and fixed fractions. Fixed-extent perturbations, chord residual identity, exact one-mode extrapolation, closed form and uniqueness for a return fraction other than one, impossibility at total return with positive feed, two interacting loops, selective nitrogen return, and the error after any number of ordinary passes from zero. | [Recycle tests](../../crates/flowsheet-core/tests/recycle.rs) and [saved example](../../examples/recycle.flowsheet.json) |
 | [Synthesis](Flowsheet/Synthesis.lean) | The standard 50 bar methanol loop with prescribed conversion and an abstract flash relation. Component conservation, the dissolved CO correction, and the rational extent bound. The separate pressure example checks only the mixer and valve pressure constraints. | [Standard methanol](../../examples/stress-tests/methanol-standard.flowsheet.json) and [reacting cases](../../crates/flowsheet-project/tests/desktop_stress_cases.rs) |
 
 For example, the nominal material balances imply

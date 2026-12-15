@@ -54,6 +54,27 @@ theorem conversion_perturbation (n key dn dkey coefficient : Rat) :
       dn + coefficient * dkey := by
   grind
 
+-- A reaction with prescribed molar extent contributes only to the
+-- constant term of the return map, including for negative stoichiometry.
+theorem fixed_extent_perturbation (n dn ν ξ : Rat) :
+    ((n + dn) + ν * ξ) - (n + ν * ξ) = dn := by
+  grind
+
+-- A frozen split is exact for a constant affine gain. For a changing
+-- recovery the new residual is exactly the error of this linear model.
+theorem chord_residual (F : Rat → Rat) (x dx a : Rat)
+    (hstep : (1 - a) * dx = F x - x) :
+    F (x + dx) - (x + dx) = F (x + dx) - (F x + a * dx) := by
+  grind
+
+-- Depth-one mixing is exact on one affine mode if the two residuals
+-- differ. This is a sufficient condition, not a nonlinear convergence claim.
+theorem extrapolate_one_mode (a b x y z β : Rat)
+    (hy : y = a * x + b) (hz : z = a * y + b)
+    (hmix : z - y + β * ((z - y) - (y - x)) = 0) :
+    z + β * (z - y) = a * (z + β * (z - y)) + b := by
+  grind
+
 -- A uniform return after fixed conversion has effective key gain a*(1-X).
 theorem conversion_key (f a X r : Rat) (h : a * (1 - X) ≠ 1) :
     r = a * ((f + r) - X * (f + r)) ↔
