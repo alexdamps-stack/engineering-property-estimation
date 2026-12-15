@@ -7,6 +7,10 @@ Use **File > Open** in the simulator to select an example, then press **F5** to 
 - [Demonstration](demonstration.flowsheet.json) mixes two natural-gas feeds, cools
   and expands the mixture, and separates the vapor and liquid.
 - [Recycle](recycle.flowsheet.json) heats and splits a stream with a recycle loop.
+- [Transcritical CO₂](r744-refrigeration.flowsheet.json) and
+  [ammonia](r717-refrigeration.flowsheet.json) demonstrate the Pure-Refrigerant
+  package. Compare power, cooling duty and valve outlet vapor fraction with
+  [reference cycles and measured operating points](../docs/refrigerants-status.md).
 - [KCl crystallizer](kcl-brine-crystallizer.flowsheet.json) shows isothermal
   precipitation and geometric seed growth from already-cooled binary brine.
   The phase-transfer example sits outside the reacting stress-test suite.
@@ -28,6 +32,13 @@ See the [future fuels, terminals and pipelines examples](../projects/block-flow/
 for native balance documents and their worked-case references.
 
 ## CLI cases
+
+Run `cargo run -p thermo-cli --locked -- examples/refrigerant-r744-valve.json`
+for a [CO₂ throttle](refrigerant-r744-valve.json). The same package handles
+[isentropic compression](refrigerant-r744-compression.json), a
+[supercritical gas cooler outlet](refrigerant-r744-gas-cooler.json),
+[ammonia liquid](refrigerant-r717-liquid.json) and the
+[ammonia dew temperature](refrigerant-r717-dew.json).
 
 The [aqueous Henry flash](aqueous-henry-flue-gas-tp.json) demonstrates the
 `Aqueous-Henry-IG` package for physical partitioning of flue-gas components

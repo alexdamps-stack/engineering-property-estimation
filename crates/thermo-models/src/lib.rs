@@ -46,7 +46,7 @@ fn ideal_gas_caloric_reference() -> thermo_types::CaloricReference {
     }
 }
 mod eos_cg;
-pub use eos_cg::{EosCg2021, EosCg2021State};
+pub use eos_cg::{EosCg2021, EosCg2021State, refrigerant};
 mod liquid_density;
 pub use liquid_density::*;
 mod transport;

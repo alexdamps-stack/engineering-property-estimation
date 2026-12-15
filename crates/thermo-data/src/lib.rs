@@ -15,6 +15,7 @@ pub mod aqueous_glycol;
 pub mod cosmo_sac;
 mod henry;
 pub mod lemmon_air;
+pub mod refrigerant;
 pub mod rp1485;
 pub use henry::*;
 mod distillation_curves;

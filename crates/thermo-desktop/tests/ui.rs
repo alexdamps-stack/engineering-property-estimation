@@ -2398,6 +2398,33 @@ fn select_setup_package(h: &mut Harness<FlowsheetApp>, name: &str) {
 }
 
 #[test]
+fn pure_refrigerants_can_be_selected_by_number() {
+    use egui::accesskit::Role;
+    use flowsheet_project::PackageChoice;
+
+    for (number, component) in [("R744", "carbon-dioxide"), ("R717", "ammonia")] {
+        let mut h = harness(FlowsheetApp::default(), egui::Theme::Light);
+        h.get_by_label("New").click();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Filter components")
+            .focus();
+        h.step();
+        h.event(Event::Text(number.into()));
+        h.run();
+        h.get_by_label(component).click();
+        h.run();
+        h.get_by_label("Choose property package").click();
+        h.run();
+        select_setup_package(&mut h, PackageChoice::Refrigerant.descriptor().display_name);
+        h.get_by_label("Create").click();
+        h.run();
+        let package = h.state().editor().package.as_ref().unwrap();
+        assert_eq!(package.variant, PackageChoice::Refrigerant);
+        assert_eq!(package.components, [component]);
+    }
+}
+
+#[test]
 fn property_package_picker_groups_descriptors_and_keeps_incompatible_packages_reachable() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -2444,6 +2471,7 @@ fn property_package_picker_groups_descriptors_and_keeps_incompatible_packages_re
             "SRK",
             "GERG-2008",
             "Gas mixtures",
+            "Pure refrigerant (R744 or R717)",
             "Methanol–water (NRTL)",
         ] {
             key(&mut h, Key::Tab);

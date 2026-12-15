@@ -5,6 +5,30 @@
   "comparison": "abs(actual-expected) <= atol + rtol*abs(expected); reject nonfinite values",
   "reference_sets": [
     {
+      "fixture": "validation/refrigerants/heos-v1.json",
+      "budget_key": null,
+      "budget_source": "crates/property-packages/tests/refrigerants.rs::heos_coexistence_and_quality_round_trips",
+      "budgets": {
+        "pressure_pa": [0.0, 1e-7],
+        "density_kg_m3_below_one": [1e-7, 0.0],
+        "density_kg_m3_at_least_one": [0.0, 1e-7],
+        "latent_j_mol": [0.0, 1e-7],
+        "enthalpy_j_mol": [0.0, 1e-7],
+        "entropy_j_mol_k": [0.0, 1e-7],
+        "cp_j_mol_k": [0.0, 1e-7],
+        "cv_j_mol_k": [0.0, 1e-7],
+        "speed_m_s": [0.0, 1e-7],
+        "cycle_temperature_k": [0.0, 5e-6],
+        "cycle_pressure_pa": [0.0, 5e-6],
+        "valve_quality": [0.0, 5e-6],
+        "power_w": [0.0, 5e-6],
+        "cooling_w": [0.0, 5e-6],
+        "cop": [0.0, 5e-6]
+      },
+      "domain": "Pure R744 and R717 with 12 coexistence points, 10 single-phase points and two complete cycle passes.",
+      "rationale": "HEOS 8.1.0 at matched reduced states with the ammonia gas constant converted analytically. The unit floor for thermodynamic properties affects dilute vapor densities. The two fixed-pressure examples in crates/flowsheet-project/tests/refrigerants.rs retain the source gas constants and include pressure inversion sensitivity."
+    },
+    {
       "fixture": "validation/fixtures/cosmo-sac-pyscf-v1.json",
       "budget_key": "tolerances",
       "budgets": {

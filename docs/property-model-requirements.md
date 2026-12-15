@@ -124,6 +124,13 @@ vapor and dilute water, fugacities and K-values, and bounded bubble and dew
 calculations. Reactive formation operations, three-phase flash, independent
 engineering liquid density and pseudo-component characterisation are unsupported.
 
+| [Pure-Refrigerant](refrigerants-status.md) operation | Capability |
+|---|---|
+| TP, PH and PS | Pure R744 or R717, 220–500 K in the documented pressure bands. At coexistence use PH or PS for quality. |
+| Homogeneous phase, ln φ and K | Stable roots including explicit saturated endpoints. K = 1 at coexistence only. |
+| Bubble/dew pressure and temperature | 220–303.15 K for CO₂ and 220–363.15 K for ammonia |
+| Three-phase flash, formation properties, transport, independent liquid density and pseudo-components | Unavailable |
+
 | KCl-Brine operation | Capability |
 |---|---|
 | TP and PH | Homogeneous aqueous liquid, 298.15–308.15 K, 95–105 kPa absolute and 4.5–5.0 mol KCl/kg water |

@@ -24,6 +24,7 @@ mod ph;
 mod ps;
 mod rachford_rice;
 pub mod reactive_co2_water;
+pub mod refrigerant;
 mod saturation;
 pub mod speciation;
 mod stability;

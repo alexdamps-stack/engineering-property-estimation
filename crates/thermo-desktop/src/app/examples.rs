@@ -288,6 +288,23 @@ const EXAMPLES: &[Example] = &[
             ),
         ],
     },
+    Example {
+        name: "Pure refrigerant cycle",
+        edit: "Change compressor efficiency and compare shaft power, discharge temperature and evaporator duty.",
+        guide: "docs/refrigerants-status.md",
+        modes: &[
+            mode!(
+                "Transcritical CO₂ (R744)",
+                "r744-refrigeration",
+                "Cooling duty is 144.12 kW and compressor power is 93.89 kW."
+            ),
+            mode!(
+                "Ammonia (R717)",
+                "r717-refrigeration",
+                "Cooling duty is 1096.91 kW and compressor power is 337.64 kW."
+            ),
+        ],
+    },
 ];
 
 impl Mode {
@@ -381,7 +398,7 @@ mod tests {
     #[test]
     fn bundled_cases_are_valid_project_files() {
         let modes = EXAMPLES.iter().flat_map(|example| example.modes);
-        assert_eq!(modes.clone().count(), 31);
+        assert_eq!(modes.clone().count(), 33);
         for mode in modes {
             let project = mode
                 .project()

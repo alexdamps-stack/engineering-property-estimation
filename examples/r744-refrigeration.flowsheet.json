@@ -1,0 +1,51 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "Pure-Refrigerant",
+    "components": ["carbon-dioxide"],
+    "ph_minimum_temperature_k": 220,
+    "ph_maximum_temperature_k": 500
+  },
+  "units": [
+    {
+      "id": 1, "kind": "feed", "tag": "R744 suction",
+      "spec": {"type": "feed", "temperature_k": 258.64735829812287, "pressure_pa": 2000000, "molar_flow_mol_s": 22.722211870992368}
+    },
+    {
+      "id": 2, "kind": "compressor", "tag": "Compressor",
+      "spec": {"type": "pressurize", "pressure": {"outlet_pressure_pa": 9000000}, "efficiency": 0.75}
+    },
+    {
+      "id": 3, "kind": "cooler", "tag": "Gas cooler",
+      "spec": {"type": "heat_exchange", "thermal": {"outlet_temperature_k": 308.15}, "pressure_drop_pa": 0}
+    },
+    {
+      "id": 4, "kind": "valve", "tag": "Expansion valve",
+      "spec": {"type": "valve", "pressure": {"outlet_pressure_pa": 2000000}}
+    },
+    {
+      "id": 5, "kind": "heater", "tag": "Evaporator",
+      "spec": {"type": "heat_exchange", "thermal": {"outlet_temperature_k": 258.64735829812287}, "pressure_drop_pa": 0}
+    },
+    {"id": 6, "kind": "product", "tag": "Suction return", "spec": {"type": "product"}}
+  ],
+  "streams": [
+    {"id": 1, "name": "Inlet", "from": {"unit": 1, "port": 0}, "to": {"unit": 2, "port": 0}},
+    {"id": 2, "name": "Discharge", "from": {"unit": 2, "port": 1}, "to": {"unit": 3, "port": 0}},
+    {"id": 3, "name": "Cooled refrigerant", "from": {"unit": 3, "port": 1}, "to": {"unit": 4, "port": 0}},
+    {"id": 4, "name": "Wet refrigerant", "from": {"unit": 4, "port": 1}, "to": {"unit": 5, "port": 0}},
+    {"id": 5, "name": "Return", "from": {"unit": 5, "port": 1}, "to": {"unit": 6, "port": 0}}
+  ],
+  "feeds": [{"unit": 1, "mole_fractions": [1.0]}],
+  "layout": [
+    {"unit": 1, "x": 0, "y": 0},
+    {"unit": 2, "x": 235, "y": 0},
+    {"unit": 3, "x": 470, "y": 0},
+    {"unit": 4, "x": 705, "y": 0},
+    {"unit": 5, "x": 940, "y": 0},
+    {"unit": 6, "x": 1175, "y": 0}
+  ],
+  "display": {"unit_set": "process_metric"},
+  "results": null
+}

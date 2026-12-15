@@ -32,6 +32,9 @@ The workspace (`crates/*`) contains the shared calculation libraries, the
   solubility in dilute water. [KCl-Brine](kcl-brine-status.md) evaluates
   component-resolved aqueous KCl streams on a bounded homogeneous TP/PH
   branch with a caloric reference shared by dry KCl.
+  [Pure-Refrigerant](refrigerants-status.md) uses the pure Helmholtz
+  terms for R744 or R717 with each fluid's original gas constant and
+  caloric datum for saturation and TP, PH and PS calculations.
   Cubic and NRTL-IG also provide the three-phase `vlle_tp`/`vlle_ph`
   operations; the others return `UnsupportedCapability`. The cubic packages also accept characterised petroleum
   pseudo-components (#229). Each retains model, interaction, data and caloric-reference
