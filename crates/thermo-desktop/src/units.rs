@@ -170,7 +170,7 @@ impl UnitDisplay {
         self.table_value(value, self.table_decimals(std::iter::once(value)))
     }
 
-    fn unit(self, quantity: Quantity) -> UnitOverride {
+    pub(crate) fn unit(self, quantity: Quantity) -> UnitOverride {
         let quantity = match quantity {
             Quantity::FiredHeaterEfficiency | Quantity::DutyMargin => Quantity::Fraction,
             _ => quantity,

@@ -32,36 +32,6 @@ pub(crate) fn name_details(ui: &mut Ui, descriptor: &PackageDescriptor) {
     maturity_badge(ui, descriptor.maturity);
 }
 
-/// Width of a setup option, so the radio, short code and badge wrap together.
-pub(crate) fn picker_width(ui: &Ui, descriptor: &PackageDescriptor) -> f32 {
-    let text_width = |text: RichText, fallback: egui::TextStyle| {
-        egui::WidgetText::from(text)
-            .into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                fallback,
-            )
-            .size()
-            .x
-    };
-    let spacing = ui.spacing();
-    let radio = text_width(
-        RichText::new(descriptor.display_name),
-        egui::TextStyle::Button,
-    ) + spacing.icon_width
-        + spacing.icon_spacing
-        + 2.0 * spacing.button_padding.x;
-    let badge = text_width(
-        RichText::new(descriptor.maturity.label()).small(),
-        egui::TextStyle::Body,
-    ) + 2.0 * (f32::from(BADGE_MARGIN) + 1.0);
-    let code = descriptor.secondary_code().map_or(0.0, |code| {
-        text_width(RichText::new(code).small(), egui::TextStyle::Body) + spacing.item_spacing.x
-    });
-    radio + badge + code + spacing.item_spacing.x
-}
-
 pub(crate) fn operating_range(envelope: PackageEnvelope) -> String {
     let [t_lo, t_hi] = envelope.temperature_k;
     let temperature = format!("{t_lo}–{t_hi} K");

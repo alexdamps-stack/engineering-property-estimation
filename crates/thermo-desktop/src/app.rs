@@ -931,18 +931,27 @@ impl FlowsheetApp {
             self.project_setup
                 .get_or_insert_with(|| ProjectSetup::open(false));
         }
+        let project_units = self.editor.display();
         ui.vertical(|ui| {
             if self.project_setup.is_some()
                 || self.component_editor.is_some()
                 || self.model_editor.is_some()
             {
-                ui.set_width(ui.available_width().min(560.0));
+                let width = self
+                    .project_setup
+                    .as_ref()
+                    .map_or(560.0, ProjectSetup::width);
+                ui.set_width(ui.available_width().min(width));
             }
             if let Some(setup) = &mut self.project_setup {
+                let mut units = project_units;
+                if setup.replace_project {
+                    units.set = self.preferences.units.default_set;
+                }
                 let (selection, cancel) = ScrollArea::vertical()
                     .id_salt("project_setup_scroll")
                     .auto_shrink([false, true])
-                    .show(ui, |ui| setup.show(ui))
+                    .show(ui, |ui| setup.show(ui, units))
                     .inner;
                 if let Some((selection, opener)) = selection {
                     if setup.replace_project {
@@ -955,7 +964,6 @@ impl FlowsheetApp {
                                 inputs.package = Some(selection);
                             },
                         );
-                        self.editor.units = self.preferences.units.default_set;
                         self.editor.set_auto_solve(self.preferences.auto_solve);
                         self.project_setup = None;
                         self.select_workspace_tab(WorkspaceTab::Flowsheet);
