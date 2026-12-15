@@ -37,6 +37,7 @@ mod heater_sizing;
 mod inventory_control;
 mod multi_stream_exchanger_sizing;
 mod package;
+mod package_library;
 mod project;
 mod pump_sizing;
 mod reactor_records;
@@ -78,6 +79,7 @@ pub use equilibrium_reactor_sizing::{
 };
 pub use error::ProjectError;
 pub use fingerprint::{Fingerprint, Fingerprints};
+pub use flowsheet_core::PackageId;
 pub use gibbs_reactor_sizing::{
     GibbsReactorSizing, GibbsReactorSizingBasis, GibbsReactorSizingError, GibbsVolumetricBasis,
     size_gibbs_reactor,
@@ -94,6 +96,10 @@ pub use multi_stream_exchanger_sizing::{
 };
 pub use package::{
     CubicVariantChoice, PackageChoice, PackageSelection, PreparedPackage, Provenance,
+};
+pub use package_library::{
+    LibraryPackage, PreparedPackageLibrary, ProjectPackageLibrary, cutter_destination,
+    package_is_used,
 };
 pub use project::{
     DisplayUnitSet, FORMAT_VERSION, FeedFractions, InputIssue, InputTarget, MAX_PROJECT_FILE_BYTES,

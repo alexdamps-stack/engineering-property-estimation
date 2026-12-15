@@ -9,7 +9,7 @@ use flowsheet_core::units::{ColumnSpec, HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{CalculationStatus, UnitKind, UnitSpec};
 use flowsheet_project::{
     FeedFractions, InventoryControlStudy, PackageChoice, PackageSelection, PreparedPackage,
-    input_issues,
+    PreparedPackageLibrary, input_issues,
 };
 
 use crate::editor::Editor;
@@ -112,8 +112,8 @@ impl ModelChange {
             input_issues.iter().map(|issue| issue.unit).collect();
         let package = prepared.package();
         for unit in ed.fs.units() {
-            // Feeds are always in the project region. The two cutter
-            // variants use the same components and formation basis.
+            // Feeds always use the default package. Cutter contracts
+            // preserve the component roster and caloric basis.
             if unit.kind == UnitKind::Feed
                 && let Some(fractions) = ed.feeds.get(&unit.id)
                 && !units_with_input_issues.contains(&unit.id)
@@ -207,6 +207,23 @@ impl ModelChange {
         if cutters.is_empty() {
             return;
         }
+        if cutters
+            .iter()
+            .any(|(_, destination)| matches!(destination, Some(CutterDestination::Package(_))))
+        {
+            match PreparedPackageLibrary::prepare(prepared, &ed.package_library, &ed.fs) {
+                Ok(library) => {
+                    if let Err(error) = ed
+                        .fs
+                        .check_stream_cutter_configuration(prepared.package(), &library.models())
+                    {
+                        self.prerequisites.push(error.message);
+                    }
+                }
+                Err(error) => self.blockers.push(error.to_string()),
+            }
+            return;
+        }
         let current_alternate = current
             .prepare()
             .ok()
@@ -238,10 +255,13 @@ impl ModelChange {
                     );
                     self.effects.push(format!("{tag} · {before} to {after}"));
                 }
-                if let Err(error) = ed
-                    .fs
-                    .check_stream_cutter_configuration(prepared.package(), alternate.package())
-                    && error.diagnostics.is_empty()
+                if let Err(error) = ed.fs.check_stream_cutter_configuration(
+                    prepared.package(),
+                    &flowsheet_core::PackageLibrary::from([(
+                        flowsheet_core::PackageId::LEGACY_ALTERNATE,
+                        alternate.package(),
+                    )]),
+                ) && error.diagnostics.is_empty()
                 {
                     let text = if let Some(unit) = error.unit.and_then(|id| ed.fs.unit(id))
                         && !error.message.starts_with(&unit.name)
@@ -380,6 +400,7 @@ fn cutter_target(
             match destination {
                 CutterDestination::Project => project,
                 CutterDestination::Alternate => alternate,
+                CutterDestination::Package(id) => format!("Package {}", id.0),
             }
         }
     }

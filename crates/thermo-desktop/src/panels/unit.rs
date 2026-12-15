@@ -176,7 +176,15 @@ pub(super) fn unit_properties(
                     egui::Grid::new(grid_id).num_columns(2)
                 };
                 grid.show(ui, |ui| {
-                    spec_form(ui, unit.kind, &mut spec, u, ed.package.as_ref(), &ed.fs);
+                    spec_form(
+                        ui,
+                        unit.kind,
+                        &mut spec,
+                        u,
+                        ed.package.as_ref(),
+                        &ed.package_library,
+                        &ed.fs,
+                    );
                     for writer in ed.fs.units() {
                         for (_, target) in
                             SetSpec::writes(writer).filter(|(_, target)| target.unit == id)

@@ -90,6 +90,7 @@ impl Editor {
         EditInputs {
             flowsheet: self.fs.clone(),
             package: self.package.clone(),
+            package_library: self.package_library.clone(),
             recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             layout: self
@@ -118,6 +119,14 @@ impl Editor {
         }
         let package_changed = self.package != inputs.package;
         self.package = inputs.package;
+        if self
+            .package_library
+            .keys()
+            .any(|id| !inputs.package_library.contains_key(id))
+        {
+            self.clipboard = None;
+        }
+        self.package_library = inputs.package_library;
         if package_changed {
             self.set_auto_solve(self.auto_solve);
         }

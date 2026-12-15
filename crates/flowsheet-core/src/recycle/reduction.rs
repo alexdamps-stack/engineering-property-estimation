@@ -68,7 +68,7 @@ impl RecycleRun<'_> {
         let fs = self.flowsheet;
         if ids.len().checked_mul(self.components)? > 96
             || self.components == 0
-            || self.regions.alternate.is_some()
+            || !self.regions.library.is_empty()
             || !fs.link_plan().edges.is_empty()
             || fs.outer_units().next().is_some()
             || first.streams.values().any(|s| !s.particles.is_empty())

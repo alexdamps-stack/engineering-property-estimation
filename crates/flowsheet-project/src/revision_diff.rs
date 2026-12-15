@@ -88,6 +88,13 @@ pub fn compare_projects(before: &Project, after: &Project) -> Vec<RevisionChange
     );
     changes.record(
         project,
+        "Package library",
+        "/package_library",
+        &before.package_library,
+        &after.package_library,
+    );
+    changes.record(
+        project,
         "Display units",
         "/display_units",
         &before.display_units,

@@ -31,6 +31,7 @@ fn adiabatic() -> ThermalRecord {
 pub(crate) enum CutterDestinationRecord {
     Project,
     Alternate,
+    Package(crate::PackageId),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -658,6 +659,7 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                 destination: s.destination.map(|destination| match destination {
                     CutterDestination::Project => CutterDestinationRecord::Project,
                     CutterDestination::Alternate => CutterDestinationRecord::Alternate,
+                    CutterDestination::Package(id) => CutterDestinationRecord::Package(id),
                 }),
             },
             S::Tank(s) => Self::Tank {
@@ -776,6 +778,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 destination: destination.map(|destination| match destination {
                     CutterDestinationRecord::Project => CutterDestination::Project,
                     CutterDestinationRecord::Alternate => CutterDestination::Alternate,
+                    CutterDestinationRecord::Package(id) => CutterDestination::Package(id),
                 }),
             }),
             R::Tank {

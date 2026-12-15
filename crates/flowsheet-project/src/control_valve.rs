@@ -5,7 +5,7 @@ use property_packages::{EquilibriumPhase, FlowsheetPackage, SaturationKind};
 use serde::{Deserialize, Serialize};
 use thermo_types::{CalculationError, Phase, ValidityStatus};
 
-use crate::{EngineeringDensityResult, PreparedPackage, Project, ResultSet};
+use crate::{EngineeringDensityResult, PreparedPackageLibrary, Project, ResultSet};
 
 const WATER_REFERENCE_DENSITY_KG_M3: f64 = 999.0;
 const KV_PER_CV: f64 = 0.865;
@@ -168,8 +168,7 @@ pub(crate) fn attach_results(
     results: &mut ResultSet,
     project: &Project,
     calc: &Calculation,
-    package: &PreparedPackage,
-    alternate: Option<&PreparedPackage>,
+    packages: &PreparedPackageLibrary<'_>,
 ) {
     for (&id, basis) in &project.control_valve_sizing {
         if !project
@@ -186,9 +185,7 @@ pub(crate) fn attach_results(
             let connection = project.flowsheet.stream_at(PortRef::new(id, port))?;
             calc.streams.get(&connection.id)
         };
-        let sizing_package = alternate
-            .filter(|_| calc.unit_uses_alternate_package(id))
-            .unwrap_or(package);
+        let sizing_package = packages.for_unit(calc, id);
         result.control_valve_sizing = Some(assess(
             basis,
             stream(0),

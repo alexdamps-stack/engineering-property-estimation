@@ -16,7 +16,11 @@ use crate::reactor_records::{LegacyReactorSpec, ReactionLibraryRecord};
 use crate::records::{
     CellRecord, KindRecord, PressureRecord, SimpleLogicalRecord, SpecRecord, ThermalRecord,
 };
-use crate::{FeedFractions, PackageSelection, PreparedPackage, Provenance};
+use crate::{
+    FeedFractions, PackageId, PackageSelection, PreparedPackage, ProjectPackageLibrary, Provenance,
+    cutter_destination,
+};
+use flowsheet_core::units::simple_logical::CutterDestination;
 
 /// 64-bit FNV-1a digest of a canonical input description. It detects
 /// changes; it is not a cryptographic hash. Stored as 16 hex digits.
@@ -121,18 +125,42 @@ impl Fingerprints {
         feeds: &FeedFractions,
         package: Option<&PreparedPackage>,
     ) -> Self {
-        let alternate_fp = if fs.units().any(|u| u.kind == UnitKind::StreamCutter) {
-            package
-                .and_then(|p| p.cutter_alternate().ok())
-                .map(PreparedPackage::fingerprint)
-        } else {
-            None
-        };
-        Self::compute_with_alternate(
+        Self::compute_with_library(fs, feeds, package, &ProjectPackageLibrary::new())
+    }
+
+    pub fn compute_with_library(
+        fs: &Flowsheet,
+        feeds: &FeedFractions,
+        package: Option<&PreparedPackage>,
+        library: &ProjectPackageLibrary,
+    ) -> Self {
+        let additional = library
+            .iter()
+            .filter_map(|(id, entry)| Some((*id, Self::package(&entry.selection)?)))
+            .collect();
+        Self::compute_with_package_fingerprints(fs, feeds, package, &additional)
+    }
+
+    pub(crate) fn compute_with_package_fingerprints(
+        fs: &Flowsheet,
+        feeds: &FeedFractions,
+        package: Option<&PreparedPackage>,
+        additional: &BTreeMap<PackageId, Fingerprint>,
+    ) -> Self {
+        let alternate = crate::package_library::uses_legacy_cutter_packages(fs)
+            .then(|| {
+                package?
+                    .cutter_alternate()
+                    .ok()
+                    .map(PreparedPackage::fingerprint)
+            })
+            .flatten();
+        Self::compute_with_cutters(
             fs,
             feeds,
             package.map(PreparedPackage::fingerprint),
-            alternate_fp,
+            alternate,
+            additional,
         )
     }
 
@@ -154,14 +182,15 @@ impl Fingerprints {
         feeds: &FeedFractions,
         package_fp: Option<Fingerprint>,
     ) -> Self {
-        Self::compute_with_alternate(fs, feeds, package_fp, None)
+        Self::compute_with_cutters(fs, feeds, package_fp, None, &BTreeMap::new())
     }
 
-    fn compute_with_alternate(
+    fn compute_with_cutters(
         fs: &Flowsheet,
         feeds: &FeedFractions,
         package_fp: Option<Fingerprint>,
         alternate_fp: Option<Fingerprint>,
+        additional: &BTreeMap<PackageId, Fingerprint>,
     ) -> Self {
         let mut units = BTreeMap::new();
         if let Some(pfp) = package_fp {
@@ -170,7 +199,12 @@ impl Fingerprints {
             // repeatedly serialize the same specifications and compositions.
             let mut inputs: BTreeMap<_, _> = fs
                 .units()
-                .map(|u| (u.id, local_inputs(fs, feeds, u.id, alternate_fp)))
+                .map(|u| {
+                    (
+                        u.id,
+                        local_inputs(fs, feeds, u.id, alternate_fp, additional),
+                    )
+                })
                 .collect();
             for u in fs.units() {
                 for (_, target) in SetSpec::writes(u) {
@@ -348,6 +382,7 @@ fn local_inputs(
     feeds: &FeedFractions,
     id: UnitId,
     alternate_fp: Option<Fingerprint>,
+    additional: &BTreeMap<PackageId, Fingerprint>,
 ) -> InputNode {
     let u = fs.unit(id).expect("unit");
     let spec = SpecRecord::from(&u.spec);
@@ -386,7 +421,12 @@ fn local_inputs(
         h.field("batch-sizing-v1")
             .field(&serde_json::to_string(&sizing).expect("batch sizing"));
     }
-    if u.kind == UnitKind::StreamCutter
+    if let Some(CutterDestination::Package(package)) = cutter_destination(&u.spec) {
+        h.field("stream-cutter-package");
+        if let Some(fp) = additional.get(&package) {
+            h.number(fp.0);
+        }
+    } else if u.kind == UnitKind::StreamCutter
         && let Some(fp) = alternate_fp
     {
         h.field("stream-cutter-v1").number(fp.0);

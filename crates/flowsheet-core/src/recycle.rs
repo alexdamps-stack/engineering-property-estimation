@@ -329,9 +329,12 @@ impl Flowsheet {
         options: RecycleOptions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        self.solve_outer(package, None, progress, |trial, progress| {
-            trial.solve_automatic_tears(self, package, feeds, options, progress)
-        })
+        self.solve_outer(
+            package,
+            &crate::PackageLibrary::new(),
+            progress,
+            |trial, progress| trial.solve_automatic_tears(self, package, feeds, options, progress),
+        )
     }
 
     fn solve_automatic_tears(
@@ -535,9 +538,14 @@ impl Flowsheet {
         options: RecycleOptions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        self.solve_outer(package, None, progress, |trial, progress| {
-            trial.solve_with_tears(self, package, feeds, guesses, options, progress)
-        })
+        self.solve_outer(
+            package,
+            &crate::PackageLibrary::new(),
+            progress,
+            |trial, progress| {
+                trial.solve_with_tears(self, package, feeds, guesses, options, progress)
+            },
+        )
     }
 
     fn solve_with_tears(

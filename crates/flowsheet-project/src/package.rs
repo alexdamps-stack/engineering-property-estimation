@@ -331,8 +331,9 @@ impl PackageSelection {
 
 /// A package built from one [`PackageSelection`], with the provenance and
 /// package fingerprint of the results it produces. Prepare it once per
-/// selection with [`PackageSelection::prepare`] and reuse it for every solve
-/// of that selection; [`crate::solve_project`] builds nothing itself.
+/// selection with [`PackageSelection::prepare`] and reuse it across solves
+/// of that selection. Project solves prepare additional library entries
+/// from their stored selections.
 #[derive(Debug, Clone)]
 pub struct PreparedPackage {
     selection: PackageSelection,

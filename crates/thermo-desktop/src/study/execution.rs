@@ -11,8 +11,8 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flowsheet_project::{
-    Fingerprint, Fingerprints, MAX_PROJECT_FILE_BYTES, PreparedPackage, Project, RecycleStudySeed,
-    ResultSet, solve_project, solve_project_with_recycle_seed, write_atomically,
+    Fingerprint, MAX_PROJECT_FILE_BYTES, PreparedPackage, Project, RecycleStudySeed, ResultSet,
+    solve_project, solve_project_with_recycle_seed, write_atomically,
 };
 use serde::de::DeserializeOwned;
 
@@ -331,8 +331,8 @@ pub(super) fn check_selection(selection: &PackageSelection, property: bool) -> R
 }
 
 pub(super) fn fingerprint(project: &Project, package: &PreparedPackage) -> String {
-    Fingerprints::compute_prepared(&project.flowsheet, &project.feeds, Some(package))
-        .with_recycle_solver(project.recycle_solver)
+    project
+        .fingerprints_prepared(Some(package))
         .combined()
         .to_string()
 }

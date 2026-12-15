@@ -12297,6 +12297,103 @@ fn stream_cutter_palette_destination_and_solve() {
 }
 
 #[test]
+fn package_library_add_rename_assign_and_remove() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_core::units::simple_logical::CutterDestination;
+    use flowsheet_project::{PackageChoice, PackageId, PackageSelection, cutter_destination};
+
+    let click = |h: &mut Harness<FlowsheetApp>, role, label: &str| {
+        h.get_by_role_and_label(role, label).click();
+        h.run();
+    };
+    let mut app = FlowsheetApp::default();
+    app.editor_mut()
+        .new_project(PackageSelection::zero_interactions(
+            PackageChoice::PengRobinson,
+            vec!["methane".into()],
+            "Single-component package library UI test",
+        ));
+    let mut h = harness(app, egui::Theme::Light);
+    click(&mut h, Role::Tab, "Properties");
+    select_property_section(&mut h, "Property package");
+    click(&mut h, Role::DisclosureTriangle, "Package library");
+    let model = PackageChoice::PengRobinsonBostonMathias
+        .descriptor()
+        .display_name;
+    for _ in 0..2 {
+        dropdown_trigger(&h, "Add package").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        click(&mut h, Role::ListBoxOption, model);
+    }
+    h.get_by_role_and_label(Role::TextInput, "Package 2 name")
+        .focus();
+    h.run();
+    h.event(Event::Text("Cold side".into()));
+    h.run();
+
+    click(&mut h, Role::Tab, "Flowsheet");
+    h.get_by_label("Stream cutter").scroll_to_me();
+    h.run();
+    h.get_by_label("Stream cutter").click();
+    h.run();
+    let cutter = unit_of_kind(&h, UnitKind::StreamCutter);
+    h.get_by_label("Destination package").click();
+    h.run();
+    h.get_by_label("Cold side (#2)").click();
+    h.run();
+    let ed = h.state().editor();
+    assert_eq!(
+        cutter_destination(&ed.fs.unit(cutter).unwrap().spec),
+        Some(CutterDestination::Package(PackageId(2)))
+    );
+
+    click(&mut h, Role::Tab, "Properties");
+    assert!(
+        h.get_by_label("Remove package 2")
+            .accesskit_node()
+            .is_disabled()
+    );
+    click(&mut h, Role::Button, "Remove package 3");
+    let project = h.state().editor().to_project().unwrap();
+    assert_eq!(project.package_library.len(), 1);
+    assert_eq!(
+        project.package_library[&PackageId(2)].display_name(),
+        "Cold side"
+    );
+    let json = project.to_json().unwrap();
+    assert!(json.contains("\"format_version\": 7"));
+    let reopened = flowsheet_project::Project::from_json(&json).unwrap();
+    assert_eq!(reopened.package_library, project.package_library);
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "package_library_light");
+
+    for theme in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{theme:?}"),
+        )]));
+        let mut app = FlowsheetApp::default().with_saved_workspace_layout(Some(&storage));
+        app.editor_mut().load_project(reopened.clone());
+        let mut themed = harness(app, theme.base());
+        click(&mut themed, Role::Tab, "Properties");
+        select_property_section(&mut themed, "Property package");
+        click(&mut themed, Role::DisclosureTriangle, "Package library");
+        dropdown_trigger(&themed, "Add package");
+        themed.get_by_role_and_label(Role::TextInput, "Package 2 name");
+        assert!(
+            themed
+                .get_by_label("Remove package 2")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+}
+
+#[test]
 fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;

@@ -10,7 +10,7 @@ use flowsheet_core::units::simple_logical::{
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{DefaultSpecField, Flowsheet, PortMedium};
-use flowsheet_project::PackageSelection;
+use flowsheet_project::{PackageSelection, ProjectPackageLibrary};
 
 use super::{
     DefaultFields, choice, count_field, drawn_only_note, note_row, opt_field, spreadsheet,
@@ -24,6 +24,7 @@ pub(super) fn form(
     spec: &mut SimpleLogicalSpec,
     u: UnitDisplay,
     package: Option<&PackageSelection>,
+    library: &ProjectPackageLibrary,
     fs: &Flowsheet,
 ) {
     let kind = spec.kind();
@@ -145,34 +146,42 @@ pub(super) fn form(
             );
         }
         SimpleLogicalSpec::StreamCutter(s) => {
-            let choices = package
-                .filter(|p| p.pseudo_components.is_empty())
-                .and_then(|p| {
-                    p.cutter_alternate_choice()
-                        .map(|alternate| (p.variant, alternate))
-                });
-            if let Some((project, alternate)) = choices {
-                let project = format!("Project ({})", project.descriptor().short_code);
-                let alternate = format!("Alternate ({})", alternate.descriptor().short_code);
+            if let Some(package) = package {
+                let mut choices = vec![(
+                    CutterDestination::Project,
+                    format!("Project ({})", package.variant.descriptor().short_code),
+                )];
+                // Preserve the implicit choice in a legacy drawing or while
+                // the cutter still refers to the reserved legacy entry.
+                if (library.is_empty() || s.destination == Some(CutterDestination::Alternate))
+                    && package.pseudo_components.is_empty()
+                    && let Some(alternate) = package.cutter_alternate_choice()
+                {
+                    choices.push((
+                        CutterDestination::Alternate,
+                        format!("Alternate ({})", alternate.descriptor().short_code),
+                    ));
+                }
+                choices.extend(library.iter().map(|(&id, entry)| {
+                    (
+                        CutterDestination::Package(id),
+                        format!("{} (#{})", entry.display_name(), id.0),
+                    )
+                }));
                 let text = match s.destination {
-                    Some(CutterDestination::Project) => &project,
-                    Some(CutterDestination::Alternate) => &alternate,
+                    Some(destination) => choices
+                        .iter()
+                        .find(|(id, _)| *id == destination)
+                        .map_or("Package unavailable", |(_, name)| name.as_str()),
                     None => "Choose a destination",
                 };
                 let label = ui.label("Destination package");
                 ComboBox::from_id_salt("cutter_destination")
                     .selected_text(text)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut s.destination,
-                            Some(CutterDestination::Project),
-                            project,
-                        );
-                        ui.selectable_value(
-                            &mut s.destination,
-                            Some(CutterDestination::Alternate),
-                            alternate,
-                        );
+                        for (destination, name) in &choices {
+                            ui.selectable_value(&mut s.destination, Some(*destination), name);
+                        }
                     })
                     .response
                     .labelled_by(label.id);
