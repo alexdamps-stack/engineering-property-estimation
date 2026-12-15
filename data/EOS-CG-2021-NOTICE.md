@@ -27,7 +27,15 @@ pinned repository. It supplies pressure and residual Helmholtz energy for 36
 fixed-density points.
 [Reference dataset](https://github.com/ThermoPhase-FCSRG/torch-flash/blob/a65b099b891df2c8f315cfbfc57ba820d6d4ca0f/tests/data/eoscg2021_co2_h2_teqp_reference.csv)
 
-The flowsheet package evaluates mechanically admissible gas roots at 330–350 K
+The [Pure-Refrigerant package](../docs/refrigerants-status.md) reuses the
+pure CO₂ and [ammonia](https://doi.org/10.1063/5.0128269) coefficients
+with their source gas constants. The rounded liquid and vapor density
+estimates in `thermo-data/src/refrigerant.rs` are numerical outputs of
+[CoolProp 8.1.0 HEOS](https://coolprop.org/) used to initialize the solve.
+The [CoolProp license](https://github.com/CoolProp/CoolProp/blob/master/LICENSE)
+applies to the reference tool.
+
+The EOS-CG-2021 flowsheet package evaluates mechanically admissible gas roots at 330–350 K
 and 0.1–2 MPa. Some mixtures have no gas root in that range. Enthalpy and
 entropy retain the embedded pure-fluid offsets. Condensable mixtures can
 return metastable states. Phase equilibrium and transport are unavailable.

@@ -1,0 +1,314 @@
+{
+  "source": "CoolProp 8.1.0 HEOS",
+  "generator_and_inputs_sha256": "bb01b8cf93b93a3ab10a0879b2cd00cde81ac50f723b860d88943873006548fd",
+  "fluid_sha256": {
+    "CarbonDioxide": "c47777c17312274f36d7f18f9876c7499f085a4502c11e0baa2f60143b0766ff",
+    "Ammonia": "1bea2bdfd4d398b63f053eec815cb8064bcd5e472d5301b1b1b327e84b822011"
+  },
+  "saturation": [
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 220,
+      "pressure_pa": 599130.4490108885,
+      "density_kg_m3": [
+        1166.139765998745,
+        15.81742023012043
+      ],
+      "cp_j_mol_k": [
+        86.3378292356138,
+        40.94340306235698
+      ],
+      "latent_j_mol": 15179.407513106471
+    },
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 223.15,
+      "pressure_pa": 682341.6147571987,
+      "density_kg_m3": [
+        1154.5609810175258,
+        17.924828811780916
+      ],
+      "cp_j_mol_k": [
+        86.75057283170977,
+        41.89488659370706
+      ],
+      "latent_j_mol": 14951.573211227535
+    },
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 243.15,
+      "pressure_pa": 1427761.692903132,
+      "density_kg_m3": [
+        1075.7317893133677,
+        37.098073885411324
+      ],
+      "cp_j_mol_k": [
+        91.23509236493271,
+        50.197414806758864
+      ],
+      "latent_j_mol": 13356.216248792582
+    },
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 273.15,
+      "pressure_pa": 3485140.757663161,
+      "density_kg_m3": [
+        927.4319518916808,
+        97.64733683593397
+      ],
+      "cp_j_mol_k": [
+        111.88656520690861,
+        82.06751364798085
+      ],
+      "latent_j_mol": 10161.569743606684
+    },
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 298.15,
+      "pressure_pa": 6434244.25064042,
+      "density_kg_m3": [
+        710.5023752309454,
+        242.73242293657532
+      ],
+      "cp_j_mol_k": [
+        284.62817123192,
+        361.42255416791966
+      ],
+      "latent_j_mol": 5265.543608975793
+    },
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 303.15,
+      "pressure_pa": 7213687.382731153,
+      "density_kg_m3": [
+        593.3130474362594,
+        345.10231451342935
+      ],
+      "cp_j_mol_k": [
+        1555.2376683965888,
+        2456.703800273774
+      ],
+      "latent_j_mol": 2665.9135675295693
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 220,
+      "pressure_pa": 33730.545827683745,
+      "density_kg_m3": [
+        705.4578305918952,
+        0.31840371470508616
+      ],
+      "cp_j_mol_k": [
+        74.76072820823653,
+        36.3988978673296
+      ],
+      "latent_j_mol": 24283.119097310173
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 233.15,
+      "pressure_pa": 71633.27336056289,
+      "density_kg_m3": [
+        689.7832866419429,
+        0.6435987579022849
+      ],
+      "cp_j_mol_k": [
+        75.6156912921621,
+        38.02572860667771
+      ],
+      "latent_j_mol": 23658.690724465
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 263.15,
+      "pressure_pa": 290639.5163892964,
+      "density_kg_m3": [
+        652.0140983939069,
+        2.3907144764540806
+      ],
+      "cp_j_mol_k": [
+        77.66559376270828,
+        43.50099738535676
+      ],
+      "latent_j_mol": 22075.171207149462
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 298.15,
+      "pressure_pa": 1002694.9730931909,
+      "density_kg_m3": [
+        602.9600079163766,
+        7.800924650656286
+      ],
+      "cp_j_mol_k": [
+        81.40665365121484,
+        53.62145948746066
+      ],
+      "latent_j_mol": 19854.454134029987
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 326.15,
+      "pressure_pa": 2196011.178609044,
+      "density_kg_m3": [
+        557.8062885068678,
+        17.076938999471373
+      ],
+      "cp_j_mol_k": [
+        87.13198480308166,
+        66.99498889309436
+      ],
+      "latent_j_mol": 17635.261605597683
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 363.15,
+      "pressure_pa": 5116415.04052537,
+      "density_kg_m3": [
+        482.8484407022316,
+        43.4929587545681
+      ],
+      "cp_j_mol_k": [
+        106.42171058242789,
+        107.58096774008551
+      ],
+      "latent_j_mol": 13635.772443007101
+    }
+  ],
+  "single_phase": [
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 230,
+      "pressure_pa": 2000000.0,
+      "density_kg_m3": 1131.6379762708236,
+      "enthalpy_j_mol": 4698.9810142245415,
+      "entropy_j_mol_k": 27.960963229665552,
+      "cp_j_mol_k": 87.39645826519723,
+      "cv_j_mol_k": 42.15970388721601,
+      "speed_m_s": 886.5919760765357
+    },
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 280,
+      "pressure_pa": 2000000.0,
+      "density_kg_m3": 43.77195483559246,
+      "enthalpy_j_mol": 20573.35149869672,
+      "entropy_j_mol_k": 90.70913484326425,
+      "cp_j_mol_k": 47.34361011986591,
+      "cv_j_mol_k": 31.468504360286918,
+      "speed_m_s": 241.45281676082374
+    },
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 308.15,
+      "pressure_pa": 7600000.0,
+      "density_kg_m3": 288.4380097188084,
+      "enthalpy_j_mol": 17262.39210376947,
+      "entropy_j_mol_k": 71.6499694146223,
+      "cp_j_mol_k": 319.0020918328946,
+      "cv_j_mol_k": 49.00296110378324,
+      "speed_m_s": 196.16090861934305
+    },
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 308.15,
+      "pressure_pa": 9000000.0,
+      "density_kg_m3": 662.1304610932093,
+      "enthalpy_j_mol": 13160.817070135116,
+      "entropy_j_mol_k": 57.92482332270295,
+      "cp_j_mol_k": 250.6996713029894,
+      "cv_j_mol_k": 45.87757293766016,
+      "speed_m_s": 275.65026789375884
+    },
+    {
+      "component": "carbon-dioxide",
+      "temperature_k": 480,
+      "pressure_pa": 14000000.0,
+      "density_kg_m3": 171.92822294450949,
+      "enthalpy_j_mol": 27579.336234661798,
+      "entropy_j_mol_k": 95.34730339443074,
+      "cp_j_mol_k": 55.12580840440884,
+      "cv_j_mol_k": 37.83846901285019,
+      "speed_m_s": 331.26338838877933
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 233.15,
+      "pressure_pa": 1000000.0,
+      "density_kg_m3": 690.2261770288658,
+      "enthalpy_j_mol": 2817.0718065244077,
+      "entropy_j_mol_k": 13.06060867878612,
+      "cp_j_mol_k": 75.56016104531741,
+      "cv_j_mol_k": 50.03460650036396,
+      "speed_m_s": 1781.5035127953784
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 298.15,
+      "pressure_pa": 1550000.0,
+      "density_kg_m3": 603.4844857345946,
+      "enthalpy_j_mol": 7891.891375177364,
+      "entropy_j_mol_k": 32.17849183757686,
+      "cp_j_mol_k": 81.28525035336065,
+      "cv_j_mol_k": 47.34966024679189,
+      "speed_m_s": 1340.9811789823882
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 268.15,
+      "pressure_pa": 290000,
+      "density_kg_m3": 2.3294959430887965,
+      "enthalpy_j_mol": 27396.123772449922,
+      "entropy_j_mol_k": 107.08018997361305,
+      "cp_j_mol_k": 42.569917910110874,
+      "cv_j_mol_k": 31.04935656507352,
+      "speed_m_s": 402.24628063828266
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 425,
+      "pressure_pa": 1550000.0,
+      "density_kg_m3": 7.81188423317905,
+      "enthalpy_j_mol": 33111.91179644389,
+      "entropy_j_mol_k": 110.51195623152299,
+      "cp_j_mol_k": 43.081508432613276,
+      "cv_j_mol_k": 32.63654270078328,
+      "speed_m_s": 500.1697731379058
+    },
+    {
+      "component": "ammonia",
+      "temperature_k": 480,
+      "pressure_pa": 5000000.0,
+      "density_kg_m3": 23.489169394857402,
+      "enthalpy_j_mol": 34515.208227210496,
+      "entropy_j_mol_k": 104.52270739068149,
+      "cp_j_mol_k": 49.19758487382486,
+      "cv_j_mol_k": 35.7098536283695,
+      "speed_m_s": 515.1475607138158
+    }
+  ],
+  "cycles": [
+    {
+      "component": "carbon-dioxide",
+      "suction_k": 258.64735829812287,
+      "low_pa": 2000000.0,
+      "high_pa": 9000000.0,
+      "discharge_k": 391.41939722687073,
+      "valve_quality": 0.5101551204749721,
+      "power_w": 93889.85009655783,
+      "cooling_w": 144116.78081596596,
+      "cop": 1.5349559155516166
+    },
+    {
+      "component": "ammonia",
+      "suction_k": 268.0958456792386,
+      "low_pa": 290000,
+      "high_pa": 1550000,
+      "discharge_k": 425.74472778124806,
+      "valve_quality": 0.16362165170036208,
+      "power_w": 337639.48975524557,
+      "cooling_w": 1096906.072788536,
+      "cop": 3.2487493497389237
+    }
+  ]
+}

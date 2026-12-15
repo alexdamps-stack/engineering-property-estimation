@@ -17,7 +17,7 @@ use thermo_types::{ComponentId, Composition, CompositionBasis, DataMetadata, Nor
 
 use crate::{
     AminePackage, CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage,
-    KclBrinePackage, NrtlPackage,
+    KclBrinePackage, NrtlPackage, RefrigerantPackage,
 };
 
 /// Property model available to the Engineering Tools applications.
@@ -44,10 +44,12 @@ pub enum PackageChoice {
     /// Experimental aqueous MEA equilibrium CO₂ partial-pressure estimate.
     #[serde(rename = "Amine")]
     Amine,
+    #[serde(rename = "Pure-Refrigerant")]
+    Refrigerant,
 }
 
 impl PackageChoice {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::PengRobinsonBostonMathias,
         Self::PengRobinson,
         Self::SoaveRedlichKwong,
@@ -57,6 +59,7 @@ impl PackageChoice {
         Self::AqueousHenryIdealGas,
         Self::KclBrine,
         Self::Amine,
+        Self::Refrigerant,
     ];
 
     /// Historical label used by engine diagnostics and provenance.
@@ -74,6 +77,7 @@ impl PackageChoice {
             Self::AqueousHenryIdealGas => HENRY_TEMPERATURE_RANGE_K,
             Self::KclBrine => KclBrinePackage::TEMPERATURE_RANGE_K,
             Self::Amine => AminePackage::TEMPERATURE_RANGE_K,
+            Self::Refrigerant => RefrigerantPackage::TEMPERATURE_RANGE_K,
             _ => CUBIC_TEMPERATURE_RANGE_K,
         }
     }
@@ -88,6 +92,7 @@ impl PackageChoice {
             | Self::NrtlIdealGas
             | Self::AqueousHenryIdealGas
             | Self::KclBrine
+            | Self::Refrigerant
             | Self::Amine => None,
         }
     }
@@ -255,6 +260,18 @@ impl PackageInput<'_> {
                     "{} uses embedded interactions. Clear the cubic matrix and source.",
                     self.variant.label()
                 )));
+            }
+            if self.variant == PackageChoice::Refrigerant {
+                let model =
+                    RefrigerantPackage::new(self.components, [lo, hi]).map_err(|e| package(&e))?;
+                let provenance = PackageMetadata {
+                    model: RefrigerantPackage::LABEL.into(),
+                    model_version: RefrigerantPackage::VERSION.into(),
+                    data: model.data().identifier,
+                    data_version: RefrigerantPackage::DATA_VERSION.into(),
+                    caloric_reference: Some(model.reference().identifier),
+                };
+                return Ok((Arc::new(model), provenance));
             }
             if self.variant == PackageChoice::EosCg2021 {
                 let model = EosCgPackage::new(self.components.to_vec(), [lo, hi])

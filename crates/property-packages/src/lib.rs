@@ -17,6 +17,8 @@ mod kcl_brine;
 pub use kcl_brine::KclBrinePackage;
 mod flowsheet;
 pub use flowsheet::{FlowsheetPackage, GergPackage, MultiphaseEquilibrium, NrtlPackage, PhaseRole};
+mod refrigerant;
+pub use refrigerant::RefrigerantPackage;
 mod selection;
 pub mod utility;
 pub use selection::{

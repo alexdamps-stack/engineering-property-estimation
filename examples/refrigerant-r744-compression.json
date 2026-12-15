@@ -1,0 +1,13 @@
+{
+  "id": "r744-compression",
+  "model": "Pure-Refrigerant",
+  "components": [
+    "carbon-dioxide"
+  ],
+  "mole_fractions": [
+    1
+  ],
+  "calculation": "ps-flash",
+  "pressure_Pa": 9000000,
+  "entropy_J_per_mol_K": 86.7307468203825
+}

@@ -1,0 +1,14 @@
+{
+  "id": "r717-liquid",
+  "model": "Pure-Refrigerant",
+  "components": [
+    "ammonia"
+  ],
+  "mole_fractions": [
+    1
+  ],
+  "calculation": "homogeneous",
+  "temperature_K": 308.15,
+  "pressure_Pa": 1550000,
+  "root": "liquid"
+}

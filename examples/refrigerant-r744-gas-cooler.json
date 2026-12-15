@@ -1,0 +1,13 @@
+{
+  "id": "r744-gas-cooler",
+  "model": "Pure-Refrigerant",
+  "components": [
+    "carbon-dioxide"
+  ],
+  "mole_fractions": [
+    1
+  ],
+  "calculation": "tp-flash",
+  "temperature_K": 308.15,
+  "pressure_Pa": 9000000
+}

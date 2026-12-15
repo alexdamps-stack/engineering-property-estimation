@@ -15,6 +15,11 @@ feasible in steady state* (with the reason).
 
 ## Rotating
 
+The [pure refrigerant cycles](refrigerants-status.md) exercise compressor
+PS and PH flashes, high-side heat rejection, isenthalpic expansion into
+two phases and evaporator duty. The R744 cycle includes a supercritical
+gas cooler outlet. R717 condenses before throttling.
+
 | Kind | Issue | Status | Specification | Validation / reference | Notes |
 |---|---|---|---|---|---|
 | Pressure–entropy flash | A14, #226 | calculated | Overall mole fractions, absolute pressure, molar entropy on the package caloric reference | Cubic: 28 matched PR/PR-BM states in `validation/rotating/ps-v1.json` (`thermo-solvers/tests/ps.rs`). NRTL-IG and GERG-2008: TP→PS round trips and pure entropy lever rule against `nrtl-v1.json` and `gerg-equilibrium-v1.json` (`property-packages/tests/operations.rs`). EOS-CG-2021: gas-branch TP→PS round trips. | Available through `FlowsheetPackage::ps` for every package. |

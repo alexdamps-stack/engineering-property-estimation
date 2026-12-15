@@ -52,7 +52,13 @@ impl CatalogEntry {
             .and_then(Component::source_name)
             .unwrap_or_default();
         let rendered = formula_subscripts(formula);
-        let search = format!("{name} {formula} {rendered} {id} {source} {alias}").to_lowercase();
+        let refrigerant = match id.as_str() {
+            "carbon-dioxide" => "r744 r-744 co₂",
+            "ammonia" => "r717 r-717 nh₃",
+            _ => "",
+        };
+        let search = format!("{name} {formula} {rendered} {id} {source} {alias} {refrigerant}")
+            .to_lowercase();
         Self {
             id,
             name,
@@ -214,6 +220,20 @@ impl ComponentPicker {
             true
         } else {
             false
+        }
+    }
+}
+
+#[test]
+fn refrigerant_designations_find_the_builtin_fluids() {
+    let picker = ComponentPicker::new(Vec::new()).unwrap();
+    for (id, names) in [
+        ("carbon-dioxide", ["r744", "r-744", "co₂"]),
+        ("ammonia", ["r717", "r-717", "nh₃"]),
+    ] {
+        let entry = picker.database.iter().find(|row| row.id == id).unwrap();
+        for name in names {
+            assert!(entry.search.contains(name));
         }
     }
 }

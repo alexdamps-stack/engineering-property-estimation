@@ -12,7 +12,11 @@ def main():
     registered = [row["fixture"] for row in registry["reference_sets"]]
     assert len(registered) == len(set(registered)), "duplicate registry rows"
     # Every committed reference fixture must be registered with its budgets.
-    committed = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "validation/fixtures").glob("*.json"))
+    committed = sorted(
+        p.relative_to(ROOT).as_posix()
+        for directory in ("validation/fixtures", "validation/refrigerants")
+        for p in (ROOT / directory).glob("*.json")
+    )
     assert sorted(registered) == committed, ("unregistered or missing fixtures", sorted(set(committed) ^ set(registered)))
     for row in registry["reference_sets"]:
         fixture = json.loads((ROOT / row["fixture"]).read_text())

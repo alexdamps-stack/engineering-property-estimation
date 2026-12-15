@@ -1,0 +1,13 @@
+{
+  "id": "r744-valve",
+  "model": "Pure-Refrigerant",
+  "components": [
+    "carbon-dioxide"
+  ],
+  "mole_fractions": [
+    1
+  ],
+  "calculation": "ph-flash",
+  "pressure_Pa": 2000000,
+  "enthalpy_J_per_mol": 13160.817070135116
+}

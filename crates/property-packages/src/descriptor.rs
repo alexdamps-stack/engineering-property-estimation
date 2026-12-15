@@ -10,7 +10,8 @@ use crate::reactive_analysis::ReactiveModel;
 
 use crate::{
     AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage,
-    KclBrinePackage, NrtlPackage, PackageBuildError, PackageChoice, available_components,
+    KclBrinePackage, NrtlPackage, PackageBuildError, PackageChoice, RefrigerantPackage,
+    available_components,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +57,7 @@ pub struct PackageCapabilities {
 #[derive(Debug, Clone, Copy)]
 pub struct PackageEnvelope {
     pub temperature_k: [f64; 2],
-    /// Absolute pressure. Absent when pressure is not an operating input.
+    /// Absolute pressure when one common continuous interval applies.
     pub pressure_pa: Option<[f64; 2]>,
 }
 
@@ -66,6 +67,8 @@ pub enum RosterRule {
     CubicCatalog,
     /// Any nonempty subset of the listed components.
     Subset(&'static [&'static str]),
+    /// Exactly one pure fluid from the list.
+    Single(&'static [&'static str]),
     /// Exactly these components, in any order.
     Exact(&'static [&'static str]),
     /// Includes the required components, with any others from the data catalog.
@@ -80,6 +83,7 @@ impl RosterRule {
     /// component catalog separately when validating an arbitrary roster.
     pub fn meets_requirements(self, components: &[String]) -> bool {
         let required = match self {
+            Self::Single(ids) => return matches!(components, [id] if ids.contains(&id.as_str())),
             Self::Exact(required) if required.len() == components.len() => required,
             Self::Exact(_) => return false,
             Self::Requires { required, .. } => required,
@@ -91,7 +95,9 @@ impl RosterRule {
     pub(crate) fn available_components(self) -> Result<Vec<String>, PackageBuildError> {
         match self {
             Self::CubicCatalog => available_components(),
-            Self::Subset(ids) | Self::Exact(ids) => Ok(ids.iter().map(|id| (*id).into()).collect()),
+            Self::Single(ids) | Self::Subset(ids) | Self::Exact(ids) => {
+                Ok(ids.iter().map(|id| (*id).into()).collect())
+            }
             Self::Requires { supported, .. } => supported(),
         }
     }
@@ -328,6 +334,31 @@ impl PackageChoice {
                 analysis_only: None,
                 legacy_label: None,
             },
+            Self::Refrigerant => &PackageDescriptor {
+                display_name: "Pure refrigerant (R744 or R717)",
+                short_code: RefrigerantPackage::LABEL,
+                family: ReferenceEos,
+                maturity: Experimental,
+                capabilities: PackageCapabilities {
+                    transport: false,
+                    ..FLASH
+                },
+                envelope: PackageEnvelope {
+                    temperature_k: RefrigerantPackage::TEMPERATURE_RANGE_K,
+                    // Disjoint pressure bands depend on the selected fluid.
+                    pressure_pa: None,
+                },
+                roster_rule: RosterRule::Single(&RefrigerantPackage::COMPONENTS),
+                roster_message: RefrigerantPackage::ROSTER_REQUIREMENT,
+                limitations: RefrigerantPackage::SCOPE,
+                embedded_data: "Span–Wagner CO₂ or Gao et al. NH₃ pure-fluid data",
+                interactions: InteractionData::None,
+                reference_details: None,
+                component_roles: None,
+                solvent_envelope: None,
+                analysis_only: None,
+                legacy_label: None,
+            },
             Self::EosCg2021 => &PackageDescriptor {
                 display_name: "Gas mixtures",
                 short_code: "EOS-CG-2021",
@@ -515,7 +546,7 @@ mod tests {
                 PackageChoice::NrtlIdealGas => Some(ACTIVITY_PRESSURE_RANGE_PA),
                 PackageChoice::AqueousHenryIdealGas => Some(HENRY_PRESSURE_RANGE_PA),
                 PackageChoice::KclBrine => Some(KclBrinePackage::PRESSURE_RANGE_PA),
-                PackageChoice::Amine => None,
+                PackageChoice::Amine | PackageChoice::Refrigerant => None,
             };
             if let Some(limit) = pressure_limit {
                 assert_within(d.envelope.pressure_pa.unwrap(), limit, choice);
@@ -525,7 +556,15 @@ mod tests {
             assert!(!d.capabilities.flowsheet_solve || (d.capabilities.tp && d.capabilities.ph));
             let supported = d.roster_rule.available_components().unwrap();
             assert!(!supported.is_empty());
-            assert!(d.roster_rule.meets_requirements(&supported), "{choice:?}");
+            if matches!(d.roster_rule, RosterRule::Single(_)) {
+                assert!(!d.roster_rule.meets_requirements(&[]));
+                assert!(!d.roster_rule.meets_requirements(&supported));
+                for id in &supported {
+                    assert!(d.roster_rule.meets_requirements(std::slice::from_ref(id)));
+                }
+            } else {
+                assert!(d.roster_rule.meets_requirements(&supported), "{choice:?}");
+            }
             if let Some(roles) = d.component_roles {
                 for id in supported {
                     assert!(roles.role(&id).is_some(), "{choice:?} {id}");

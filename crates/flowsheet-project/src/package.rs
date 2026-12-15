@@ -147,8 +147,10 @@ impl PackageSelection {
             ));
         }
         let descriptor = variant.descriptor();
-        if matches!(descriptor.roster_rule, RosterRule::Exact(_))
-            && !descriptor.roster_rule.meets_requirements(&self.components)
+        if matches!(
+            descriptor.roster_rule,
+            RosterRule::Exact(_) | RosterRule::Single(_)
+        ) && !descriptor.roster_rule.meets_requirements(&self.components)
         {
             return Some(descriptor.roster_message.into());
         }
