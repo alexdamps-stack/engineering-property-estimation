@@ -296,12 +296,12 @@ pub fn run_acceptance(dir: &Path) -> Result<AcceptanceReport, String> {
     steps.push("cancellation after two units returns no result".into());
 
     // 7. Unknown format versions are rejected.
-    let current = format!("\"format_version\": {}", crate::FORMAT_VERSION);
     let next = crate::FORMAT_VERSION + 1;
-    let newer = saved.replacen(&current, &format!("\"format_version\": {next}"), 1);
+    let mut newer: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    newer["format_version"] = next.into();
     check(
         matches!(
-            crate::Project::from_json(&newer),
+            crate::Project::from_json(&newer.to_string()),
             Err(ProjectError::UnsupportedVersion(Some(v))) if v == next
         ),
         "a newer format version is rejected",

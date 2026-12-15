@@ -17,8 +17,15 @@ pub(in crate::app) struct CommandDialog {
     closing: bool,
 }
 
+#[derive(Clone, Copy)]
+enum RenameTarget {
+    Item(Selection),
+    Subflowsheet(u64),
+}
+
 enum Content {
-    Rename { target: Selection, name: String },
+    Rename { target: RenameTarget, name: String },
+    AddToSubflowsheet,
     Delete { count: usize, streams: Vec<String> },
     Shortcuts,
     Units,
@@ -36,6 +43,15 @@ impl CommandDialog {
     }
 
     pub(super) fn rename(ed: &Editor, return_focus: Option<Id>) -> Option<Self> {
+        if let Some(window) = ed.selected_window() {
+            return Some(Self::new(
+                Content::Rename {
+                    target: RenameTarget::Subflowsheet(window.tag),
+                    name: window.name.clone().unwrap_or_default(),
+                },
+                return_focus,
+            ));
+        }
         let target = ed.selection?;
         let name = match target {
             Selection::Unit(id) => &ed.fs.unit(id)?.name,
@@ -43,11 +59,15 @@ impl CommandDialog {
         };
         Some(Self::new(
             Content::Rename {
-                target,
+                target: RenameTarget::Item(target),
                 name: name.clone(),
             },
             return_focus,
         ))
+    }
+
+    pub(super) fn add_to_subflowsheet(return_focus: Option<Id>) -> Self {
+        Self::new(Content::AddToSubflowsheet, return_focus)
     }
 
     pub(super) fn delete(ed: &Editor, return_focus: Option<Id>) -> Option<Self> {
@@ -99,7 +119,12 @@ impl CommandDialog {
             return true;
         }
         let title = match self.content {
+            Content::Rename {
+                target: RenameTarget::Subflowsheet(_),
+                ..
+            } => "Rename sub-flowsheet",
             Content::Rename { .. } => "Rename tag",
+            Content::AddToSubflowsheet => "Add to sub-flowsheet",
             Content::Delete { .. } => "Delete selection",
             Content::Shortcuts => "Keyboard shortcuts",
             Content::Units => "Units and conventions",
@@ -115,6 +140,27 @@ impl CommandDialog {
             let entering = !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
             match &mut self.content {
                 Content::Rename { target, name } => return rename(ui, ed, *target, name, entering),
+                Content::AddToSubflowsheet => {
+                    let mut destination = None;
+                    egui::ScrollArea::vertical()
+                        .max_height((ctx.content_rect().height() * 0.5).max(40.0))
+                        .show(ui, |ui| {
+                            for (row, (index, window)) in ed.window_destinations().enumerate() {
+                                let button = ui.button(window.title());
+                                if entering && row == 0 {
+                                    button.request_focus();
+                                }
+                                if button.clicked() {
+                                    destination = Some(index);
+                                }
+                            }
+                        });
+                    if let Some(index) = destination {
+                        ed.add_to_window(index);
+                        return true;
+                    }
+                    return ui.button("Cancel").clicked();
+                }
                 Content::Delete { count, streams } => {
                     if *count == 1 {
                         ui.label("Delete the selected unit?");
@@ -202,11 +248,14 @@ fn units(ui: &mut Ui) {
 fn rename(
     ui: &mut Ui,
     ed: &mut Editor,
-    target: Selection,
+    target: RenameTarget,
     name: &mut String,
     entering: bool,
 ) -> bool {
-    let label = ui.label("Tag");
+    let label = ui.label(match target {
+        RenameTarget::Item(_) => "Tag",
+        RenameTarget::Subflowsheet(_) => "Name (optional)",
+    });
     let mut field = TextEdit::singleline(name).show(ui);
     field.response.response = field.response.response.labelled_by(label.id);
     if entering {
@@ -218,7 +267,10 @@ fn rename(
         field.state.store(ui.ctx(), field.response.id);
     }
     let enter = field.response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-    let validation = Editor::validated_tag(name);
+    let validation = match target {
+        RenameTarget::Item(_) => Editor::validated_tag(name),
+        RenameTarget::Subflowsheet(_) => Ok(name.trim()),
+    };
     if let Err(message) = validation {
         crate::panels::tag_error(ui, field.response.id, message);
         if enter {
@@ -231,7 +283,15 @@ fn rename(
             (save.clicked(), ui.button("Cancel").clicked())
         })
         .inner;
-    cancel || ((save || enter) && ed.rename(target, name).is_ok())
+    cancel
+        || ((save || enter)
+            && match target {
+                RenameTarget::Item(item) => ed.rename(item, name).is_ok(),
+                RenameTarget::Subflowsheet(tag) => {
+                    ed.rename_window(tag, name);
+                    true
+                }
+            })
 }
 
 fn about(ui: &mut Ui, ed: &mut Editor) {

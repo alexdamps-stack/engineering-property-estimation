@@ -1515,6 +1515,8 @@ impl FlowsheetApp {
                             rows(ui, &[EditModuleSource]);
                         } else {
                             rows(ui, &[Equipment, OpenModelBuilder]);
+                            ui.separator();
+                            rows(ui, &commands::SUBFLOWSHEET_COMMANDS);
                         }
                     }
                     Menu::Tools => {
