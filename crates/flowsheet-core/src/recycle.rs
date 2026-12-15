@@ -124,6 +124,8 @@ pub struct RecycleConvergence {
     pub before_acceleration: bool,
     /// A reduced material prediction passed full verification.
     pub reduced_start: bool,
+    /// An attempted coupled separator prediction was discarded before closure.
+    pub separator_recovery: bool,
     /// The update that supplied the final accepted tear inputs.
     pub solver: RecycleSolver,
     /// Methods retried after an unsuccessful acceleration, in retry order.
@@ -684,6 +686,7 @@ impl Flowsheet {
         let pass_order = if deferred.is_empty() { &order } else { &active };
         let mut cache = (!invariant.is_empty()).then(|| RecyclePassCache::new(invariant.clone()));
         let mut prediction = None;
+        let mut separator_attempt = None;
         let mut warm_starts = WarmStarts::new();
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
@@ -805,6 +808,11 @@ impl Flowsheet {
                             tear_residuals: residuals,
                             requested,
                             reduced_start: candidate.is_some(),
+                            separator_recovery: separator_attempt.is_some_and(
+                                |attempt: crate::SeparatorPrediction| {
+                                    !attempt.supplied_seed || candidate.is_none()
+                                },
+                            ),
                             before_acceleration: candidate.is_none()
                                 && requested != RecycleSolver::DirectSubstitution
                                 && !acceleration_started,
@@ -848,6 +856,7 @@ impl Flowsheet {
                     &report,
                     options.tolerance,
                     &mut progress,
+                    &mut separator_attempt,
                 )?;
             }
             if let Some(retry) = broyden_retry.take() {

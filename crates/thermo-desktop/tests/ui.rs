@@ -20987,6 +20987,23 @@ fn copied_messages_keep_recycle_currency_and_filter_visible_rows() {
     assert!(current.contains("Information\tCurrent\tRecycle converged"));
     assert!(current.contains("Material balance prediction verified before Wegstein updates."));
     assert!(current.contains(&format!("Warning\tCurrent\t{origin}")));
+    assert!(h.query_by_label("Automatic solver recovery").is_none());
+    h.state_mut()
+        .editor_mut()
+        .results
+        .as_mut()
+        .unwrap()
+        .recycle
+        .as_mut()
+        .unwrap()
+        .separator_recovery = true;
+    h.run();
+    let detail = "The standard flash calculation supplied one.";
+    assert!(h.query_by_label_contains(detail).is_none());
+    assert!(copy(&mut h).contains(detail));
+    h.get_by_label("Automatic solver recovery").click();
+    h.run();
+    h.get_by_label_contains(detail);
     let ed = h.state_mut().editor_mut();
     let mut spec = ed.fs.unit(id).unwrap().spec.clone();
     if let UnitSpec::Feed {
@@ -21000,6 +21017,8 @@ fn copied_messages_keep_recycle_currency_and_filter_visible_rows() {
     h.get_by_label_contains("Stale (recalculate) · Recycle result");
     let stale = copy(&mut h);
     assert!(stale.contains("Information\tStale (recalculate)\tRecycle result"));
+    assert!(!stale.contains("Automatic solver recovery"));
+    assert!(h.query_by_label("Automatic solver recovery").is_none());
     assert!(stale.contains(&format!("Warning\tStale (recalculate)\t{origin}")));
     h.get_by_label("Warnings").click();
     h.run();

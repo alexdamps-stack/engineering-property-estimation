@@ -234,6 +234,7 @@ impl RecycleRun<'_> {
         first: &Calculation,
         tolerance: f64,
         progress: &mut impl FnMut(SolveProgress) -> ControlFlow<()>,
+        separator_attempt: &mut Option<crate::SeparatorPrediction>,
     ) -> Result<Option<Tears>, SolveError> {
         let Some(plan) = self.plan(ids, invariant, first) else {
             return Ok(None);
@@ -260,7 +261,7 @@ impl RecycleRun<'_> {
             .iter()
             .any(|(_, op)| matches!(op, Transfer::Vapor(..)))
         {
-            plan.reduced_flash(tolerance, &mut check)
+            plan.reduced_flash(tolerance, &mut check, separator_attempt)
         } else {
             Ok(plan.linear().and_then(|rates| plan.reconstruct(&rates)))
         }
@@ -485,6 +486,7 @@ impl Plan<'_> {
         mut self,
         tol: f64,
         check: &mut impl FnMut() -> Result<(), SolveError>,
+        separator_attempt: &mut Option<crate::SeparatorPrediction>,
     ) -> Result<Option<Tears>, SolveError> {
         let base = self.initial();
         let mut factor = self.frozen_split_factor();
@@ -494,7 +496,7 @@ impl Plan<'_> {
             .and_then(|f| f.solve(base.clone()))
             .filter(|v| physical(v))
             .unwrap_or_else(|| base.clone());
-        if let Some(seed) = self.simultaneous(&rates, tol, check)? {
+        if let Some(seed) = self.simultaneous(&rates, tol, check, separator_attempt)? {
             return Ok(Some(seed));
         }
         let mut previous = f64::INFINITY;

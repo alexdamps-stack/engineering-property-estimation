@@ -25,6 +25,7 @@ pub(crate) struct Message {
     status: ItemStatus,
     currency: Option<Currency>,
     pub(crate) text: String,
+    recovery: Option<&'static str>,
     tears: Vec<(StreamId, String, bool)>,
 }
 
@@ -230,12 +231,16 @@ pub(crate) fn messages_tsv(items: &[Message], filter: MessageFilter) -> String {
             Some(Currency::Stale) => "Stale (recalculate)",
             _ => "",
         };
-        let text = if item.tears.is_empty() {
+        let mut text = if item.tears.is_empty() {
             item.text.clone()
         } else {
             let tags: Vec<_> = item.tears.iter().map(|(_, tag, _)| tag.as_str()).collect();
             format!("{} Tear streams: {}", item.text, tags.join(", "))
         };
+        if let Some(detail) = item.recovery {
+            text.push_str(" Automatic solver recovery. ");
+            text.push_str(detail);
+        }
         write_delimited_row(
             &mut out,
             '\t',
@@ -370,6 +375,13 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 r.iterations,
                 r.max_scaled_residual,
             ),
+            recovery: (current && ed.failure.is_none() && r.separator_recovery).then_some(
+                if r.reduced_start {
+                    "The combined recycle and phase equilibrium solve could not provide a verified starting point. The standard flash calculation supplied one. Recycle closure and balance checks passed."
+                } else {
+                    "The combined recycle and phase equilibrium solve could not provide a verified starting point. Ordinary recycle iterations converged and balance checks passed."
+                },
+            ),
             tears: tear_links(ed, r.tears.iter().map(|(id, _)| StreamId(*id))),
         });
     }
@@ -414,6 +426,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             status: ItemStatus::Failed,
             currency: Some(currency),
             text,
+            recovery: None,
             tears,
         });
     }
@@ -422,6 +435,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             unit: None,
             target: None,
             module_target: None,
+            recovery: None,
             tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
@@ -437,6 +451,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 status: ItemStatus::Warning,
                 currency: None,
                 text: format!("{} · {reason}", unit.name),
+                recovery: None,
                 tears: Vec::new(),
             });
         }
@@ -459,6 +474,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 unit: Some(*unit),
                 target: Some(MessageTarget::Specification(field)),
                 module_target: None,
+                recovery: None,
                 tears: Vec::new(),
                 status: ItemStatus::Underspecified,
                 currency: None,
@@ -510,6 +526,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 DiagnosticKind::ModuleAssembly(_, target) => Some(target),
                 _ => None,
             },
+            recovery: None,
             tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
@@ -528,6 +545,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 unit: Some(u.id),
                 target: None,
                 module_target: None,
+                recovery: None,
                 tears: Vec::new(),
                 status: ItemStatus::Warning,
                 currency: None,
@@ -544,6 +562,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             target: (i.target == InputTarget::FeedComposition)
                 .then_some(MessageTarget::FeedComposition),
             module_target: None,
+            recovery: None,
             tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
@@ -556,6 +575,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 unit: Some(unit.id),
                 target: Some(MessageTarget::Specification(field)),
                 module_target: None,
+                recovery: None,
                 tears: Vec::new(),
                 status: ItemStatus::Underspecified,
                 currency: None,
@@ -574,6 +594,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                     unit: Some(*id),
                     target: None,
                     module_target: None,
+                    recovery: None,
                     tears: Vec::new(),
                     status: ItemStatus::Warning,
                     currency: Some(if current {
@@ -644,6 +665,11 @@ pub(super) fn messages(
                     }
                 } else {
                     ui.label(text);
+                }
+                if let Some(detail) = m.recovery {
+                    ui.collapsing("Automatic solver recovery", |ui| {
+                        ui.label(detail);
+                    });
                 }
                 if !m.tears.is_empty() {
                     ui.horizontal_wrapped(|ui| {

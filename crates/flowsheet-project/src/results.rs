@@ -1594,6 +1594,9 @@ pub struct RecycleResult {
     /// Full balance and closure checks accepted the material prediction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reduced_start: bool,
+    /// The coupled separator predictor was tried and the solve recovered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub separator_recovery: bool,
 }
 
 /// Snapshot of one successful flowsheet calculation.
@@ -1815,6 +1818,7 @@ impl ResultSet {
                 requested: Some(r.requested),
                 before_acceleration: r.before_acceleration,
                 reduced_start: r.reduced_start,
+                separator_recovery: r.separator_recovery,
             }),
             provenance,
             solved_at_unix_s,

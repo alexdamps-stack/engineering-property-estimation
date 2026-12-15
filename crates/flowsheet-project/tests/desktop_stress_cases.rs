@@ -202,6 +202,7 @@ fn run(case: Scenario) {
             )
             .unwrap_or_else(|e| panic!("{name} {mode} at {factor}x, upset={upset}: {}", e.message));
             let closure = result.recycle.as_ref().unwrap();
+            assert!(!closure.separator_recovery);
             assert!(
                 closure.reduced_start,
                 "{name} {mode} {factor}x upset={upset}"
@@ -359,6 +360,60 @@ fn condensate() {
             -result.units[&UnitId(4)].duty_w / 1000.0
         },
     });
+}
+
+#[test]
+fn trace_component_recovers_with_standard_flash() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stress-tests");
+    for (mode, purity) in [("standard", 0.995), ("tight", 0.998)] {
+        for scale in [0.25, 2.0] {
+            let mut project =
+                Project::load(&dir.join(format!("methanol-{mode}.flowsheet.json"))).unwrap();
+            // Trace methane takes the coupled Newton trial outside its active-set guard.
+            *project.feeds.get_mut(&UnitId(1)).unwrap() = vec![0.0, 0.68 - 1e-16, 0.32, 1e-16];
+            let fresh = scale_feeds(&mut project, scale);
+            let result = solve_project(
+                &project,
+                &project.package.prepare().unwrap(),
+                |_| ControlFlow::Continue(()),
+                0,
+            )
+            .unwrap();
+            let closure = result.recycle.as_ref().unwrap();
+            assert!(
+                closure.separator_recovery && closure.reduced_start,
+                "{closure:?}"
+            );
+            assert!(closure.max_scaled_residual <= 1e-10);
+            let reaction = result.units[&UnitId(10)].reaction.as_ref().unwrap();
+            assert!(reaction.extents_mol_s[0] > 0.0);
+            let available: Vec<_> = fresh
+                .iter()
+                .zip(&reaction.generation_mol_s)
+                .map(|(f, g)| f + g)
+                .collect();
+            check_balance(&project, &result, &available);
+            assert!(stream(&project, &result, "Recycle").molar_flow_mol_s > 0.0);
+            assert!(
+                stream(&project, &result, "Stabilized methanol")
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .mole_fractions[0]
+                    >= purity
+            );
+            project.results = Some(result);
+            let restored = Project::from_json(&project.to_json().unwrap()).unwrap();
+            assert!(
+                restored
+                    .results
+                    .unwrap()
+                    .recycle
+                    .unwrap()
+                    .separator_recovery
+            );
+        }
+    }
 }
 
 #[test]

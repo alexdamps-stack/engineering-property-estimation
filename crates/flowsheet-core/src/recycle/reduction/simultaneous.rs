@@ -87,6 +87,7 @@ impl Plan<'_> {
         seed: &[f64],
         tol: f64,
         check: &mut impl FnMut() -> Result<(), SolveError>,
+        attempt: &mut Option<SeparatorPrediction>,
     ) -> Result<Option<Tears>, SolveError> {
         let start = std::time::Instant::now();
         let Some((system, v)) = self.system(seed) else {
@@ -101,6 +102,7 @@ impl Plan<'_> {
             .and_then(|trial| system.verify(self, &trial, tol));
         stats.elapsed = start.elapsed();
         stats.supplied_seed = prediction.is_some();
+        *attempt = Some(stats);
         stats.record();
         Ok(prediction)
     }

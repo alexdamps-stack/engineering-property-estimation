@@ -291,6 +291,10 @@ and expected solve result. Use **Save as** to keep an editable project file.
 - **Messages** shows errors, warnings, and missing inputs, with filters for
   each. The recycle message records the requested and final methods, early
   closure and fallbacks when applicable, and links to the tear streams by tag.
+  When the coupled separator prediction is discarded and the solve succeeds,
+  expand **Automatic solver recovery** below the current recycle result to
+  see which method recovered. Copy includes this detail even when collapsed.
+  Recovery adds no warning or dialog. Stale results hide the detail.
 - When a stream's canvas tag differs from its full name, its table header,
   inspector title, connection links and Messages show both, for example
   “S6 · separator_vapor”. Copy and CSV exports keep the same label.
