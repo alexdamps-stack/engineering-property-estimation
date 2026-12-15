@@ -324,7 +324,7 @@ pub(super) fn check_selection(selection: &PackageSelection, property: bool) -> R
     }
     let capabilities = selection.variant.descriptor().capabilities;
     if property && (!capabilities.tp || capabilities.gas_branch_only) {
-        return Err("Select a model that supports TP equilibrium in Properties.".into());
+        return Err("Select a property package that supports TP equilibrium in Properties.".into());
     }
     Ok(())
 }

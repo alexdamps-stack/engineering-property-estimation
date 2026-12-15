@@ -43,7 +43,7 @@ impl PropertiesSection {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Components => "Components",
-            Self::PropertyModel => "Property model",
+            Self::PropertyModel => "Property package",
             Self::Reactions => "Reactions",
             Self::Utilities => "Utilities",
             Self::ReferenceData => "Reference data",
@@ -141,7 +141,7 @@ pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectActio
     ui.label("Select a unit or stream to inspect it.");
     ui.separator();
     let descriptor = package.variant.descriptor();
-    ui.strong(format!("Default model · {}", descriptor.display_name));
+    ui.strong(format!("Default package · {}", descriptor.display_name));
     if !descriptor.capabilities.flowsheet_solve {
         ui.label(descriptor.limitations);
     }
@@ -514,7 +514,7 @@ pub(crate) fn interaction_source(package: &PackageSelection) -> &str {
 fn binary_interactions(ui: &mut Ui, units: UnitDisplay, package: &PackageSelection) {
     ui.label(format!("Source · {}", interaction_source(package)));
     if !package.variant.uses_kij() {
-        ui.label("This model uses embedded coefficients. A cubic kij matrix is unavailable.");
+        ui.label("This package uses embedded coefficients. A cubic kij matrix is unavailable.");
         if package.variant.descriptor().interactions == InteractionData::EmbeddedNrtlPairs {
             nrtl_sources(ui, &package.components);
         }

@@ -1,4 +1,4 @@
-//! Prepare a model change and describe its effects before committing it.
+//! Prepare a package change and describe its effects before committing it.
 
 use std::collections::HashSet;
 
@@ -15,7 +15,8 @@ use flowsheet_project::{
 use crate::editor::Editor;
 use crate::units::UnitDisplay;
 
-const MODEL_CHANGE_INTERACTIONS: &str = "Explicit zero-kij approximation selected in Change model.";
+const MODEL_CHANGE_INTERACTIONS: &str =
+    "Explicit zero-kij approximation selected in Change package.";
 
 /// Inputs on which both the draft selection and its review depend. Results,
 /// canvas layout and selection can change while a draft is open.
@@ -264,7 +265,7 @@ impl ModelChange {
                         .push(format!("{tag} · {before} to unavailable"));
                 }
                 self.blockers.push(format!(
-                    "{tags}: {error}. Choose a compatible model or remove these units from the flowsheet.",
+                    "{tags}: {error}. Choose a compatible package or remove these units from the flowsheet.",
                 ));
             }
         }
@@ -307,7 +308,7 @@ fn interaction_effect(current: &PackageSelection, proposed: &PackageSelection) -
         let action = if current.variant.uses_kij() {
             "The cubic kij matrix and its source will be discarded."
         } else {
-            "The current model's embedded interactions will be replaced."
+            "The current package's embedded interactions will be replaced."
         };
         format!(
             "Binary interactions · {}. {action}",

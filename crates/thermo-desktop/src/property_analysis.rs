@@ -52,7 +52,7 @@ impl PropertyAnalysis {
             None => return Some("Create or open a project first.".into()),
             Some(Err(error)) => {
                 return Some(format!(
-                    "Review the default property model before running analysis. {error}"
+                    "Review the default property package before running analysis. {error}"
                 ));
             }
             Some(Ok(package)) => package,
@@ -62,7 +62,7 @@ impl PropertyAnalysis {
             .supports_equilibrium_co2_partial_pressure();
         match action {
             AnalysisAction::Run if amine => {
-                Some("Use Estimate CO₂ partial pressure for this model.".into())
+                Some("Use Estimate CO₂ partial pressure for this package.".into())
             }
             AnalysisAction::Run if self.calculations(package).is_empty() => {
                 Some("This property package has no supported calculations here.".into())
@@ -70,9 +70,9 @@ impl PropertyAnalysis {
             AnalysisAction::Run if self.job.is_some() => {
                 Some("A property analysis is running.".into())
             }
-            AnalysisAction::Estimate if !amine => {
-                Some("Select the Amine property model first.".into())
-            }
+            AnalysisAction::Estimate if !amine => Some(
+                "Choose a property package that supports CO₂ partial-pressure estimation.".into(),
+            ),
             _ => None,
         }
     }

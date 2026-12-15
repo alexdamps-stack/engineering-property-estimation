@@ -663,7 +663,8 @@ impl FlowsheetApp {
             .is_some_and(|editor| !editor.matches_inputs(&self.editor))
         {
             self.model_editor = None;
-            self.editor.status = Some("Project inputs changed. Start a new model review.".into());
+            self.editor.status =
+                Some("Project inputs changed. Review the package change again.".into());
         }
         let previous_focus = dialog_focus::previous_focus(&ctx);
         let text_edit_owned_escape = ctx.text_edit_focused()
@@ -1786,8 +1787,8 @@ fn status_bar(
     } else {
         RichText::new("Unsolved")
     };
-    let model = descriptor.map_or("None", |d| d.display_name);
-    let package_label = format!("Default package · {model}");
+    let package_name = descriptor.map_or("None", |d| d.display_name);
+    let package_label = format!("Default package · {package_name}");
     let package_hover = |ui: &Ui, response: egui::Response| {
         if let Some(descriptor) = descriptor {
             let range = crate::package_display::operating_range(descriptor.envelope, ed.display());
@@ -1854,8 +1855,9 @@ fn status_bar(
                     revision_link(ui);
                     ui.separator();
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let label =
-                            ui.add(egui::Label::new(RichText::new(model).small()).truncate());
+                        let label = ui
+                            .add(egui::Label::new(RichText::new(package_name).small()).truncate())
+                            .accessible_name(&package_label);
                         package_hover(ui, label);
                         if let Some(descriptor) = descriptor {
                             crate::package_display::name_details(ui, descriptor);

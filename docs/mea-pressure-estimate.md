@@ -1,4 +1,4 @@
-# Amine Package — Experimental
+# MEA CO₂ pressure screen
 
 The [Item 95 column comparison](../validation/columns/amine-boundary-benchmarks.md)
 records the C-4201 reactive boundary and the operations needed to calculate
@@ -51,8 +51,9 @@ matches at the warm construction points are interpolation endpoints.
 
 In Flowsheet Simulation, create a **New** project with exactly
 `water`, `monoethanolamine` and `carbon-dioxide`. Choose
-**Amine Package — Experimental**, then open **Properties → Property
-analysis**. Enter temperature and the three apparent liquid mole
+the **MEA CO₂ pressure screen** property package, marked **Experimental**,
+then open **Properties → Property analysis**. Enter temperature and the
+three apparent liquid mole
 fractions, then select **Estimate CO₂ partial pressure**. For 80 °C
 (353.15 K in SI) enter the following mole fractions by component.
 

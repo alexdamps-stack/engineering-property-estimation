@@ -7,7 +7,7 @@ impl CommandId {
     pub(super) fn specialist_search_terms(self) -> &'static str {
         match self {
             Self::PropertyModel => "property model",
-            Self::ChangeModel => "change property package",
+            Self::ChangeModel => "change model property package",
             Self::Worksheet(WorksheetAction::Open) => "spreadsheet",
             Self::Worksheet(WorksheetAction::Import) => "worksheet spreadsheet import",
             Self::Worksheet(WorksheetAction::Export | WorksheetAction::Set) => {

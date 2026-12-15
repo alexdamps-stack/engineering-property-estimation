@@ -124,7 +124,7 @@ impl ComponentEditor {
 
     fn picker(&mut self, ui: &mut Ui, ed: &Editor, entering: bool) -> bool {
         ui.label(format!(
-            "Property model {}",
+            "Property package · {}",
             self.package.variant.descriptor().display_name
         ));
         if self

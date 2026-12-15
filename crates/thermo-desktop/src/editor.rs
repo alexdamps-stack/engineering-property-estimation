@@ -389,7 +389,7 @@ impl Editor {
         }
     }
 
-    /// Changes the property model of the project package, keeping its
+    /// Changes the project's property package, keeping its
     /// components and pseudo-components. Recheck the proposed package against
     /// the current inputs before cancelling any active solve or making results stale.
     pub fn change_package_model(
@@ -1548,7 +1548,7 @@ mod tests {
         let expected = PackageSelection::default_for(
             PackageChoice::SoaveRedlichKwong,
             before.package.components.clone(),
-            "Explicit zero-kij approximation selected in Change model.",
+            "Explicit zero-kij approximation selected in Change package.",
         );
         let preview = ModelChange::preview(&ed, PackageChoice::SoaveRedlichKwong).unwrap();
         assert!(
