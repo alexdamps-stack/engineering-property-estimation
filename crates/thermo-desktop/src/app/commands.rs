@@ -137,6 +137,10 @@ command_ids! {
     Arrange(Arrangement) => Arrangement::ALL,
     Delete,
     Rename,
+    CreateSubflowsheet,
+    AddToSubflowsheet,
+    ToggleSubflowsheet,
+    UngroupSubflowsheet,
     OpenInspector,
     OpenModelBuilder,
     PlaceModule,
@@ -247,6 +251,10 @@ impl CommandId {
             Self::Arrange(arrangement) => (arrangement.label(), None),
             Self::Delete => ("Delete", plain(Delete)),
             Self::Rename => ("Rename tag…", plain(F2)),
+            Self::CreateSubflowsheet => ("Create sub-flowsheet", None),
+            Self::AddToSubflowsheet => ("Add to sub-flowsheet", None),
+            Self::ToggleSubflowsheet => ("Minimize sub-flowsheet", None),
+            Self::UngroupSubflowsheet => ("Ungroup sub-flowsheet", None),
             Self::OpenInspector => ("Open inspector", plain(Enter)),
             Self::OpenModelBuilder => ("Open model builder", None),
             Self::PlaceModule => ("Place module…", None),
@@ -396,6 +404,14 @@ impl Command {
         match self.id {
             CommandId::Undo if editor.can_undo() => editor.undo_label().into(),
             CommandId::Redo if editor.can_redo() => editor.redo_label().into(),
+            CommandId::Rename if editor.selected_window().is_some() => "Rename…".into(),
+            CommandId::ToggleSubflowsheet
+                if editor
+                    .window_for_selection()
+                    .is_some_and(|i| editor.subflowsheets[i].minimized) =>
+            {
+                "Restore sub-flowsheet".into()
+            }
             CommandId::Utility(action)
                 if let Some(id) = action.profile()
                     && let Some(profile) = editor.utilities.profile(id) =>
@@ -517,6 +533,24 @@ impl Command {
                 let count = arrangement.minimum_units();
                 Some(format!("Select at least {count} units on the canvas."))
             }
+            CreateSubflowsheet | AddToSubflowsheet | ToggleSubflowsheet | UngroupSubflowsheet
+                if app.workspace_tab != WorkspaceTab::Flowsheet =>
+            {
+                Some("Open the flowsheet first.".into())
+            }
+            CreateSubflowsheet if !editor.can_create_window() => {
+                Some("Select at least two ungrouped units.".into())
+            }
+            AddToSubflowsheet if editor.subflowsheets.is_empty() => {
+                Some("Create a sub-flowsheet first.".into())
+            }
+            AddToSubflowsheet if editor.window_destinations().next().is_none() => {
+                Some("Select ungrouped units to add to one sub-flowsheet.".into())
+            }
+            ToggleSubflowsheet | UngroupSubflowsheet if editor.window_for_selection().is_none() => {
+                Some("Select a single sub-flowsheet or units within it.".into())
+            }
+            Rename if editor.selected_window().is_some() => None,
             Rename | ShowInStreamTable | ShowInEnergyStreams if editor.selection_count() > 1 => {
                 Some("Select a single item first.".into())
             }
@@ -727,6 +761,23 @@ impl Command {
                 ctx.request_repaint();
             }
             Rename => app.command_dialog = CommandDialog::rename(&app.editor, return_focus),
+            CreateSubflowsheet => {
+                app.editor.create_window();
+                ctx.request_repaint();
+            }
+            AddToSubflowsheet => {
+                app.command_dialog = Some(CommandDialog::add_to_subflowsheet(return_focus));
+            }
+            ToggleSubflowsheet | UngroupSubflowsheet => {
+                if let Some(index) = app.editor.window_for_selection() {
+                    if self.id == ToggleSubflowsheet {
+                        app.editor.toggle_window(index);
+                    } else {
+                        app.editor.ungroup_window(index);
+                    }
+                    ctx.request_repaint();
+                }
+            }
             OpenInspector => {
                 if app.workspace_tab == WorkspaceTab::Properties {
                     app.select_workspace_tab(WorkspaceTab::Flowsheet);
@@ -1245,6 +1296,21 @@ fn show_items_at(
     for id in items {
         let command = id.command();
         let disabled = command.disabled_reason(app);
+        if id == CommandId::AddToSubflowsheet && disabled.is_none() {
+            let mut destination = None;
+            menu_bar::submenu(ui, command.label, |ui| {
+                for (index, window) in app.editor.window_destinations() {
+                    if menu_bar::context_action(ui, &window.title()) {
+                        destination = Some(index);
+                    }
+                }
+            });
+            if let Some(index) = destination {
+                app.editor.add_to_window(index);
+                ui.request_repaint();
+            }
+            continue;
+        }
         if menu_bar::command(
             ui,
             &command,
@@ -1262,6 +1328,13 @@ fn show_items_at(
         }
     }
 }
+
+pub(super) const SUBFLOWSHEET_COMMANDS: [CommandId; 4] = [
+    CommandId::CreateSubflowsheet,
+    CommandId::AddToSubflowsheet,
+    CommandId::ToggleSubflowsheet,
+    CommandId::UngroupSubflowsheet,
+];
 
 pub(crate) fn show_shortcuts(ui: &mut Ui) {
     use CommandId::*;
@@ -1405,8 +1478,15 @@ pub(super) fn canvas_menu(
             let rows = |app: &mut FlowsheetApp, ui: &mut Ui, ids: &[CommandId]| {
                 show_items_at(app, ui, response.id, ids.iter().copied(), Some(position));
             };
-            app.editor.window_menu(ui);
+            let windows = SUBFLOWSHEET_COMMANDS
+                .into_iter()
+                .filter(|id| id.command().disabled_reason(app).is_none())
+                .collect::<Vec<_>>();
+            rows(app, ui, &windows);
             if grouped {
+                if app.editor.selected_window().is_some() {
+                    rows(app, ui, &[Rename]);
+                }
                 rows(app, ui, &[OpenInspector, Cut, Copy, Duplicate, Delete]);
                 if app.editor.selected_units().count() > 1 {
                     menu_bar::submenu(ui, "Arrange", |ui| {

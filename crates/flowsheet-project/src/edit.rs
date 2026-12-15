@@ -75,11 +75,16 @@ impl EditInputs {
                 self.module_layout.insert(new, module_layout.clone());
             }
         }
-        self.subflowsheets
-            .extend(clipboard.subflowsheets.iter().map(|w| crate::Subflowsheet {
+        for w in &clipboard.subflowsheets {
+            self.subflowsheets.push(crate::Subflowsheet {
                 units: w.units.iter().map(|id| units[id]).collect(),
                 minimized: w.minimized,
-            }));
+                tag: crate::Subflowsheet::next_tag(
+                    self.subflowsheets.iter().chain(&clipboard.subflowsheets),
+                ),
+                name: w.name.clone(),
+            });
+        }
         Ok(units)
     }
 }

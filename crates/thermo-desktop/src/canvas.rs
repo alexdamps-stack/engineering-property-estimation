@@ -163,7 +163,7 @@ fn show_canvas(
     // Handle travel before the response registers for egui's Tab navigation.
     // At either end, leave the event available to move focus out of the canvas.
     let traveled = if keyboard_enabled {
-        travel(ui, ed, id)
+        travel(ui, ed, id, editable)
     } else {
         false
     };
@@ -227,9 +227,14 @@ fn show_canvas(
         .flatten();
     let nudged = nudge(ui, &response, ed, editable && keyboard_enabled);
     if (traveled || nudged)
-        && let Some(at) = ed
-            .selection
-            .and_then(|target| selection_position(ed, canvas, target))
+        && let Some(at) = ed.selection.and_then(|target| {
+            ed.window_for_selection()
+                .filter(|&i| {
+                    ui.memory(|mem| mem.has_focus(Windows::control_id(id, ed.subflowsheets[i].tag)))
+                })
+                .map(|i| Windows::new(ed).control_rect(ed, canvas, i).center())
+                .or_else(|| selection_position(ed, canvas, target))
+        })
         && !canvas.shrink(24.0).contains(at)
     {
         ed.viewport.pan += canvas.center() - at;
@@ -241,22 +246,46 @@ fn show_canvas(
         ui.ctx().request_repaint();
     }
 
-    let secondary = editable && response.secondary_clicked();
-    let clicked = response.clicked_by(PointerButton::Primary) || secondary;
     let mut windows = Windows::new(ed);
-    let window_hit = response
-        .interact_pointer_pos()
+    let controls = if editable {
+        windows.controls(ui, ed, &response)
+    } else {
+        Vec::new()
+    };
+    let secondary_at = editable
+        .then(|| {
+            std::iter::once(&response)
+                .chain(controls.iter().map(|(_, control)| control))
+                .find(|response| response.secondary_clicked())?
+                .interact_pointer_pos()
+        })
+        .flatten();
+    let clicked = response.clicked_by(PointerButton::Primary) || secondary_at.is_some();
+    let window_hit = secondary_at
+        .or_else(|| response.interact_pointer_pos())
         .and_then(|p| windows.hit(ed, canvas, p));
     if editable
         && clicked
-        && let Some((index, control)) = window_hit
+        && let Some(index) = window_hit
     {
         response.request_focus();
-        if !secondary && (control || response.double_clicked()) {
+        if secondary_at.is_none() && response.double_clicked() {
             ed.toggle_window(index);
             windows = Windows::new(ed);
         } else {
             ed.select_window(index);
+        }
+        ui.request_repaint();
+    }
+    if keyboard_enabled
+        && let Some((index, control)) = controls.iter().find(|(_, control)| control.clicked())
+    {
+        ed.toggle_window(*index);
+        windows = Windows::new(ed);
+        if canvas.intersects(windows.control_rect(ed, canvas, *index)) {
+            control.request_focus();
+        } else {
+            response.request_focus();
         }
         ui.request_repaint();
     }
@@ -390,8 +419,50 @@ fn show_canvas(
     };
     let mut tags = Vec::new();
     for (id, route) in &routes {
-        let galley =
-            painter.layout_no_wrap(names[id].clone(), label_font.clone(), Color32::PLACEHOLDER);
+        let stream = ed
+            .fs
+            .stream(*id)
+            .expect("route belongs to an existing stream");
+        let mut anchors = windows.boundary_anchors(ed, canvas, stream).peekable();
+        let boundary = anchors.peek().is_some();
+        let mut at_boundary = false;
+        for (port, outward) in anchors {
+            let galley = windows::single_line(
+                &painter,
+                stream.name.clone(),
+                label_font.clone(),
+                Color32::PLACEHOLDER,
+                142.0,
+            );
+            let half = tag_half_size(galley.size());
+            let at = port + outward * (half.x + 5.0) - vec2(0.0, half.y + 3.0);
+            let rect = Rect::from_center_size(at, half * 2.0);
+            if canvas.contains_rect(rect) && !taken.iter().any(|obstacle| obstacle.intersects(rect))
+            {
+                tags.push(StreamTag {
+                    id: *id,
+                    at,
+                    half,
+                    galley,
+                });
+                taken.push(rect.expand(1.0));
+                at_boundary = true;
+            }
+        }
+        if at_boundary {
+            continue;
+        }
+        let galley = if boundary {
+            windows::single_line(
+                &painter,
+                stream.name.clone(),
+                label_font.clone(),
+                Color32::PLACEHOLDER,
+                142.0,
+            )
+        } else {
+            painter.layout_no_wrap(names[id].clone(), label_font.clone(), Color32::PLACEHOLDER)
+        };
         let half = tag_half_size(galley.size());
         if let Some(at) = place_tag(route, half, tag_gaps, 16.0 * scale, &taken, &lines, canvas) {
             tags.push(StreamTag {
@@ -437,7 +508,7 @@ fn show_canvas(
             .or_else(|| tag_at(p).map(|tag| Selection::Stream(tag.id)))
             .or_else(|| marker_at(p).map(Selection::Stream))
             .or_else(|| route_at(p).map(Selection::Stream));
-        if secondary {
+        if secondary_at.is_some() {
             if let Some(target) = target {
                 ed.focus_selection(target);
             } else if ed.selection_count() <= 1 {
@@ -452,8 +523,8 @@ fn show_canvas(
         }
         ui.request_repaint();
     }
-    let menu = if !dialog_open && secondary {
-        response.interact_pointer_pos().map(|anchor| MenuRequest {
+    let menu = if let Some(anchor) = secondary_at {
+        Some(MenuRequest {
             anchor,
             keyboard: false,
         })
@@ -482,7 +553,18 @@ fn show_canvas(
         let unit = hovered_unit
             .or_else(|| hovered_port.map(|port| port.unit))
             .and_then(|id| ed.fs.unit(id));
-        if let Some(unit) = unit {
+        let hovered_window = response
+            .hover_pos()
+            .and_then(|p| windows.minimized_at(ed, canvas, p));
+        if let Some(index) = hovered_window {
+            let group = &ed.subflowsheets[index];
+            response.clone().on_hover_ui_at_pointer(|ui| {
+                ui.strong(group.title());
+                for unit in group.units.iter().filter_map(|&id| ed.fs.unit(id)) {
+                    ui.label(&unit.name);
+                }
+            });
+        } else if let Some(unit) = unit {
             response.clone().on_hover_ui_at_pointer(|ui| {
                 ui.strong(&unit.name);
                 if let Some(reason) = ed.unit_package_warning(unit) {
@@ -520,7 +602,7 @@ fn show_canvas(
         }
     }
 
-    let focus_name = if response.has_focus() && keyboard_enabled {
+    let focus_name = if response.has_focus() && keyboard_enabled && ed.selected_window().is_none() {
         match ed.selection {
             Some(Selection::Unit(id)) if !unit_labels.iter().any(|(label, _, _)| *label == id) => {
                 ed.fs.unit(id).map(|unit| unit.name.as_str())
@@ -758,6 +840,15 @@ fn show_canvas(
     }
 
     windows.draw(&painter, ed, canvas, &theme, &statuses);
+    for (index, control) in controls {
+        if ed.subflowsheets[index].minimized {
+            let (lines, _) =
+                windows::summary_lines(ed, &ed.subflowsheets[index], &statuses, &theme);
+            ui.ctx()
+                .accesskit_node_builder(control.id, |node| node.set_description(lines.join(". ")));
+        }
+        theme.focus_outline(ui, &control, -2.0);
+    }
     if let Some(Drag::Marquee { start, end }) = ed.drag {
         let rect = Rect::from_two_pos(
             ed.viewport.to_screen(canvas, start),
@@ -1200,8 +1291,14 @@ fn select_marquee(ed: &mut Editor, canvas: Rect, bounds: Rect) {
     ed.replace_selection(items);
 }
 
-fn travel(ui: &Ui, ed: &mut Editor, id: Id) -> bool {
-    if ed.drag.is_some() || !ui.memory(|mem| mem.has_focus(id)) {
+fn travel(ui: &Ui, ed: &mut Editor, id: Id, editable: bool) -> bool {
+    let control = editable
+        .then(|| ed.selected_window())
+        .flatten()
+        .map(|w| Windows::control_id(id, w.tag));
+    if ed.drag.is_some()
+        || !ui.memory(|mem| mem.has_focus(id) || control.is_some_and(|id| mem.has_focus(id)))
+    {
         return false;
     }
     let Some(reverse) = ui.input(|input| {
@@ -1223,6 +1320,22 @@ fn travel(ui: &Ui, ed: &mut Editor, id: Id) -> bool {
     }) else {
         return false;
     };
+    let modifiers = if reverse {
+        Modifiers::SHIFT
+    } else {
+        Modifiers::NONE
+    };
+    let from_canvas = ui.memory(|mem| mem.has_focus(id));
+    if let Some(control) = control
+        && from_canvas != reverse
+    {
+        ui.input_mut(|input| input.consume_key(modifiers, Key::Tab));
+        ui.memory_mut(|mem| {
+            mem.move_focus(FocusDirection::None);
+            mem.request_focus(if from_canvas { control } else { id });
+        });
+        return true;
+    }
     let windows = Windows::new(ed);
     let primary = |item| {
         windows
@@ -1256,17 +1369,15 @@ fn travel(ui: &Ui, ed: &mut Editor, id: Id) -> bool {
     let Some(next) = items.next() else {
         return false;
     };
-    let modifiers = if reverse {
-        Modifiers::SHIFT
-    } else {
-        Modifiers::NONE
-    };
     ui.input_mut(|input| input.consume_key(modifiers, Key::Tab));
     ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
     if let Some(i) = windows.containing(ed, next) {
         ed.select_window(i);
     } else {
         ed.select(Some(next));
+    }
+    if !from_canvas {
+        ui.memory_mut(|mem| mem.request_focus(id));
     }
     ui.request_repaint();
     true
@@ -1367,6 +1478,19 @@ fn readout_status(
 pub(crate) fn selection_summary(ed: &Editor, items: impl IntoIterator<Item = Selection>) -> String {
     let mut items: Vec<_> = items.into_iter().collect();
     items.sort_unstable();
+    if let Some(group) = ed.subflowsheets.iter().find(|w| {
+        w.units.len() == items.len()
+            && w.units
+                .iter()
+                .all(|&id| items.binary_search(&Selection::Unit(id)).is_ok())
+    }) {
+        let state = if group.minimized {
+            "minimized sub-flowsheet"
+        } else {
+            "sub-flowsheet"
+        };
+        return format!("{}, {state}, {} units", group.title(), group.units.len());
+    }
     let labels: Vec<_> = items
         .into_iter()
         .filter_map(|item| match item {
@@ -1488,7 +1612,7 @@ fn start_drag(
     shift: bool,
 ) -> Drag {
     let windows = Windows::new(ed);
-    if let Some((index, _)) = windows.hit(ed, canvas, origin) {
+    if let Some(index) = windows.hit(ed, canvas, origin) {
         ed.select_window(index);
         let center = ed.layout[&ed.subflowsheets[index].units[0]];
         return Drag::Moving {

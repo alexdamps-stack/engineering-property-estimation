@@ -287,8 +287,8 @@ fn malformed_and_foreign_files_are_rejected() {
         Project::from_json(&text.replacen(from, to, 1))
     };
     assert_eq!(
-        edit("\"format_version\": 5", "\"format_version\": 6").unwrap_err(),
-        ProjectError::UnsupportedVersion(Some(6))
+        edit("\"format_version\": 5", "\"format_version\": 7").unwrap_err(),
+        ProjectError::UnsupportedVersion(Some(7))
     );
     assert_eq!(
         edit("\"format_version\": 5", "\"format_version\": 0").unwrap_err(),
@@ -464,7 +464,7 @@ fn reloaded_projects_continue_identifiers_and_tags() {
 
 #[test]
 fn version_5_is_written_and_version_1_to_4_files_still_load() {
-    assert_eq!(flowsheet_project::FORMAT_VERSION, 5);
+    assert_eq!(flowsheet_project::FORMAT_VERSION, 6);
     let mut project = demonstration(CubicVariantChoice::PengRobinson);
     project.results = Some(solve(&project));
     let text = project.to_json().unwrap();
@@ -488,6 +488,52 @@ fn version_5_is_written_and_version_1_to_4_files_still_load() {
     assert!(example.contains("\"format_version\": 1"));
     let loaded = Project::from_json(example).unwrap();
     assert!(loaded.to_json().unwrap().contains("\"format_version\": 5"));
+}
+
+#[test]
+fn subflowsheets_write_version_6_and_legacy_windows_get_tags_in_order() {
+    let mut project = demonstration(CubicVariantChoice::PengRobinson);
+    let units: Vec<_> = project.flowsheet.units().map(|unit| unit.id).collect();
+    project.subflowsheets = vec![
+        flowsheet_project::Subflowsheet {
+            units: units[4..6].to_vec(),
+            minimized: true,
+            tag: 9,
+            name: Some("Separation".into()),
+        },
+        flowsheet_project::Subflowsheet {
+            units: units[..3].to_vec(),
+            minimized: false,
+            tag: 3,
+            name: None,
+        },
+    ];
+    let saved = project.to_json().unwrap();
+    assert!(saved.contains("\"format_version\": 6"));
+    let reopened = Project::from_json(&saved).unwrap();
+    assert_eq!(reopened.subflowsheets, project.subflowsheets);
+    assert_eq!(reopened.to_json().unwrap(), saved);
+    assert!(
+        reopened
+            .flowsheet
+            .same_calculation_inputs(&project.flowsheet)
+    );
+
+    let mut legacy: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    legacy["format_version"] = 5.into();
+    for window in legacy["subflowsheets"].as_array_mut().unwrap() {
+        window.as_object_mut().unwrap().remove("tag");
+        window.as_object_mut().unwrap().remove("name");
+    }
+    let reopened = Project::from_json(&legacy.to_string()).unwrap();
+    assert_eq!(reopened.subflowsheets[0].tag, 1);
+    assert_eq!(reopened.subflowsheets[1].tag, 2);
+    assert_eq!(
+        reopened.subflowsheets[0].units,
+        project.subflowsheets[0].units
+    );
+    assert!(reopened.subflowsheets[0].minimized);
+    assert!(reopened.subflowsheets[0].name.is_none());
 }
 
 /// The demonstration feeds routed through a heat exchanger that moves 1 kW

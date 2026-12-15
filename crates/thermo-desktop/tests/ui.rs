@@ -10179,19 +10179,21 @@ fn subflowsheet_menu_adds_to_a_minimized_window() {
     right_click_at(&mut h, at);
     h.get_by_label("Create sub-flowsheet").click();
     h.run();
+    key(&mut h, Key::F2);
+    type_and_accept(&mut h, "Outlet train");
     right_click_at(&mut h, at);
     h.get_by_label("Minimize sub-flowsheet").click();
     h.run();
     let at = to_screen(&h, before[&feed]);
-    right_click_at(&mut h, at);
-    h.get_by_role_and_label(Role::MenuItem, "Add to sub-flowsheet")
-        .focus();
-    h.run();
-    key(&mut h, Key::ArrowRight);
-    h.get_by_role_and_label(Role::MenuItem, &format!("SF-{:02}", valve.0))
+    click_at(&mut h, at);
+    open_menu_path(&mut h, &["Flowsheet", "Add to sub-flowsheet"]);
+    h.get_by_role_and_label(Role::MenuItem, "SF-01 · Outlet train")
         .click();
     h.run();
-    h.get_by_label_contains("3 items selected.");
+    h.get_by_role_and_label(
+        Role::Status,
+        "SF-01 · Outlet train, minimized sub-flowsheet, 3 units",
+    );
     assert!(
         h.state()
             .editor()
@@ -10234,7 +10236,9 @@ fn subflowsheet_window_minimizes_moves_and_reopens_in_place() {
         assert_eq!(h.state().editor().layout[&id], before[&id] + delta);
     }
     assert_eq!(h.state().editor().layout[&product], before[&product]);
-    click_at(&mut h, center + delta + egui::vec2(59.0, -18.0));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Restore SF-01")
+        .click();
+    h.run();
     assert!(
         h.state()
             .editor()
@@ -10254,6 +10258,206 @@ fn subflowsheet_window_minimizes_moves_and_reopens_in_place() {
             .contains("ungroup sub-flowsheet")
     );
     assert_eq!(h.state().editor().fs.streams().count(), 2);
+}
+
+#[test]
+fn subflowsheet_commands_and_toggle_work_through_accesskit() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    open_menu_path(&mut h, &["Flowsheet"]);
+    for label in [
+        "Create sub-flowsheet",
+        "Add to sub-flowsheet",
+        "Minimize sub-flowsheet",
+        "Ungroup sub-flowsheet",
+    ] {
+        let item = h.get_by_role_and_label(Role::MenuItem, label);
+        assert!(item.accesskit_node().is_disabled());
+        assert!(item.accesskit_node().data().description().is_some());
+    }
+    key(&mut h, Key::Escape);
+
+    select_all_on_canvas(&mut h);
+    open_menu_path(&mut h, &["Flowsheet"]);
+    h.get_by_role_and_label(Role::MenuItem, "Create sub-flowsheet")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::Status, "SF-01, sub-flowsheet, 3 units");
+    open_menu_path(&mut h, &["Flowsheet"]);
+    h.get_by_role_and_label(Role::MenuItem, "Minimize sub-flowsheet")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::Status, "SF-01, minimized sub-flowsheet, 3 units");
+    let button = h.get_by_role_and_label(Role::Button, "Restore SF-01");
+    assert!(
+        button
+            .accesskit_node()
+            .data()
+            .description()
+            .unwrap()
+            .contains("Underspecified")
+    );
+
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Restore SF-01")
+            .is_focused()
+    );
+    key(&mut h, Key::Space);
+    h.get_by_role_and_label(Role::Status, "SF-01, sub-flowsheet, 3 units");
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Minimize SF-01")
+            .is_focused()
+    );
+    open_menu_path(&mut h, &["Flowsheet"]);
+    h.get_by_role_and_label(Role::MenuItem, "Ungroup sub-flowsheet")
+        .click_accesskit();
+    h.run();
+    h.get_by_label_contains("3 items selected.");
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Minimize SF-01")
+            .is_none()
+    );
+}
+
+#[test]
+fn subflowsheet_rename_uses_the_context_menu_and_f2() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    select_all_on_canvas(&mut h);
+    open_menu_path(&mut h, &["Flowsheet"]);
+    h.get_by_role_and_label(Role::MenuItem, "Create sub-flowsheet")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::F2);
+    h.get_by_role_and_label(Role::Dialog, "Rename sub-flowsheet")
+        .get_by_role_and_label(Role::TextInput, "Name (optional)");
+    type_and_accept(&mut h, "Feed treatment");
+    h.get_by_role_and_label(
+        Role::Status,
+        "SF-01 · Feed treatment, sub-flowsheet, 3 units",
+    );
+    h.get_by_role_and_label(Role::Button, "Minimize SF-01 · Feed treatment")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key_with_modifiers(&mut h, Key::F10, Modifiers::SHIFT);
+    h.get_by_role_and_label(Role::MenuItem, "Rename…")
+        .click_accesskit();
+    h.run();
+    key(&mut h, Key::Backspace);
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::Status, "SF-01, minimized sub-flowsheet, 3 units");
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    h.get_by_role_and_label(
+        Role::Status,
+        "SF-01 · Feed treatment, minimized sub-flowsheet, 3 units",
+    );
+    key_with_modifiers(&mut h, Key::Y, Modifiers::COMMAND);
+    h.get_by_role_and_label(Role::Status, "SF-01, minimized sub-flowsheet, 3 units");
+}
+
+#[test]
+fn snapshot_subflowsheet_minimized_light() {
+    snapshot_subflowsheet_minimized(egui::Theme::Light, "subflowsheet_minimized_light");
+}
+
+#[test]
+fn snapshot_subflowsheet_minimized_dark() {
+    snapshot_subflowsheet_minimized(egui::Theme::Dark, "subflowsheet_minimized_dark");
+}
+
+fn snapshot_subflowsheet_minimized(theme: egui::Theme, name: &str) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut project =
+        flowsheet_project::demonstration(flowsheet_project::CubicVariantChoice::PengRobinson);
+    let group = project
+        .flowsheet
+        .units()
+        .filter(|unit| matches!(unit.kind, UnitKind::Mixer | UnitKind::Cooler))
+        .map(|unit| unit.id)
+        .collect();
+    project.subflowsheets.push(flowsheet_project::Subflowsheet {
+        units: group,
+        minimized: true,
+        tag: 1,
+        name: Some("Feed cooling".into()),
+    });
+    let mut app = FlowsheetApp::with_demonstration();
+    app.editor_mut().load_project(project);
+    solve_now(&mut app);
+    let mut h = harness_at_size(app, theme, egui::vec2(1024.0, 640.0));
+    key(&mut h, Key::F11);
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::F);
+    let assert_readings = |h: &Harness<FlowsheetApp>| {
+        let control = h.get_by_role_and_label(Role::Button, "Restore SF-01 · Feed cooling");
+        let summary = control.accesskit_node().data().description().unwrap();
+        assert!(summary.contains("Net heat duty · -"), "{summary}");
+        assert!(summary.contains("Net shaft power · 0"), "{summary}");
+        let canvas = h.state().editor().canvas_rect;
+        assert!(h.output().shapes.iter().any(|entry| {
+            entry.clip_rect == canvas
+                && matches!(&entry.shape, egui::Shape::Text(text)
+                    if text.galley.text().starts_with("Net heat duty") && text.galley.size().y >= 12.0)
+        }));
+    };
+    assert_readings(&h);
+    for label in ["A", "B", "cool"] {
+        diamond(&h, label);
+    }
+    check_snapshot(&mut h, name);
+
+    let canvas = h.state().editor().canvas_rect;
+    let fit = h.state().editor().viewport;
+    let at = fit.to_screen(canvas, Pos2::new(230.0, 60.0));
+    h.hover_at(at);
+    h.run_steps(90);
+    let tooltip = h.get_by_role(Role::Tooltip);
+    for kind in [UnitKind::Mixer, UnitKind::Cooler] {
+        let name = &h
+            .state()
+            .editor()
+            .fs
+            .unit(unit_of_kind(&h, kind))
+            .unwrap()
+            .name;
+        tooltip.get_by_label(name);
+    }
+    h.event(Event::PointerGone);
+    for factor in [0.0001, 1000.0] {
+        let mut viewport = fit;
+        viewport.zoom_about(canvas, at, factor);
+        h.state_mut().editor_mut().viewport = viewport;
+        h.run();
+        assert_readings(&h);
+    }
+    if theme == egui::Theme::Light {
+        h.state_mut().editor_mut().viewport = fit;
+        h.run();
+        for preset in ["Blueprint", "Drafting Paper", "High Contrast"] {
+            open_menu_path(&mut h, &["View", "Theme"]);
+            h.get_by_role_and_label(Role::MenuItemRadio, preset)
+                .click_accesskit();
+            h.run();
+            assert_readings(&h);
+        }
+    }
 }
 
 #[test]
@@ -17385,10 +17589,7 @@ fn demonstration_is_solved_modified_saved_and_reopened() {
             .all(|(_, s)| *s == ItemStatus::Solved)
     );
     let saved = std::fs::read_to_string(&path).unwrap();
-    assert!(saved.contains(&format!(
-        "\"format_version\": {}",
-        flowsheet_project::FORMAT_VERSION
-    )));
+    assert!(saved.contains("\"format_version\": 5"));
     assert!(saved.contains("\"outlet_pressure_pa\": 2000000.0"));
 }
 

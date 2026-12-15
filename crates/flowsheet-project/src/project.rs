@@ -1,6 +1,6 @@
 //! In-memory project, its JSON file format, and solving.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
 
@@ -24,7 +24,11 @@ use crate::{
     ResultSet, UtilityCatalog,
 };
 
-/// Project file format version written by this program.
+/// Latest project file format version supported by this program.
+///
+/// Version 6 stores sub-flowsheet windows. Projects without windows still
+/// write version 5 for compatibility. Version 5 files written before the
+/// version bump can also contain windows.
 ///
 /// Version 5 moves reactor chemistry into a project reaction library. Optional
 /// allocation floors preserve IDs through deletion and reopening.
@@ -41,7 +45,9 @@ use crate::{
 /// no transferred duty until recalculated) and are written back as version
 /// 5. Files declaring any other version are rejected, so older programs
 /// report an unsupported version instead of an unknown field.
-pub const FORMAT_VERSION: u64 = 5;
+pub const FORMAT_VERSION: u64 = 6;
+
+const FORMAT_WITHOUT_SUBFLOWSHEETS: u64 = 5;
 
 /// Oldest project file format version this program reads.
 pub const OLDEST_READABLE_FORMAT_VERSION: u64 = 1;
@@ -174,6 +180,10 @@ struct LayoutRecord {
 struct SubflowsheetRecord {
     units: Vec<u64>,
     minimized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tag: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 /// A presentation-only window over units in the same calculation graph.
@@ -181,11 +191,40 @@ struct SubflowsheetRecord {
 pub struct Subflowsheet {
     pub units: Vec<UnitId>,
     pub minimized: bool,
+    /// Persistent numeric part of the window's SF tag.
+    pub tag: u64,
+    pub name: Option<String>,
+}
+
+impl Subflowsheet {
+    /// Smallest positive tag not already assigned to a window.
+    pub fn next_tag<'a>(windows: impl IntoIterator<Item = &'a Self>) -> u64 {
+        let used = windows.into_iter().map(|w| w.tag).collect();
+        free_window_tags(&used).next().unwrap()
+    }
+
+    pub fn title(&self) -> String {
+        let tag = format!("SF-{:02}", self.tag);
+        match &self.name {
+            Some(name) => format!("{tag} · {name}"),
+            None => tag,
+        }
+    }
+}
+
+fn free_window_tags(used: &BTreeSet<u64>) -> impl Iterator<Item = u64> + '_ {
+    (1..).filter(|tag| !used.contains(tag))
 }
 
 fn validate_windows(windows: &[Subflowsheet], fs: &Flowsheet) -> Result<(), ProjectError> {
-    let mut assigned = std::collections::BTreeSet::new();
+    let mut assigned = BTreeSet::new();
+    let mut tags = BTreeSet::new();
     for window in windows {
+        if window.tag == 0 || !tags.insert(window.tag) {
+            return Err(ProjectError::Invalid(
+                "Each sub-flowsheet needs a unique positive tag.".into(),
+            ));
+        }
         if window.units.len() < 2
             || window
                 .units
@@ -355,7 +394,11 @@ impl Project {
             return Err(non_finite(&what));
         }
         let file = ProjectFile {
-            format_version: FORMAT_VERSION,
+            format_version: if self.subflowsheets.is_empty() {
+                FORMAT_WITHOUT_SUBFLOWSHEETS
+            } else {
+                FORMAT_VERSION
+            },
             generator: concat!("thermo-desktop ", env!("CARGO_PKG_VERSION")).into(),
             package: self.package.clone(),
             recycle_solver: self.recycle_solver,
@@ -413,6 +456,8 @@ impl Project {
                 .map(|w| SubflowsheetRecord {
                     units: w.units.iter().map(|id| id.0).collect(),
                     minimized: w.minimized,
+                    tag: Some(w.tag),
+                    name: w.name.clone(),
                 })
                 .collect(),
             module_layout: self
@@ -669,12 +714,16 @@ impl Project {
                 )));
             }
         }
+        let tags = file.subflowsheets.iter().filter_map(|w| w.tag).collect();
+        let mut free_tags = free_window_tags(&tags);
         let subflowsheets: Vec<_> = file
             .subflowsheets
             .into_iter()
             .map(|w| Subflowsheet {
                 units: w.units.into_iter().map(UnitId).collect(),
                 minimized: w.minimized,
+                tag: w.tag.unwrap_or_else(|| free_tags.next().unwrap()),
+                name: w.name,
             })
             .collect();
         validate_windows(&subflowsheets, &flowsheet)?;
@@ -815,13 +864,15 @@ pub(crate) fn module_assembly(fs: &Flowsheet, unit: UnitId) -> Option<&ModuleAss
 /// - 3 → 4: no change. Version-3 records are a subset of version 4: material
 ///   streams keep their port indices (energy ports follow the material
 ///   ports), and the new energy and group records did not exist before.
+/// - 5 → 6: no structural change. Older window records remain readable,
+///   and the reader assigns missing tags in window order.
 pub(crate) fn migrate(
     mut value: serde_json::Value,
     version: u64,
 ) -> Result<serde_json::Value, ProjectError> {
     for from in version..FORMAT_VERSION {
         match from {
-            1..=3 => {}
+            1..=3 | 5 => {}
             4 => migrate_reactions(&mut value)?,
             _ => return Err(ProjectError::UnsupportedVersion(Some(version))),
         }
