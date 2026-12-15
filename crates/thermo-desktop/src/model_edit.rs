@@ -13,6 +13,7 @@ use flowsheet_project::{
 };
 
 use crate::editor::Editor;
+use crate::units::UnitDisplay;
 
 const MODEL_CHANGE_INTERACTIONS: &str = "Explicit zero-kij approximation selected in Change model.";
 
@@ -75,7 +76,7 @@ impl ModelChange {
             effects.push("Pseudo-component characterisation inputs will be kept.".into());
         }
         effects.push(interaction_effect(current, &proposed));
-        effects.push(ph_effect(current, &proposed));
+        effects.push(ph_effect(current, &proposed, ed.display()));
         let mut change = Self {
             proposed,
             blockers: Vec::new(),
@@ -327,12 +328,16 @@ fn interaction_effect(current: &PackageSelection, proposed: &PackageSelection) -
     }
 }
 
-fn ph_effect(current: &PackageSelection, proposed: &PackageSelection) -> String {
+fn ph_effect(
+    current: &PackageSelection,
+    proposed: &PackageSelection,
+    units: UnitDisplay,
+) -> String {
     let descriptor = proposed.variant.descriptor();
     if !descriptor.capabilities.ph {
         return format!(
             "PH search unavailable. {}.",
-            crate::package_display::operating_range(descriptor.envelope)
+            crate::package_display::operating_range(descriptor.envelope, units)
         );
     }
     let bounds = |package: &PackageSelection| {

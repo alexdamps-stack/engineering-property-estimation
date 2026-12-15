@@ -17,6 +17,7 @@ pub enum PackageFamily {
     ActivityCoefficient,
     Aqueous,
     Electrolyte,
+    Utility,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
