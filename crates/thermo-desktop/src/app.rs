@@ -1307,15 +1307,14 @@ impl FlowsheetApp {
             self.reveal_target = Some(Selection::Unit(unit));
         }
         let palette_enabled = !dialog_open && !self.inventory_control_open;
-        let analysis_only = match ed.package_solve_blocker() {
-            Some(crate::editor::PackageSolveBlocker::AnalysisOnly(reason)) => Some(reason),
-            _ => None,
-        };
+        let package = ed
+            .package
+            .as_ref()
+            .map(|selection| selection.variant.descriptor());
+        let analysis_only = package.is_some_and(|p| !p.capabilities.flowsheet_solve);
         let mut insert = None;
         self.workspace_layout.show_palette(ui, |ui| {
-            insert = self
-                .palette
-                .show(ui, palette_enabled, analysis_only.as_deref());
+            insert = self.palette.show(ui, palette_enabled, package);
         });
         if let Some(kind) = insert {
             CommandId::Insert(kind).command().execute(self, ctx, None);
@@ -1347,7 +1346,7 @@ impl FlowsheetApp {
         let canvas_response = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
                 workspace_tabs::describe_panel(ui, WorkspaceTab::Flowsheet.label());
-                if analysis_only.is_some() {
+                if analysis_only {
                     egui::Frame::group(ui.style())
                         .fill(ui.visuals().panel_fill)
                         .show(ui, |ui| {
