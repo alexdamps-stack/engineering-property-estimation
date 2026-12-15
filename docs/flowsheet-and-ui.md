@@ -467,6 +467,20 @@ Samples and the prefix reported on failure appear in the same order as in
 serial mode. The study **Concurrent workers** setting controls how many
 independent study points can run at once.
 
+For throughput sensitivity, select **Independent points**, **Linear grid**
+and a feed's **Molar flow**. With two to four positive material feeds, check
+**Scale all feeds proportionally** to keep their initial ratios. The selected
+feed sets the plot axis. Leaving the box clear changes only the selected feed.
+**Case rows** also qualify when all feed rates change by the same factor.
+
+For eligible flowsheets, the first point is solved normally. Later points
+can reuse its phase state while scaling rates, duties and reaction extents.
+Open **Attempts** on a row to see the reference point and scale factor.
+The same information is included in the CSV. A changed feed ratio, fixed
+duty or extent, flow-dependent pressure drop, equipment sizing, requested
+recycle residual or failed numerical check causes a fresh solve. Ordered
+continuation and property studies retain their existing behavior.
+
 Study setup and results use the project's display units, unit overrides and
 decimal preference. Study pressures are absolute. If the pressure override
 is bar(g), the study displays those pressures in bar(a). Results and plots

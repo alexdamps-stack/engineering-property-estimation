@@ -6,6 +6,25 @@ import Std
    parameterized by its scalar type and property relations. -/
 namespace Flowsheet
 
+-- A common positive multiplier preserves each inlet + generation = outlet
+-- equation, including signed duty terms and fixed-conversion generation.
+theorem scale_balance (k inlet extent coeff outlet : Rat)
+    (h : inlet + coeff * extent = outlet) :
+    k * inlet + coeff * (k * extent) = k * outlet := by
+  grind
+
+theorem scale_fraction (k n total : Rat) (hk : k > 0) (_ht : total > 0) :
+    (k * n) / (k * total) = n / total := by
+  grind
+
+-- If the complete return map scales, so does a closed recycle, without
+-- assuming that the fixed point is unique.
+theorem scale_recycle {X : Type} (scale : X → X) (F : X → X → X)
+    (homogeneous : ∀ f r, F (scale f) (scale r) = scale (F f r))
+    (feed tear : X) (closed : F feed tear = tear) :
+    F (scale feed) (scale tear) = scale tear := by
+  rw [homogeneous, closed]
+
 -- B v is the component return after reaction and splitting. The phase
 -- relation can include stability. This proves elimination, not existence.
 theorem eliminate_liquid {I : Type} (f v : I → Rat)

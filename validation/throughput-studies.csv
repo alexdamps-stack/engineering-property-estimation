@@ -1,0 +1,17 @@
+run,train,recipe,scaled_first,cold_us,scaled_us,max_scaled_error
+initial,hydrogen,standard,false,2997344,167499,8.177728570320676e-16
+initial,hydrogen,standard,true,2647723,65534,8.177728570320676e-16
+initial,hydrogen,tight,false,2647771,60956,9.179581221875302e-16
+initial,hydrogen,tight,true,2632670,61746,9.179581221875302e-16
+initial,condensate,standard,false,2635800,75183,1.787459069646502e-14
+initial,condensate,standard,true,2651002,61078,1.787459069646502e-14
+initial,condensate,tight,false,2650109,59602,2.6519117472262355e-14
+initial,condensate,tight,true,2648611,62718,2.6519117472262355e-14
+repeat,hydrogen,standard,false,2675158,55425,8.177728570320676e-16
+repeat,hydrogen,standard,true,2672356,55109,8.177728570320676e-16
+repeat,hydrogen,tight,false,2669301,53506,9.179581221875302e-16
+repeat,hydrogen,tight,true,2675990,55629,9.179581221875302e-16
+repeat,condensate,standard,false,2662721,55174,1.787459069646502e-14
+repeat,condensate,standard,true,2670492,55940,1.787459069646502e-14
+repeat,condensate,tight,false,2668880,54333,2.6519117472262355e-14
+repeat,condensate,tight,true,2673161,57331,2.6519117472262355e-14

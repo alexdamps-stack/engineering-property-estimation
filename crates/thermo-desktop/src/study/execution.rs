@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use super::*;
 
 pub(super) mod ordered;
+mod throughput;
 
 #[cfg(target_os = "linux")]
 pub(super) mod process_tests;
@@ -530,7 +531,7 @@ fn coordinate(
         return ordered::coordinate(executable, dir, manifest, cancel, notify, false);
     }
     let plan = IndependentPlan::read(dir)?.ok_or("The independent study plan pin is missing.")?;
-    schedule(dir, manifest, cancel, notify, &|index, attempt| {
+    throughput::run(dir, manifest, cancel, notify, &|index, attempt| {
         run_attempt(
             executable,
             dir,
@@ -563,7 +564,14 @@ fn schedule(
         let mut cancelled_point = false;
         let mut error = None;
         loop {
-            while next < planned && active < manifest.workers && !cancel.load(Ordering::Acquire) {
+            // Give a proportional sweep one chance to qualify before launching
+            // more workers. Other studies retain their normal parallelism.
+            let limit = if recorded == 0 && throughput::candidate(manifest) {
+                1
+            } else {
+                manifest.workers
+            };
+            while next < planned && active < limit && !cancel.load(Ordering::Acquire) {
                 let index = next;
                 let sender = sender.clone();
                 let launched = std::thread::Builder::new()
@@ -681,11 +689,17 @@ struct Evaluation {
     point: Point,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed: Option<RecycleStudySeed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    throughput: Option<throughput::Range>,
 }
 
 impl From<Point> for Evaluation {
     fn from(point: Point) -> Self {
-        Self { point, seed: None }
+        Self {
+            point,
+            seed: None,
+            throughput: None,
+        }
     }
 }
 
@@ -697,13 +711,13 @@ fn run_attempt(
     number: usize,
     timeout: u64,
     cancel: &AtomicBool,
-) -> Result<Point, String> {
+) -> Result<Evaluation, String> {
     let request = Request {
         index,
         ordered: None,
         independent: Some(plan),
     };
-    Ok(run_worker_attempt(executable, dir, &request, number, timeout, cancel)?.point)
+    run_worker_attempt(executable, dir, &request, number, timeout, cancel)
 }
 
 fn run_worker_attempt(
@@ -888,6 +902,7 @@ fn evaluate_attempt(
     let invalid =
         |error| Evaluation::from(point(Status::InvalidInput, error, vec![], vec![], start));
     let mut accepted_seed = None;
+    let mut throughput = None;
     let (applied, outputs, detail) = match &manifest.baseline {
         Baseline::Flowsheet { .. } => {
             let continuation = ordered.is_some();
@@ -898,6 +913,7 @@ fn evaluate_attempt(
                     (load_flowsheet(manifest, project)?, None)
                 }
             };
+            let baseline = throughput::baseline(manifest, &project);
             let applied = match apply_row(&mut project.flowsheet, &manifest.inputs, row) {
                 Ok(applied) => applied,
                 Err(error) => return Ok(invalid(error)),
@@ -917,6 +933,8 @@ fn evaluate_attempt(
             match results {
                 Ok((results, seed)) => {
                     accepted_seed = seed;
+                    throughput =
+                        baseline.and_then(|inputs| throughput::qualify(&project, &results, inputs));
                     (
                         applied,
                         manifest
@@ -1021,6 +1039,7 @@ fn evaluate_attempt(
     Ok(Evaluation {
         point: point(status, detail, applied, outputs, start),
         seed: accepted_seed,
+        throughput,
     })
 }
 

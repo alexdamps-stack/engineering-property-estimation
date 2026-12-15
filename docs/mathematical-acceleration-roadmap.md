@@ -62,6 +62,11 @@ A negative trial with sufficient margin can demonstrate instability for both ref
 
 ## 3. Analytical flowsheet scaling
 
+**Implemented for independent, fully eligible sensitivity studies.** See the
+[study controls](flowsheet-and-ui.md) and [validation](../validation/throughput-studies.md).
+Mixed flowsheets currently rerun the full model. Reusing an eligible upstream
+subgraph while recalculating the rest remains a separate extension.
+
 For a common throughput multiplier $\lambda>0$, an eligible steady-state flowsheet obeys
 
 $$

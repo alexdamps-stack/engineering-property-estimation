@@ -24,6 +24,12 @@ Lean, update the toolchain pin and the Linux archive checksum in CI together.
 
 ## What is proved
 
+The [throughput proofs](Flowsheet/Recycle.lean) check scaling of component
+balances with reaction generation, invariance of mole fractions, and
+preservation of a recycle fixed point under a homogeneous return map.
+The [study implementation](../../crates/thermo-desktop/src/study/execution/throughput.rs)
+checks which unit equations can use that assumption.
+
 | Module | Assumptions and claims | Corresponding simulator cases |
 | --- | --- | --- |
 | [Cubic](Flowsheet/Cubic.lean) | The single-division Halley correction equals the nested correction over exact rationals with nonzero slope and denominator. | [Cubic root guide](../../crates/thermo-models/src/cubic.rs) |

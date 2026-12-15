@@ -50,6 +50,7 @@ pub(crate) struct Studies {
 
 struct Draft {
     explicit: bool,
+    scale_feeds: bool,
     inputs: Vec<InputDraft>,
     outputs: Vec<Output>,
     unit: Option<UnitId>,
@@ -73,6 +74,7 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             explicit: false,
+            scale_feeds: false,
             inputs: vec![],
             outputs: vec![],
             unit: None,
@@ -649,13 +651,13 @@ impl Studies {
 
     fn flowsheet_input_values(&self, editor: &Editor) -> Result<Vec<f64>, String> {
         self.draft()
-            .inputs
-            .iter()
-            .map(|input| {
-                input_value(&editor.fs, input.key).ok_or_else(|| {
+            .input_keys(editor)
+            .into_iter()
+            .map(|key| {
+                input_value(&editor.fs, key).ok_or_else(|| {
                     format!(
                         "{} is unavailable or owned by another specification.",
-                        input_label(input.key, Some(editor))
+                        input_label(key, Some(editor))
                     )
                 })
             })
@@ -731,11 +733,11 @@ impl Studies {
             )),
             provenance,
             inputs: draft
-                .inputs
-                .iter()
-                .map(|draft| Binding {
-                    key: draft.key,
-                    label: input_label(draft.key, Some(editor)),
+                .input_keys(editor)
+                .into_iter()
+                .map(|key| Binding {
+                    key,
+                    label: input_label(key, Some(editor)),
                 })
                 .collect(),
             outputs: draft
@@ -770,6 +772,42 @@ impl Studies {
 }
 
 impl Draft {
+    // Keep the selected feed first so the saved plot uses its displayed rate.
+    fn feed_grid(&self, editor: &Editor) -> Option<Vec<Input>> {
+        let [input] = self.inputs.as_slice() else {
+            return None;
+        };
+        if self.explicit || self.ordered || !matches!(input.key, Input::Unit(_, Field::MolarFlow)) {
+            return None;
+        }
+        let mut keys = vec![input.key];
+        for unit in editor.fs.units() {
+            if matches!(unit.spec, UnitSpec::ParticleFeed(_)) {
+                return None;
+            }
+            if matches!(unit.spec, UnitSpec::Feed { .. }) {
+                let key = Input::Unit(unit.id.0, Field::MolarFlow);
+                if key != input.key {
+                    keys.push(key);
+                }
+            }
+        }
+        ((2..=MAX_INPUTS).contains(&keys.len())
+            && keys
+                .iter()
+                .all(|&key| input_value(&editor.fs, key).is_some_and(|v| v.is_finite() && v > 0.0)))
+        .then_some(keys)
+    }
+
+    fn input_keys(&self, editor: &Editor) -> Vec<Input> {
+        if self.scale_feeds
+            && let Some(keys) = self.feed_grid(editor)
+        {
+            return keys;
+        }
+        self.inputs.iter().map(|input| input.key).collect()
+    }
+
     fn study_mode(&self, property: bool) -> StudyMode {
         if self.ordered && !property {
             StudyMode::OrderedContinuation {
@@ -968,6 +1006,7 @@ impl Draft {
         }
         if let Some(index) = remove_input {
             self.inputs.remove(index);
+            self.scale_feeds = false;
         }
         let mut remove_output = None;
         for (index, output) in self.outputs.iter().enumerate() {
@@ -1101,7 +1140,32 @@ impl Draft {
                     .trim()
                     .parse()
                     .map_err(|_| "Enter a whole point count.")?;
-                grid(start, end, count)
+                let mut rows = grid(start, end, count)?;
+                if self.scale_feeds
+                    && !self.ordered
+                    && let Some(editor) = editor
+                {
+                    let keys = self.feed_grid(editor).ok_or(
+                        "Select two to four positive feeds or turn off proportional scaling.",
+                    )?;
+                    let reference = input_value(&editor.fs, keys[0]).unwrap();
+                    for row in &mut rows {
+                        let k = row[0].unwrap() / reference;
+                        if !k.is_normal() || k <= 0.0 {
+                            return Err("Proportional feed rates must be positive.".into());
+                        }
+                        for &key in &keys[1..] {
+                            let rate = k * input_value(&editor.fs, key).unwrap();
+                            if !rate.is_normal() {
+                                return Err(
+                                    "A scaled feed rate is outside the numerical range.".into()
+                                );
+                            }
+                            row.push(Some(rate));
+                        }
+                    }
+                }
+                Ok(rows)
             }
             _ => Err("Select one input for a linear grid.".into()),
         }
@@ -1153,6 +1217,12 @@ impl Draft {
                 );
                 text_row(ui, "Point count", &mut self.count);
             });
+        }
+        if let Some(keys) = editor.and_then(|editor| self.feed_grid(editor)) {
+            ui.checkbox(&mut self.scale_feeds, format!("Scale all {} feeds proportionally", keys.len()))
+                .on_hover_text("Use the selected feed for the grid and keep every other feed in its original ratio. All rates are saved with the study.");
+        } else {
+            self.scale_feeds = false;
         }
         Grid::new("study_execution").show(ui, |ui| {
             let timeout_label = if mode.is_independent() {
@@ -1308,6 +1378,42 @@ fn output_available(editor: &Editor, output: &Output) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn proportional_grid_keeps_the_selected_feed_first_and_preserves_ratios() {
+        let mut editor = Editor::default();
+        editor.load_project(
+            flowsheet_project::Project::from_json(include_str!(
+                "../../../../examples/stress-tests/condensate-standard.flowsheet.json"
+            ))
+            .unwrap(),
+        );
+        let units = editor.display();
+        let mut draft = Draft {
+            inputs: vec![InputDraft {
+                key: Input::Unit(2, Field::MolarFlow),
+                start: QuantityText::from_si(5.0, units, Quantity::MolarFlow),
+                end: QuantityText::from_si(40.0, units, Quantity::MolarFlow),
+                cells: vec![],
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            draft.rows(Some(&editor), units).unwrap()[0],
+            vec![Some(5.0)]
+        );
+        draft.scale_feeds = true;
+        let rows = draft.rows(Some(&editor), units).unwrap();
+        assert_eq!(
+            draft.input_keys(&editor),
+            [2, 1, 14].map(|id| Input::Unit(id, Field::MolarFlow))
+        );
+        assert_eq!(rows[0], [Some(5.0), Some(25.0), Some(0.1625)]);
+        assert_eq!(rows[4], [Some(40.0), Some(200.0), Some(1.3)]);
+        draft.ordered = true;
+        assert_eq!(draft.input_keys(&editor).len(), 1);
+        assert_eq!(draft.rows(Some(&editor), units).unwrap()[0].len(), 1);
+    }
+
     use std::sync::{atomic::AtomicBool, mpsc};
 
     use egui_kittest::{Harness, kittest::Queryable};

@@ -342,7 +342,7 @@ impl OrderedRun<'_> {
                 evaluation,
             };
             write(&point_path(self.dir, index), &record)?;
-            let Evaluation { point, seed } = record.evaluation;
+            let Evaluation { point, seed, .. } = record.evaluation;
             if let Some(seed) = seed {
                 self.progress.accepted = Some((index, seed));
             }

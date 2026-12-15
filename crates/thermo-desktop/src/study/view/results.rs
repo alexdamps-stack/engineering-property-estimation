@@ -561,9 +561,7 @@ impl Run {
     }
 
     fn sweep_axis(&self, units: UnitDisplay) -> Option<Vec<f64>> {
-        let [input] = self.manifest.inputs.as_slice() else {
-            return None;
-        };
+        let input = self.manifest.inputs.first()?;
         if self.manifest.grid != Some(true) {
             return None;
         }
