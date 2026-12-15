@@ -584,19 +584,22 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
         );
         return None;
     }
-    if let Some(UnitSpec::Feed {
-        molar_flow_mol_s, ..
-    }) = ed.fs.unit(id).map(|unit| &unit.spec)
-        && let Some(basis) = property_packages::reactive_analysis::SolventBasis::for_roster(
+    let solvent = match ed.fs.unit(id).map(|unit| &unit.spec) {
+        Some(UnitSpec::Feed {
+            molar_flow_mol_s, ..
+        }) => property_packages::reactive_analysis::SolventBasis::for_roster(
             package.variant.descriptor(),
             &package.components,
             None,
         )
-    {
+        .map(|basis| (basis, *molar_flow_mol_s)),
+        _ => None,
+    };
+    if let Some((basis, molar_flow_mol_s)) = solvent {
         let before = ed.feeds.get(&id).map(Vec::as_slice);
         let edit = ui
             .push_id(("feed_solvent", ed.project_generation, id), |ui| {
-                crate::solvent_input::show(ui, units, basis, before, *molar_flow_mol_s)
+                crate::solvent_input::show(ui, units, basis, before, molar_flow_mol_s)
             })
             .inner;
         if let Some((fractions, flow)) = edit
@@ -643,8 +646,15 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
             for (index, (id, value)) in package.components.iter().zip(&mut x).enumerate() {
                 let component = crate::component_display::ComponentDisplay::new(id);
                 let label = ui.add(egui::Label::new(component.label()).wrap());
-                let response = quantity_edit::mole_fraction(ui, label.id, value, units, role)
-                    .accessible_name(component.name.as_ref());
+                let response = quantity_edit::mole_fraction(
+                    ui,
+                    label.id,
+                    value,
+                    units,
+                    role,
+                    solvent.is_some(),
+                )
+                .accessible_name(component.name.as_ref());
                 if response.changed() && seeded {
                     seeded = false;
                     ui.request_repaint();

@@ -131,7 +131,14 @@ impl Report {
         for row in &mut rows {
             row.truncate(headers.len());
         }
-        super::tables::named_table(ui, "Reactive phase split", &headers, &rows, current);
+        super::tables::named_table(
+            ui,
+            "Reactive phase split",
+            &headers,
+            &rows,
+            current,
+            |_, _| None,
+        );
 
         let mut sample = 0;
         if points.len() > 1 {
@@ -178,6 +185,9 @@ impl Report {
                 .collect();
             let mut rows = format_readings(units, &readings);
             for (row, species) in rows.iter_mut().zip(&point.species) {
+                if species.molality.is_none() {
+                    row[1] = "—".into();
+                }
                 row.insert(0, species_label(&species.id).into());
             }
             super::tables::named_table(
@@ -191,6 +201,10 @@ impl Report {
                 ],
                 &rows,
                 current,
+                |row, column| {
+                    (column == 2 && point.species[row].molality.is_none())
+                        .then_some("Molality is undefined for the solvent")
+                },
             );
         }
         project_section(ui, "Verification", |ui| {

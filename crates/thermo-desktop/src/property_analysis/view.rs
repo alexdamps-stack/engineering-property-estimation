@@ -191,7 +191,6 @@ impl PropertyAnalysis {
         if let Some(analysis) = descriptor.analysis_only {
             ui.label(analysis.input_help);
         }
-        let roster = &prepared.selection().components;
         self.draft.set_units(units);
         let mut changed = false;
         inspector_grid(ui, ("amine_conditions", self.project_generation)).show(ui, |ui| {
@@ -205,7 +204,9 @@ impl PropertyAnalysis {
             );
         });
         changed |= self.show_solvent(ui, prepared);
-        changed |= self.draft.composition(ui, roster, self.project_generation);
+        changed |= self
+            .draft
+            .composition(ui, prepared, self.project_generation);
         if changed {
             self.inputs_changed();
         }
@@ -432,7 +433,7 @@ impl Draft {
                 ui.colored_label(Theme::for_ui(ui).error, error);
             }
         }
-        changed | self.composition(ui, &package.selection().components, generation)
+        changed | self.composition(ui, package, generation)
     }
 
     fn solvent(
@@ -441,13 +442,8 @@ impl Draft {
         package: &PreparedPackage,
         generation: u64,
     ) -> Result<bool, String> {
-        let selection = package.selection();
         let reactive = self.reactive_model(package);
-        let Some(basis) = SolventBasis::for_roster(
-            selection.variant.descriptor(),
-            &selection.components,
-            reactive,
-        ) else {
+        let Some(basis) = self.solvent_basis(package) else {
             return Ok(false);
         };
         let fractions = self.mole_fractions(package).ok();
@@ -477,7 +473,18 @@ impl Draft {
         Ok(true)
     }
 
-    fn composition(&mut self, ui: &mut Ui, roster: &[String], generation: u64) -> bool {
+    fn solvent_basis(&self, package: &PreparedPackage) -> Option<SolventBasis> {
+        let selection = package.selection();
+        SolventBasis::for_roster(
+            selection.variant.descriptor(),
+            &selection.components,
+            self.reactive_model(package),
+        )
+    }
+
+    fn composition(&mut self, ui: &mut Ui, package: &PreparedPackage, generation: u64) -> bool {
+        let roster = &package.selection().components;
+        let compact_reading = self.solvent_basis(package).is_some();
         let units = self.units;
         let basis = self.basis;
         let symbol = units.composition_fraction_symbol(basis);
@@ -509,7 +516,7 @@ impl Draft {
                     label.id,
                     value,
                     units,
-                    basis,
+                    (basis, compact_reading),
                     focus,
                     show_missing_error,
                 );

@@ -129,7 +129,14 @@ pub(super) fn phase_name(phase: Phase) -> &'static str {
 }
 
 fn table(ui: &mut Ui, headers: &[String], rows: &[Vec<String>], current: bool) {
-    named_table(ui, "Property analysis results", headers, rows, current);
+    named_table(
+        ui,
+        "Property analysis results",
+        headers,
+        rows,
+        current,
+        |_, _| None,
+    );
 }
 
 pub(super) fn named_table(
@@ -138,6 +145,7 @@ pub(super) fn named_table(
     headers: &[String],
     rows: &[Vec<String>],
     current: bool,
+    cell_hint: impl Fn(usize, usize) -> Option<&'static str>,
 ) {
     if !current {
         ui.strong("Previous-run table");
@@ -185,11 +193,17 @@ pub(super) fn named_table(
                                 let values = headers
                                     .iter()
                                     .zip(row)
+                                    .enumerate()
                                     .skip(1)
-                                    .map(|(header, value)| format!("{header} {value}."))
+                                    .map(|(col, (header, value))| {
+                                        let value = cell_hint(index, col).unwrap_or(value);
+                                        format!("{header} {value}.")
+                                    })
                                     .collect::<Vec<_>>()
                                     .join(" ");
                                 node.set_description(format!("{}{values}", result_status(current)));
+                            } else if let Some(hint) = cell_hint(index, column) {
+                                node.set_description(hint);
                             }
                         });
                         if column == 0 {
@@ -198,7 +212,11 @@ pub(super) fn named_table(
                             }
                             theme.focus_outline(ui, &cell, -2.0);
                         }
-                        cell
+                        if let Some(hint) = cell_hint(index, column) {
+                            cell.on_hover_text(hint)
+                        } else {
+                            cell
+                        }
                     })
                     .collect();
                 ids.push(finish_row(ui, index + 1, &cells));

@@ -18657,6 +18657,7 @@ fn run_reactive_analysis(h: &mut Harness<FlowsheetApp>, completion: &str) {
 #[test]
 fn property_analysis_reactive_water_runs_a_temperature_sweep_and_ph() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_project::PackageChoice::PengRobinson;
 
     let mut h = property_analysis_harness(
@@ -18692,6 +18693,14 @@ fn property_analysis_reactive_water_runs_a_temperature_sweep_and_ph() {
     h.run();
     let speciation = h.get_by_role_and_label(Role::Table, "Liquid speciation");
     speciation.get_by_label("Bicarbonate (HCO₃⁻)");
+    assert_eq!(
+        speciation
+            .get_by_role_and_label(Role::Cell, "—")
+            .accesskit_node()
+            .data()
+            .description(),
+        Some("Molality is undefined for the solvent")
+    );
     speciation
         .get_by_role_and_label(Role::RowHeader, "Water (H₂O)")
         .focus();
@@ -18721,6 +18730,7 @@ fn property_analysis_reactive_water_runs_a_temperature_sweep_and_ph() {
 #[test]
 fn property_analysis_reactive_mea_uses_solvent_inputs_without_editing_the_project() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_project::PackageChoice::Amine;
 
     let mut h = property_analysis_harness(
@@ -18742,6 +18752,10 @@ fn property_analysis_reactive_mea_uses_solvent_inputs_without_editing_the_projec
     h.run();
     key(&mut h, Key::Enter);
     h.get_by_label_contains("Sum 100 mol%");
+    let carbon = h.get_by_role_and_label(Role::SpinButton, "carbon dioxide mole fraction (mol%)");
+    let carbon_node = carbon.accesskit_node();
+    assert_eq!(carbon_node.data().value(), Some("4.47083"));
+    assert!((carbon_node.data().numeric_value().unwrap() - 4.470_832_241_927_2).abs() < 1e-12);
     h.get_by_label("Solvent composition helper")
         .click_accesskit();
     h.run();
@@ -18751,9 +18765,10 @@ fn property_analysis_reactive_mea_uses_solvent_inputs_without_editing_the_projec
     h.get_by_label_contains("pH is unavailable");
     h.get_by_role_and_label(Role::Table, "Reactive phase split")
         .get_by_role_and_label(Role::ColumnHeader, "Liquid loading (mol CO₂/mol MEA)");
-    h.get_by_role_and_label(Role::Table, "Liquid speciation")
-        .get_by_role_and_label(Role::ColumnHeader, "Amount (kmol/h)");
-    h.get_by_role_and_label(Role::Table, "Liquid speciation")
+    let speciation = h.get_by_role_and_label(Role::Table, "Liquid speciation");
+    speciation.get_by_role_and_label(Role::ColumnHeader, "Amount (kmol/h)");
+    speciation.get_by_role_and_label(Role::Cell, "—");
+    speciation
         .get_by_role_and_label(Role::RowHeader, "Bicarbonate (HCO₃⁻)")
         .focus();
     h.event(Event::PointerGone);
@@ -18791,6 +18806,7 @@ fn property_analysis_reactive_mea_uses_solvent_inputs_without_editing_the_projec
 #[test]
 fn feed_solvent_helper_applies_composition_and_flow_together_in_every_theme() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use engineering_desktop_style::theme::ThemePreset;
     use flowsheet_core::{UnitKind, UnitSpec};
     use flowsheet_project::{PackageChoice, PackageSelection};
@@ -18840,7 +18856,11 @@ fn feed_solvent_helper_applies_composition_and_flow_together_in_every_theme() {
         assert_eq!(molar_flow_mol_s, Some(10.0));
         let fractions = &editor.feeds[&id];
         assert!((fractions[0] / fractions[2] - 0.35).abs() < 1e-12);
-        h.get_by_role_and_label(Role::SpinButton, "carbon dioxide");
+        let carbon = h.get_by_role_and_label(Role::SpinButton, "carbon dioxide");
+        let carbon_node = carbon.accesskit_node();
+        let shown = fractions[0] * 100.0;
+        assert_eq!(carbon_node.data().value(), Some("3.7791"));
+        assert!((carbon_node.data().numeric_value().unwrap() - shown).abs() < 1e-12);
         assert!(
             editor
                 .undo_label()
