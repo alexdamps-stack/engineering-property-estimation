@@ -76,7 +76,7 @@ impl Editor {
         let selection = self
             .package
             .as_ref()
-            .ok_or("Choose a property model first.")?;
+            .ok_or("Choose a property package first.")?;
         let default = self
             .package_cache
             .get(selection)

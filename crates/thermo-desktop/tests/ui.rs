@@ -2318,15 +2318,18 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
 
     h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
     h.run();
-    h.get_by_label("Default model · MEA CO₂ pressure screen");
-    h.get_by_label("Default package · MEA CO₂ pressure screen");
+    assert_eq!(
+        h.query_all_by_label("Default package · MEA CO₂ pressure screen")
+            .count(),
+        2
+    );
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
     let table = h.get_by_role_and_label(Role::Table, "Project components");
     assert_eq!(table.query_all_by_label("Solvent").count(), 2);
     table.get_by_label("Solute");
-    select_property_section(&mut h, "Property model");
-    let properties = h.get_by_role_and_label(Role::TabPanel, "Property model");
+    select_property_section(&mut h, "Property package");
+    let properties = h.get_by_role_and_label(Role::TabPanel, "Property package");
     properties.get_by_label("MEA CO₂ pressure screen");
     properties.get_by_label("Experimental");
     h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
@@ -2549,16 +2552,17 @@ fn property_package_setup_edits_ph_limits_in_project_display_units() {
         let package = h.state().editor().package.as_ref().unwrap();
         assert!((package.ph_minimum_temperature_k - 253.15).abs() < 1e-10);
         assert!((package.ph_maximum_temperature_k - 400.65).abs() < 1e-10);
+        let status_package = h
+            .query_all_by_label("Default package · PR-BM")
+            .find(|node| node.accesskit_node().data().description().is_some())
+            .expect("package label in the status bar");
         assert_eq!(
-            h.get_by_label("Default package · PR-BM")
-                .accesskit_node()
-                .data()
-                .description(),
+            status_package.accesskit_node().data().description(),
             Some(envelope)
         );
         h.get_by_role_and_label(Role::Tab, "Properties").click();
         h.run();
-        select_property_section(&mut h, "Property model");
+        select_property_section(&mut h, "Property package");
         h.get_by_label_contains(&format!("Operating scope · {envelope}."));
     }
 }
@@ -3714,14 +3718,14 @@ fn workspace_layout_survives_relaunch_and_smaller_window_clamping() {
     };
     let mut h = reopen(&storage, vec2(800.0, 500.0));
     assert!(h.query_by_label("Unit operations").is_none());
-    assert!(h.query_by_label("Default model · PR-BM").is_none());
+    h.get_by_label("Default package · PR-BM");
     assert!(h.query_by_label("Stream table").is_none());
     for label in controls {
         h.get_by_role_and_label(Role::Button, label).click();
         h.run();
     }
     h.get_by_label("Unit operations");
-    h.get_by_label("Default model · PR-BM");
+    assert_eq!(h.query_all_by_label("Default package · PR-BM").count(), 2);
     h.get_by_label("Stream table");
     let small = h.state().editor().canvas_rect;
     assert_eq!(small.width(), 290.0);
@@ -4429,6 +4433,8 @@ fn tools_groups_unique_commands_in_all_theme_presets() {
         )]));
         let app = FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
         let mut h = harness(app, theme.base());
+        assert_eq!(h.query_all_by_label("Default package · PR-BM").count(), 2);
+        h.get_by_role_and_label(Role::Button, "Change package");
         open_menu_path(&mut h, &["Tools"]);
         let tools = h.get_by_role_and_label(Role::Menu, "Tools");
         let mut previous = f32::NEG_INFINITY;
@@ -4469,6 +4475,7 @@ fn tools_groups_unique_commands_in_all_theme_presets() {
             "Edit components",
             "Property model…",
             "Change model",
+            "Change package",
             "Utility profile actions",
             "Analysis actions",
             "Study actions",
@@ -5668,8 +5675,10 @@ fn command_search_keeps_previous_tools_entries_and_submenu_terms() {
     open_command_search(&mut h);
     for (query, labels) in [
         ("edit components", ["Edit components"].as_slice()),
-        ("change model", &["Change model"]),
-        ("change property package", &["Change model"]),
+        ("change model", &["Change package"]),
+        ("change package", &["Change package"]),
+        ("change property model", &["Change package"]),
+        ("change property package", &["Change package"]),
         (
             "utility profile actions",
             &[
@@ -5712,7 +5721,13 @@ fn command_search_keeps_previous_tools_entries_and_submenu_terms() {
     h.get_by_role_and_label(Role::ListItem, "Property package…");
     key(&mut h, Key::Enter);
     h.run();
-    assert!(property_section(&h, "Property model").is_focused());
+    assert!(property_section(&h, "Property package").is_focused());
+
+    open_command_search(&mut h);
+    search_for(&mut h, "change model");
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(dropdown_has_focus(&h, "Proposed package"));
 }
 
 #[test]
@@ -5933,7 +5948,7 @@ fn property_sections_are_keyboard_operable_and_remembered() {
     }
     assert!(property_section(&h, "Components").is_focused());
     for (direction, section) in [
-        (Key::ArrowDown, "Property model"),
+        (Key::ArrowDown, "Property package"),
         (Key::ArrowDown, "Reactions"),
         (Key::ArrowDown, "Utilities"),
         (Key::ArrowDown, "Reference data"),
@@ -5975,7 +5990,7 @@ fn tools_deep_links_open_sections_in_wide_and_narrow_properties() {
         h.set_size(size).run();
         for (command, section, control) in [
             ("Components…", "Components", "Edit components"),
-            ("Property package…", "Property model", "Change model"),
+            ("Property package…", "Property package", "Change package"),
             ("Utilities…", "Utilities", "Utilities"),
             (
                 "Property analysis…",
@@ -6003,14 +6018,14 @@ fn tools_deep_links_open_sections_in_wide_and_narrow_properties() {
             } else {
                 assert!(properties.query_by_role(Role::TabList).is_none());
                 properties.get_by_role_and_label(Role::TabPanel, section);
-                let focus = if matches!(section, "Components" | "Property model") {
+                let focus = if matches!(section, "Components" | "Property package") {
                     properties.get_by_label(control)
                 } else {
                     dropdown_trigger(&h, "Property sections")
                 };
                 assert!(focus.is_focused(), "{section}");
             }
-            if matches!(section, "Components" | "Property model") {
+            if matches!(section, "Components" | "Property package") {
                 h.get_by_label(control).focus();
                 h.run();
                 key(&mut h, Key::Enter);
@@ -6053,7 +6068,7 @@ fn compact_property_picker_reaches_every_section_at_high_scale() {
     tab_to_dropdown(&mut h, "Property sections");
 
     for (section, direction) in [
-        ("Property model", Modifiers::NONE),
+        ("Property package", Modifiers::NONE),
         ("Reactions", Modifiers::NONE),
         ("Utilities", Modifiers::NONE),
         ("Reference data", Modifiers::NONE),
@@ -6061,7 +6076,7 @@ fn compact_property_picker_reaches_every_section_at_high_scale() {
         ("Reference data", Modifiers::SHIFT),
         ("Utilities", Modifiers::SHIFT),
         ("Reactions", Modifiers::SHIFT),
-        ("Property model", Modifiers::SHIFT),
+        ("Property package", Modifiers::SHIFT),
         ("Components", Modifiers::SHIFT),
     ] {
         key(&mut h, Key::Enter);
@@ -6078,7 +6093,7 @@ fn compact_property_picker_reaches_every_section_at_high_scale() {
     }
 
     for section in [
-        "Property model",
+        "Property package",
         "Reactions",
         "Utilities",
         "Property analysis",
@@ -6170,10 +6185,10 @@ fn dropdowns_expose_current_values_expansion_and_selection() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     for (label, initial, alternative) in [
         ("Units:", "Process metric", "SI"),
-        ("Proposed model", "PR-BM", "PR"),
+        ("Proposed package", "PR-BM", "PR"),
     ] {
-        if label == "Proposed model" {
-            h.get_by_label("Change model").click();
+        if label == "Proposed package" {
+            h.get_by_label("Change package").click();
             h.run();
         }
         let send_action = |h: &mut Harness<FlowsheetApp>, action| {
@@ -11831,7 +11846,7 @@ fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
     h.get_by_label("CUT-TO-ALT · Alternate (PR-BM) to Alternate (PR)");
     h.get_by_label("CUT-TO-PROJECT · Project (PR) to Project (PR-BM)");
     assert_eq!(h.state().editor().to_project().unwrap(), before);
-    h.get_by_label("Apply model change").click();
+    h.get_by_label("Apply package change").click();
     h.run();
     let ed = h.state_mut().editor_mut();
     assert_eq!(
@@ -11869,7 +11884,7 @@ fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
     h.get_by_label_contains("CUT-TO-ALT, CUT-TO-PROJECT: property package");
     h.get_by_label("CUT-TO-ALT · Alternate (PR) to unavailable");
     assert!(
-        h.get_by_label("Apply model change")
+        h.get_by_label("Apply package change")
             .accesskit_node()
             .is_disabled()
     );
@@ -11883,11 +11898,11 @@ fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
     h.get_by_label("CUT-TO-ALT: the destination package is already used by the inlet");
     h.get_by_label_contains("Select the named units on the Flowsheet");
     assert!(
-        !h.get_by_label("Apply model change")
+        !h.get_by_label("Apply package change")
             .accesskit_node()
             .is_disabled()
     );
-    h.get_by_label("Apply model change").click();
+    h.get_by_label("Apply package change").click();
     h.run();
     let ed = h.state_mut().editor_mut();
     assert_eq!(ed.package.as_ref(), Some(&package));
@@ -11897,17 +11912,17 @@ fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
 }
 
 fn review_model(h: &mut Harness<FlowsheetApp>, proposed: &str) {
-    if h.query_by_label("Change model").is_none() {
-        select_property_section(h, "Property model");
+    if h.query_by_label("Change package").is_none() {
+        select_property_section(h, "Property package");
     }
-    h.get_by_label("Change model").click();
+    h.get_by_label("Change package").click();
     h.run();
-    dropdown_trigger(h, "Proposed model").click();
+    dropdown_trigger(h, "Proposed package").click();
     h.run();
     h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, proposed)
         .click();
     h.run();
-    h.get_by_label("Review model change").click();
+    h.get_by_label("Review package change").click();
     h.run();
 }
 
@@ -13007,6 +13022,12 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
     };
     let [toolbar, results, status] =
         ["toolbar", "bottom_panel", "status_bar"].map(|name| panel_rect(&h, name));
+    let package_label = h.get_by(|node| {
+        node.role() == Role::Label
+            && (node.label().as_deref() == Some("Default package · PR-BM")
+                || node.value().as_deref() == Some("Default package · PR-BM"))
+    });
+    assert!(status.contains_rect(package_label.rect()));
     assert!(status.contains_rect(h.get_by_label("Qualified").rect()));
     assert!(
         toolbar.bottom() <= canvas.top(),
@@ -18168,14 +18189,14 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     key(&mut h, Key::Tab);
     key(&mut h, Key::Enter);
     for _ in 0..20 {
-        if h.get_by_label("Change model").is_focused() {
+        if h.get_by_label("Change package").is_focused() {
             break;
         }
         key(&mut h, Key::Tab);
     }
-    assert!(h.get_by_label("Change model").is_focused());
+    assert!(h.get_by_label("Change package").is_focused());
     key(&mut h, Key::Enter);
-    assert!(dropdown_has_focus(&h, "Proposed model"));
+    assert!(dropdown_has_focus(&h, "Proposed package"));
     key(&mut h, Key::Enter);
     assert!(
         h.get_by_role_and_label(Role::ListBoxOption, "PR")
@@ -18185,22 +18206,22 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     assert!(h.get_by_label("SRK").is_focused());
     assert_eq!(model(&h), PackageChoice::PengRobinson);
     key(&mut h, Key::Enter);
-    assert!(dropdown_has_focus(&h, "Proposed model"));
+    assert!(dropdown_has_focus(&h, "Proposed package"));
     key(&mut h, Key::Enter);
     assert!(h.get_by_label("SRK").is_focused());
     // The remaining packages after SRK can receive focus to explain their refusal.
     key(&mut h, Key::ArrowDown);
     assert!(h.get_by_label("GERG-2008").is_focused());
     key(&mut h, Key::Escape);
-    assert!(dropdown_has_focus(&h, "Proposed model"));
+    assert!(dropdown_has_focus(&h, "Proposed package"));
     assert_eq!(h.state().editor().to_project().unwrap(), baseline);
 
     key(&mut h, Key::Tab);
-    assert!(h.get_by_label("Review model change").is_focused());
+    assert!(h.get_by_label("Review package change").is_focused());
     key(&mut h, Key::Enter);
     h.get_by_label("Current PR · Proposed SRK");
-    h.get_by_label_contains("the current model will be marked stale");
-    assert!(h.get_by_label("Apply model change").rect().bottom() <= 500.0);
+    h.get_by_label_contains("the current package will be marked stale");
+    assert!(h.get_by_label("Apply package change").rect().bottom() <= 500.0);
     assert!(h.get_by_label("Back").is_focused());
     h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
     h.run();
@@ -18209,7 +18230,7 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     h.get_by_label("Current PR · Proposed SRK");
     assert_eq!(h.state().editor().to_project().unwrap(), baseline);
     key(&mut h, Key::Escape);
-    assert!(h.get_by_label("Change model").is_focused());
+    assert!(h.get_by_label("Change package").is_focused());
     assert_eq!(h.state().editor().to_project().unwrap(), baseline);
 
     key(&mut h, Key::Enter);
@@ -18221,7 +18242,7 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     key(&mut h, Key::Tab);
     assert!(h.get_by_label("Cancel").is_focused());
     key(&mut h, Key::Tab);
-    assert!(h.get_by_label("Apply model change").is_focused());
+    assert!(h.get_by_label("Apply package change").is_focused());
     key(&mut h, Key::Enter);
     assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
     assert_eq!(h.state().editor().results, baseline.results);
@@ -18240,9 +18261,9 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     let package = h.state().editor().package.clone().unwrap();
-    h.get_by_label("Change model").click();
+    h.get_by_label("Change package").click();
     h.run();
-    assert!(dropdown_has_focus(&h, "Proposed model"));
+    assert!(dropdown_has_focus(&h, "Proposed package"));
     key(&mut h, Key::Enter);
     let text = |model: PackageChoice| {
         let descriptor = model.descriptor();
@@ -18270,7 +18291,7 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
     key(&mut h, Key::Enter);
     assert!(h.get_by_label(&text(final_model)).is_focused());
     key(&mut h, Key::Escape);
-    assert!(dropdown_has_focus(&h, "Proposed model"));
+    assert!(dropdown_has_focus(&h, "Proposed package"));
     assert_eq!(
         h.state().editor().package.as_ref().unwrap().variant,
         package.variant
@@ -18283,7 +18304,7 @@ fn model_draft_is_cleared_on_input_edit_and_identical_project_replacement() {
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     review_model(&mut h, "PR");
-    h.get_by_label("Apply model change");
+    h.get_by_label("Apply package change");
     h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
     h.run();
     let valve = unit_of_kind(&h, UnitKind::Valve);
@@ -18295,15 +18316,15 @@ fn model_draft_is_cleared_on_input_edit_and_identical_project_replacement() {
     );
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
-    select_property_section(&mut h, "Property model");
-    h.get_by_label("Change model");
-    assert!(h.query_by_label("Apply model change").is_none());
+    select_property_section(&mut h, "Property package");
+    h.get_by_label("Change package");
+    assert!(h.query_by_label("Apply package change").is_none());
     review_model(&mut h, "PR");
     let ed = h.state_mut().editor_mut();
     ed.load_project(ed.to_project().unwrap());
     h.run();
-    h.get_by_label("Change model");
-    assert!(h.query_by_label("Apply model change").is_none());
+    h.get_by_label("Change package");
+    assert!(h.query_by_label("Apply package change").is_none());
 }
 
 #[test]
@@ -18336,8 +18357,8 @@ fn properties_exposes_read_only_data_at_compact_and_wide_sizes() {
                 .query_by_label("Select a unit or stream to inspect it.")
                 .is_none()
         );
-        assert!(panel.query_by_label("Change model").is_none());
-        select_property_section(&mut h, "Property model");
+        assert!(panel.query_by_label("Change package").is_none());
+        select_property_section(&mut h, "Property package");
         h.get_by_label_contains("Interaction data · Source recorded");
         select_property_section(&mut h, "Reference data");
         assert!(h.query_by_label("0.02").is_none());
@@ -19346,7 +19367,7 @@ fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
     let mut h = harness(app, egui::Theme::Light);
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
-    select_property_section(&mut h, "Property model");
+    select_property_section(&mut h, "Property package");
     let roster = h.get_by_label_contains("Accepted roster ·");
     use egui_kittest::kittest::NodeT;
     let roster_label = roster.accesskit_node().data().value().unwrap().to_owned();
@@ -19414,7 +19435,7 @@ fn package_assignment_reveals_its_stream_cutter_from_properties() {
     h.run();
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
-    select_property_section(&mut h, "Property model");
+    select_property_section(&mut h, "Property package");
     let section = h.get_by_role_and_label(
         Role::DisclosureTriangle,
         "Stream Cutter package assignments",
@@ -19448,7 +19469,6 @@ fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
         1.25,
     );
     h.get_by_label("Unsolved");
-    h.get_by_label("Default package · PR-BM");
     let valve = unit_of_kind(&h, UnitKind::Valve);
     let UnitSpec::Valve {
         pressure: PressureSpec::OutletPressure(Some(original_pressure)),
@@ -19460,6 +19480,7 @@ fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
     h.run();
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
+    h.get_by_label("Default package · PR-BM");
     h.get_by_label("Unsolved");
     h.get_by_label("Solve (F5)").focus();
     h.run();
@@ -19565,10 +19586,10 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     h.get_by_label("UI test values, not a characterisation");
 
     // Packages without pseudo-components are disabled in the model list.
-    select_property_section(&mut h, "Property model");
-    h.get_by_label("Change model").click();
+    select_property_section(&mut h, "Property package");
+    h.get_by_label("Change package").click();
     h.run();
-    dropdown_trigger(&h, "Proposed model").click();
+    dropdown_trigger(&h, "Proposed package").click();
     h.run();
     for label in ["GERG-2008", "Gas mixtures", "Methanol–water (NRTL)"] {
         assert!(
@@ -19586,10 +19607,10 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     }
     h.get_by_label("SRK").click();
     h.run();
-    h.get_by_label("Review model change").click();
+    h.get_by_label("Review package change").click();
     h.run();
     h.get_by_label_contains("Pseudo-component characterisation inputs will be kept");
-    h.get_by_label("Apply model change").click();
+    h.get_by_label("Apply package change").click();
     h.run();
     let switched = h.state().editor().package.clone().unwrap();
     assert_eq!(switched.variant, PackageChoice::SoaveRedlichKwong);
@@ -19611,10 +19632,10 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     h.get_by_label("Pseudo-components (2)");
 
     // Clicking a disabled package changes nothing.
-    select_property_section(&mut h, "Property model");
-    h.get_by_label("Change model").click();
+    select_property_section(&mut h, "Property package");
+    h.get_by_label("Change package").click();
     h.run();
-    dropdown_trigger(&h, "Proposed model").click();
+    dropdown_trigger(&h, "Proposed package").click();
     h.run();
     h.get_by_label("GERG-2008").click();
     h.run();

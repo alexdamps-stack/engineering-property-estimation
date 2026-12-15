@@ -190,10 +190,10 @@ New Open Save | Undo Redo | Solve (F5) Auto-solve | − 100% + Fit | Units ▾
 | Toolbar | File and history groups, **Solve** (replaced by **Cancel** with progress while solving) and **Auto-solve**, canvas zoom and **Fit**, the project's **Units** picker, and the workspace layout group. The toolbar adapts to the active workspace. |
 | Palette | Filter by unit or category, reuse recent units, or browse categorized equipment and stream endpoints. |
 | Canvas | PFD with equipment symbols, editable tags, and port connections. Zoom, pan, or use **View → Fit view** (`F`) to frame the drawing. Fit remains active through canvas resizes until you pan or zoom. |
-| Inspector | The selection header shows the editable tag or stream name, kind, status chip, and **Inspector actions** menu. In long equipment forms, section chips expand their section, scroll to it, and focus its heading. |
-| Properties | The workspace lists project sections beside the selected section's content. Use **Properties → Reactions** to edit the project reaction library and ordered reaction sets. The reactor inspector selects the applicable set. |
+| Inspector | The selection header shows the editable tag or stream name, kind, status chip, and **Inspector actions** menu. Without a selection, the inspector shows the default package and **Change package**. In long equipment forms, section chips expand their section, scroll to it, and focus its heading. |
+| Properties | The workspace lists project sections beside the selected section's content. Open **Property package** to review the selected package and its operating limits. **Reference data** shows its thermodynamic method under **Model**. Use **Reactions** to edit the project reaction library and ordered reaction sets. The reactor inspector selects the applicable set. |
 | Results | **Messages**, **Stream table**, and **Energy streams** when energy streams exist. Each tab offers **Copy**. The stream table also offers **Rows** and **CSV**. |
-| Status bar | The active property package, solve status, and counts of errors and warnings. A timestamp is available for the latest recorded solve or attempt. |
+| Status bar | The default property package (for example **Default package · PR-BM**), solve status, and counts of errors and warnings. A timestamp is available for the latest recorded solve or attempt. |
 
 Choose a preset from the toolbar **Layout** picker or **View → Layout**.
 **Draw** hides Results. **Inspect** shows all three panels. **Review** hides
@@ -213,7 +213,7 @@ and transport properties are reported for each phase. **Copy from stream** fills
 temperature, pressure and overall composition from a current solved material
 stream. The composition can be entered in mole or mass fractions.
 
-Select **Amine Package — Experimental** for a water/MEA/CO₂ project and
+Select **MEA CO₂ pressure screen** for a water/MEA/CO₂ project and
 open **Properties → Property analysis** to evaluate equilibrium CO₂ partial
 pressure for an apparent liquid composition. The project saves the package
 selection and the analysis stays in the desktop session. Flowsheet solving
@@ -225,9 +225,10 @@ requires TP and PH, which this pressure screen cannot provide.
 ### 4.1 Demonstration workflow
 
 1. Open **Properties** on a blank flowsheet. Add methane, ethane, propane,
-   nitrogen, and carbon dioxide in that order. Choose PR-BM, enter a PH search
-   interval of 200–400 K, and apply the package. The example uses the same
-   components and synthetic zero binary interactions.
+   nitrogen, and carbon dioxide in that order. Use **Choose property package**
+   to select PR-BM, enter a PH search interval of 200–400 K, and apply the
+   package. The example uses the same components and synthetic zero binary
+   interactions.
    [Demonstration project](../examples/demonstration.flowsheet.json).
 2. Place Feed 1, Feed 2, Mixer (M-100), Cooler (E-100), Valve (V-100),
    Separator (D-100), and two Product units named Vapor and
@@ -341,9 +342,11 @@ calculated role.
   kind, or reveal an existing equipment tag or stream. Use the arrow keys
   and Enter to choose a result.
 - **Tools** groups commands under **Properties**, **Studies**, and **Catalogs**.
-  Edit components and change the property package from their Properties sections
-  or command search. Utility profile, property analysis, and study actions
-  are available inside their tools and through command search.
+  Open **Tools → Property package…**, then choose **Change package** to review
+  and apply a new selection. Command search also finds these actions with
+  **property model** and **change model**. Edit components from the
+  **Components** section or command search. Utility profile, property analysis,
+  and study actions are available inside their tools and through command search.
 - Right-click an item or blank canvas for actions specific to equipment,
   streams, or the drawing. With canvas focus use `Shift+F10` or the Menu key
   to open the context menu.

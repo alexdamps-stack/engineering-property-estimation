@@ -296,7 +296,7 @@ impl CommandId {
             Self::Components => ("Components…", None),
             Self::PropertyModel => ("Property package…", None),
             Self::EditComponents => ("Edit components", None),
-            Self::ChangeModel => ("Change model", None),
+            Self::ChangeModel => ("Change package", None),
             Self::EditReactions => ("Edit in Properties → Reactions", None),
             Self::Reaction(action) => (
                 match action {
@@ -558,7 +558,7 @@ impl Command {
             Solve | AutoSolve
                 if app.workspace_tab == WorkspaceTab::Properties && app.model_editor.is_some() =>
             {
-                Some("Finish reviewing the property model first.".into())
+                Some("Finish reviewing the package change first.".into())
             }
             Solve => solve_disabled_reason(editor),
             AutoSolve => editor
