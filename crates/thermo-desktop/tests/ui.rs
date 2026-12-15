@@ -12543,6 +12543,114 @@ fn palette_filter_announces_results_restores_collapse_and_places_with_enter() {
 }
 
 #[test]
+fn package_capabilities_mark_palette_and_canvas_before_solving() {
+    use egui::accesskit::Role;
+    use egui_kittest::SnapshotResults;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    let brine = PackageSelection::default_for(
+        PackageChoice::KclBrine,
+        ["water", thermo_data::kcl_water::KCL_COMPONENT_ID]
+            .map(str::to_owned)
+            .into(),
+        "",
+    );
+    let ps = "This unit needs pressure–entropy (PS) flashes, which KCl brine does not provide.";
+    let vlle = "This unit needs vapor–liquid–liquid equilibrium (VLLE) flashes, which KCl brine does not provide.";
+    let mut snapshots = SnapshotResults::new();
+    for theme in ThemePreset::ALL {
+        let mut storage = LayoutStorage::default();
+        ThemePreset::save(Some(theme), &mut storage);
+        let mut app = FlowsheetApp::default().with_saved_workspace_layout(Some(&storage));
+        app.editor_mut().new_project(brine.clone());
+        let decanter = app
+            .editor_mut()
+            .add_unit_at(UnitKind::Decanter, egui::pos2(-140.0, 0.0));
+        let mut h = harness(app, theme.base());
+        for (query, kind, reason) in [
+            ("Decanter", UnitKind::Decanter, vlle),
+            ("Pressure change", UnitKind::Compressor, ps),
+        ] {
+            h.get_by_role_and_label(Role::TextInput, "Filter units")
+                .focus();
+            h.run();
+            key(&mut h, Key::Escape);
+            h.event(Event::Text(query.into()));
+            h.run();
+            let row = h.get_by_role_and_label(Role::Button, kind.label());
+            assert!(!row.accesskit_node().is_disabled());
+            assert_eq!(
+                row.accesskit_node().data().description(),
+                Some(format!("Drawn only. {reason}").as_str())
+            );
+        }
+        let valve = h.get_by_role_and_label(Role::Button, "Valve");
+        assert!(
+            valve
+                .accesskit_node()
+                .data()
+                .description()
+                .is_none_or(|description| !description.contains("Drawn only"))
+        );
+        h.get_by_role_and_label(Role::Button, "Compressor").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        let compressor = unit_of_kind(&h, UnitKind::Compressor);
+        let recent = h.get_by_role_and_label(Role::Button, "Recent Compressor");
+        assert!(!recent.accesskit_node().is_disabled());
+        assert_eq!(
+            recent.accesskit_node().data().description(),
+            Some(format!("Drawn only. {ps}").as_str())
+        );
+
+        h.get_by_label_contains("Messages, ").click();
+        h.run();
+        let editor = h.state().editor();
+        let compressor_name = &editor.fs.unit(compressor).unwrap().name;
+        let decanter_name = &editor.fs.unit(decanter).unwrap().name;
+        h.get_by_role_and_label(Role::Link, &format!("⚠ Warning · {compressor_name} · {ps}"));
+        let warning = format!("⚠ Warning · {decanter_name} · {vlle}");
+        let link = h.get_by_role_and_label(Role::Link, &warning);
+        link.focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        assert_eq!(
+            h.state().editor().selection,
+            Some(Selection::Unit(decanter))
+        );
+        let name = &h.state().editor().fs.unit(decanter).unwrap().name;
+        h.get_by_role_and_label(Role::Status, &format!("{name} (Decanter). Warning. {vlle}"));
+        assert!(!h.state().editor().is_solving());
+        assert!(h.state().editor().failure.is_none());
+
+        if theme == ThemePreset::DarkClassic {
+            h.event(Event::PointerGone);
+            h.run();
+            check_snapshot(&mut h, "package_unit_availability_dark");
+            snapshots.extend_harness(&mut h);
+        }
+
+        let mut project = h.state().editor().to_project().unwrap();
+        project.package =
+            PackageSelection::default_for(PackageChoice::PengRobinson, vec!["water".into()], "");
+        h.state_mut().editor_mut().load_project(project);
+        h.run();
+        assert!(
+            h.get_by_role_and_label(Role::Button, "Recent Compressor")
+                .accesskit_node()
+                .data()
+                .description()
+                .is_none_or(|description| !description.contains("Drawn only"))
+        );
+        assert!(h.query_by_label_contains(vlle).is_none());
+        assert!(h.query_by_label_contains(ps).is_none());
+    }
+    snapshots.unwrap();
+}
+
+#[test]
 fn palette_recents_share_insert_and_keep_four_distinct_kinds_after_relaunch() {
     use egui::accesskit::Role;
 

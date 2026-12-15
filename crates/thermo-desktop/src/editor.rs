@@ -1216,7 +1216,9 @@ impl Editor {
     ) -> impl Iterator<Item = (UnitId, ItemStatus)> + 'a {
         let invalid: HashSet<_> = issues.iter().map(|issue| issue.unit).collect();
         self.fs.unit_statuses().map(move |(unit, readiness)| {
-            let status = if readiness != UnitStatus::Ready
+            let status = if self.unit_package_warning(unit).is_some() {
+                ItemStatus::Warning
+            } else if readiness != UnitStatus::Ready
                 || invalid.contains(&unit.id)
                 || (self.package.is_none() && unit.kind == UnitKind::Feed)
             {

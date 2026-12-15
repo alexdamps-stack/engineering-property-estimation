@@ -451,6 +451,11 @@ fn show_canvas(
         if let Some(unit) = unit {
             response.clone().on_hover_ui_at_pointer(|ui| {
                 ui.strong(&unit.name);
+                if let Some(reason) = ed.unit_package_warning(unit) {
+                    let (glyph, label, color) = status_style(ItemStatus::Warning, &theme);
+                    ui.colored_label(color, format!("{glyph} {label}"));
+                    ui.label(reason);
+                }
                 if specified(Selection::Unit(unit.id)) {
                     ui.label(SPECIFIED_READOUT);
                 }
@@ -1379,10 +1384,13 @@ fn describe_canvas(
                 Some(selection_summary(ed, ed.selected_items()))
             } else {
                 match ed.selection {
-                    Some(Selection::Unit(id)) => ed
-                        .fs
-                        .unit(id)
-                        .map(|unit| format!("{} ({})", unit.name, unit.kind.label())),
+                    Some(Selection::Unit(id)) => ed.fs.unit(id).map(|unit| {
+                        let mut label = format!("{} ({})", unit.name, unit.kind.label());
+                        if let Some(reason) = ed.unit_package_warning(unit) {
+                            label.push_str(&format!(". Warning. {reason}"));
+                        }
+                        label
+                    }),
                     Some(Selection::Stream(id)) => ed.fs.stream(id).map(|stream| {
                         if let Some(reading) = &active_reading {
                             return reading.clone();

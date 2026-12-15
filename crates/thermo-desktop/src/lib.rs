@@ -40,6 +40,7 @@ mod stream_phase;
 pub mod study;
 pub mod symbols;
 mod ui_style;
+mod unit_availability;
 pub mod units;
 pub mod view;
 mod workspace_layout;
