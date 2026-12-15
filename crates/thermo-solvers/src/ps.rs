@@ -210,10 +210,16 @@ fn solve_ps(
     warm_start: bool,
     temperature_hint_k: Option<f64>,
 ) -> Result<PsFlash, Error> {
-    use crate::caloric_bracket::{Bracket, from_hint};
+    use crate::caloric_bracket::{Bracket, from_hint_with_slope};
     let sample = |t| tp_flash(model, Temperature::new(t)?, pressure, options.tp);
     let (low, high) = if let Some(hint) = temperature_hint_k {
-        match from_hint([lo, hi], hint, |t| {
+        let slope = |state: &TpFlash| {
+            let [phase] = state.phases.as_slice() else {
+                return None;
+            };
+            Some(phase.state.cp / state.temperature_k)
+        };
+        match from_hint_with_slope([lo, hi], hint, slope, |t| {
             let flash = sample(t)?;
             Ok((flash.entropy() - target_entropy, flash))
         }) {

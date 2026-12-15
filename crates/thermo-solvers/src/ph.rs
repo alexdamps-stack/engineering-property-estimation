@@ -270,9 +270,15 @@ fn solve_ph(
             None,
         )
     };
-    use crate::caloric_bracket::{Bracket, from_hint};
+    use crate::caloric_bracket::{Bracket, from_hint_with_slope};
     let ((mut h_lo, low), (mut h_hi, high)) = if let Some(hint) = temperature_hint_k {
-        match from_hint([lo, hi], hint, |t| {
+        let slope = |state: &(f64, Option<TpFlash>)| {
+            let [phase] = state.1.as_ref()?.phases.as_slice() else {
+                return None;
+            };
+            Some(phase.state.cp)
+        };
+        match from_hint_with_slope([lo, hi], hint, slope, |t| {
             let (h, flash) = sample(t, None, SplitStability::Check)?;
             Ok((h - target_enthalpy, (h, flash)))
         }) {

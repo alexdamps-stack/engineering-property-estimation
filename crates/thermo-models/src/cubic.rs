@@ -111,6 +111,7 @@ pub struct CubicModel {
 struct CubicMixture {
     components: Vec<Component>,
     kij: Vec<Vec<f64>>,
+    bounded_interactions: bool,
     interaction_source: String,
     data: DataMetadata,
 }
@@ -123,6 +124,7 @@ struct TemperatureTerms {
     g: Vec<f64>,
     dg: Vec<f64>,
     d2g: Vec<f64>,
+    bounded_derivatives: bool,
 }
 
 struct TemperatureEntry {
@@ -141,8 +143,6 @@ thread_local! {
 struct Parameters {
     variant: CubicVariant,
     a: f64,
-    da: f64,
-    d2a: f64,
     b: f64,
     terms: Rc<TemperatureTerms>,
     cross: Vec<f64>,
@@ -217,6 +217,7 @@ impl CubicModel {
             fractions: composition.entries().iter().map(|(_, x)| *x).collect(),
             mixture: Arc::new(CubicMixture {
                 components,
+                bounded_interactions: kij.iter().flatten().all(|k| k.abs() <= 1e80),
                 kij,
                 interaction_source,
                 data: database
@@ -248,8 +249,21 @@ impl CubicModel {
         }
     }
 
-    fn parameters(&self, t: f64) -> Result<Parameters, Error> {
-        self.parameters_at(t, &self.fractions)
+    fn parameters(&self, t: f64) -> Result<(Parameters, [f64; 2]), Error> {
+        self.mix::<true>(self.temperature_terms(t)?)
+    }
+
+    fn isothermal(&self, t: f64) -> Result<Parameters, Error> {
+        let terms = self.temperature_terms(t)?;
+        // For normalized fractions, each derivative summand is bounded by
+        // 32 * (1e80)^3, even before cancellation. Even usize::MAX terms
+        // cannot overflow f64. Outside these sufficient bounds keep the
+        // original explicit derivative checks, including NaNs.
+        if self.mixture.bounded_interactions && terms.bounded_derivatives {
+            self.mix::<false>(terms).map(|(par, _)| par)
+        } else {
+            self.mix::<true>(terms).map(|(par, _)| par)
+        }
     }
 
     fn temperature_terms(&self, t: f64) -> Result<Rc<TemperatureTerms>, Error> {
@@ -301,12 +315,22 @@ impl CubicModel {
             );
             bi.push(omega_b * R * tc / c.critical_pressure());
         }
-        Ok(TemperatureTerms { bi, g, dg, d2g })
+        let bounded_derivatives = g.iter().chain(&dg).chain(&d2g).all(|v| v.abs() <= 1e80);
+        Ok(TemperatureTerms {
+            bi,
+            g,
+            dg,
+            d2g,
+            bounded_derivatives,
+        })
     }
 
-    fn parameters_at(&self, t: f64, fractions: &[f64]) -> Result<Parameters, Error> {
-        let terms = self.temperature_terms(t)?;
-        let TemperatureTerms { bi, g, dg, d2g } = terms.as_ref();
+    fn mix<const CALORIC: bool>(
+        &self,
+        terms: Rc<TemperatureTerms>,
+    ) -> Result<(Parameters, [f64; 2]), Error> {
+        let fractions = &self.fractions;
+        let TemperatureTerms { bi, g, dg, d2g, .. } = terms.as_ref();
         let mut a = 0.0;
         let mut da = 0.0;
         let mut d2a = 0.0;
@@ -315,8 +339,10 @@ impl CubicModel {
             for j in 0..g.len() {
                 let weight = fractions[i] * fractions[j] * (1.0 - self.mixture.kij[i][j]);
                 a += weight * g[i] * g[j];
-                da += weight * (dg[i] * g[j] + g[i] * dg[j]);
-                d2a += weight * (d2g[i] * g[j] + 2.0 * dg[i] * dg[j] + g[i] * d2g[j]);
+                if CALORIC {
+                    da += weight * (dg[i] * g[j] + g[i] * dg[j]);
+                    d2a += weight * (d2g[i] * g[j] + 2.0 * dg[i] * dg[j] + g[i] * d2g[j]);
+                }
                 cross[i] += fractions[j] * (1.0 - self.mixture.kij[i][j]) * g[i] * g[j];
             }
         }
@@ -326,15 +352,16 @@ impl CubicModel {
                 "invalid mixed cubic parameters".into(),
             ));
         }
-        Ok(Parameters {
-            variant: self.variant,
-            a,
-            da,
-            d2a,
-            b,
-            terms,
-            cross,
-        })
+        Ok((
+            Parameters {
+                variant: self.variant,
+                a,
+                b,
+                terms,
+                cross,
+            },
+            [da, d2a],
+        ))
     }
 
     fn check_domain(t: f64, p: f64) -> Result<(), Error> {
@@ -368,7 +395,7 @@ impl CubicModel {
     ) -> Result<Vec<f64>, Error> {
         let (t, p) = (temperature.value(), pressure.value());
         Self::check_domain(t, p)?;
-        let par = self.parameters(t)?;
+        let par = self.isothermal(t)?;
         Ok(Self::roots_with(&par, t, p)?.to_vec())
     }
 
@@ -400,7 +427,7 @@ impl CubicModel {
     ) -> Result<HomogeneousState, Error> {
         let (t, p) = (temperature.value(), pressure.value());
         Self::check_domain(t, p)?;
-        let par = self.parameters(t)?;
+        let (par, [da, d2a]) = self.parameters(t)?;
         let roots = Self::roots_with(&par, t, p)?;
         if self.variant == CubicVariant::PengRobinsonBostonMathias
             && self
@@ -416,10 +443,10 @@ impl CubicModel {
         let v = z * R * t / p;
         let pv = accepted_root_slope(&par, t, v)?;
         let denom = par.attraction_denominator(v);
-        let pt = R / (v - par.b) - par.da / denom;
+        let pt = R / (v - par.b) - da / denom;
         let q = par.attraction_integral(v);
-        let hr = R * t * (z - 1.0) + (t * par.da - par.a) * q;
-        let sr = R * (z - par.b * p / (R * t)).ln() + par.da * q;
+        let hr = R * t * (z - 1.0) + (t * da - par.a) * q;
+        let sr = R * (z - par.b * p / (R * t)).ln() + da * q;
         let mut h0 = 0.0;
         let mut s0 = -R * (p / REFERENCE_PRESSURE).ln();
         let mut cp0 = 0.0;
@@ -434,7 +461,7 @@ impl CubicModel {
             cp0 += x * ideal.heat_capacity;
             mass += x * c.molar_mass().value();
         }
-        let cv = cp0 - R + t * par.d2a * q;
+        let cv = cp0 - R + t * d2a * q;
         let cp = cv - t * pt * pt / pv;
         let sound = (-v * v * pv * cp / (mass * cv)).sqrt();
         if cv <= 0.0
@@ -553,7 +580,7 @@ impl CubicModel {
     ) -> Result<FugacityState, Error> {
         let (t, p) = (temperature.value(), pressure.value());
         Self::check_domain(t, p)?;
-        let par = self.parameters(t)?;
+        let par = self.isothermal(t)?;
         let roots = Self::roots_with(&par, t, p)?;
         let (z, ln_fugacity_coefficients) = self.select_root(&roots, selection, &par, t, p);
         let v = z * R * t / p;
@@ -583,7 +610,7 @@ impl CubicModel {
         pressure: Pressure,
         selection: RootSelection,
     ) -> Result<Vec<Vec<f64>>, Error> {
-        let (par, v, pv) = self.derivative_root(temperature, pressure, selection)?;
+        let (par, v, pv, _) = self.derivative_root(temperature, pressure, selection)?;
         self.composition_derivatives_at_root(&par, temperature.value(), pressure.value(), v, pv)
     }
 
@@ -598,7 +625,7 @@ impl CubicModel {
     ) -> Result<Vec<Vec<f64>>, Error> {
         let (t, p) = (temperature.value(), pressure.value());
         Self::check_domain(t, p)?;
-        let par = self.parameters(t)?;
+        let par = self.isothermal(t)?;
         let v = molar_volume;
         if !v.is_finite() || v <= par.b {
             return Err(InputError::NotPositive("molar volume minus b").into());
@@ -621,8 +648,8 @@ impl CubicModel {
         pressure: Pressure,
         selection: RootSelection,
     ) -> Result<Vec<f64>, Error> {
-        let (par, v, pv) = self.derivative_root(temperature, pressure, selection)?;
-        self.temperature_derivatives_at_root(&par, temperature.value(), pressure.value(), v, pv)
+        let (par, v, pv, da) = self.derivative_root(temperature, pressure, selection)?;
+        self.temperature_derivatives_at_root(&par, da, temperature.value(), pressure.value(), v, pv)
     }
 
     /// Composition derivatives of ln φ and molar enthalpy in the e_j - x
@@ -633,13 +660,13 @@ impl CubicModel {
         pressure: Pressure,
         selection: RootSelection,
     ) -> Result<crate::PhaseCompositionDerivatives, Error> {
-        let (par, v, pv) = self.derivative_root(temperature, pressure, selection)?;
+        let (par, v, pv, da) = self.derivative_root(temperature, pressure, selection)?;
         let t = temperature.value();
         let p = pressure.value();
         let ln_fugacity = self.composition_derivatives_at_root(&par, t, p, v, pv)?;
         // Gibbs–Helmholtz gives the residual partial molar enthalpies.
         let partial_h = self
-            .temperature_derivatives_at_root(&par, t, p, v, pv)?
+            .temperature_derivatives_at_root(&par, da, t, p, v, pv)?
             .into_iter()
             .zip(&self.mixture.components)
             .map(|(slope, component)| {
@@ -664,10 +691,10 @@ impl CubicModel {
         temperature: Temperature,
         pressure: Pressure,
         selection: RootSelection,
-    ) -> Result<(Parameters, f64, f64), Error> {
+    ) -> Result<(Parameters, f64, f64, f64), Error> {
         let (t, p) = (temperature.value(), pressure.value());
         Self::check_domain(t, p)?;
-        let par = self.parameters(t)?;
+        let (par, [da, _]) = self.parameters(t)?;
         let roots = Self::roots_with(&par, t, p)?;
         let z = match selection {
             RootSelection::SmallestVolume => roots[0],
@@ -677,7 +704,7 @@ impl CubicModel {
         };
         let v = z * R * t / p;
         let pv = accepted_root_slope(&par, t, v)?;
-        Ok((par, v, pv))
+        Ok((par, v, pv, da))
     }
 
     fn composition_derivatives_at_root(
@@ -727,6 +754,7 @@ impl CubicModel {
     fn temperature_derivatives_at_root(
         &self,
         par: &Parameters,
+        da: f64,
         t: f64,
         p: f64,
         v: f64,
@@ -735,7 +763,7 @@ impl CubicModel {
         let rt = R * t;
         let denom = par.attraction_denominator(v);
         let q = par.attraction_integral(v);
-        let dv = -(R / (v - par.b) - par.da / denom) / pv;
+        let dv = -(R / (v - par.b) - da / denom) / pv;
         let dz = p * (dv - v / t) / rt;
         let dq_over_rt = (-dv / denom - q / t) / rt;
         let log_free_volume_slope = dv / (v - par.b) - 1.0 / t;
@@ -753,7 +781,7 @@ impl CubicModel {
                 let bi_over_b = par.terms.bi[i] / par.b;
                 bi_over_b * dz
                     - log_free_volume_slope
-                    - (2.0 * d_cross - par.da * bi_over_b) * q / rt
+                    - (2.0 * d_cross - da * bi_over_b) * q / rt
                     - (2.0 * par.cross[i] - par.a * bi_over_b) * dq_over_rt
             })
             .collect::<Vec<_>>();
@@ -813,7 +841,7 @@ impl CubicModel {
                 "mechanical derivatives: {lo}..={hi} K"
             )));
         }
-        let par = self.parameters(temperature.value())?;
+        let par = self.isothermal(temperature.value())?;
         let v = molar_volume;
         if !v.is_finite() || v <= par.b {
             return Err(InputError::NotPositive("molar volume minus b").into());
@@ -850,7 +878,7 @@ impl CubicModel {
         if !volume.is_finite() || volume <= 0.0 || !moles.is_finite() || moles <= 0.0 {
             return Err(InputError::NotPositive("volume and moles").into());
         }
-        let par = self.parameters(temperature.value())?;
+        let par = self.isothermal(temperature.value())?;
         let v = volume / moles;
         if !v.is_finite() {
             return Err(Error::NumericalFailure("molar volume overflow".into()));
@@ -1091,8 +1119,8 @@ fn halley_guide(
     for _ in 0..limit.min(12) {
         let f = poly(trial);
         let slope = (3.0 * trial + 2.0 * c2) * trial + c1;
-        let newton = f / slope;
-        if f == 0.0 || newton.abs() <= 1e-14 * trial.abs() {
+        let curvature = 3.0 * trial + c2;
+        if f == 0.0 || f.abs() <= 1e-14 * trial.abs() * slope.abs() {
             let radius = 4.0 * roundoff / slope.abs();
             let (a, b) = (trial - radius, trial + radius);
             return (left < a
@@ -1107,7 +1135,9 @@ fn halley_guide(
         } else {
             hi = trial;
         }
-        let candidate = trial - newton / (1.0 - newton * (3.0 * trial + c2) / slope);
+        // Clear both inner divisions in Halley's correction. Degenerate
+        // or out-of-range trials still fall back to the bracket midpoint.
+        let candidate = trial - f * slope / (slope * slope - f * curvature);
         trial = if lo < candidate && candidate < hi {
             candidate
         } else {
@@ -1150,21 +1180,27 @@ mod tests {
             };
             let model = make();
             let t = 310.0_f64;
-            let first = model.parameters(t).unwrap();
+            let (first, _) = model.parameters(t).unwrap();
+            let fast = model.isothermal(t).unwrap();
+            assert_eq!(
+                (fast.a, fast.b, &fast.cross),
+                (first.a, first.b, &first.cross)
+            );
             let changed = model.with_fractions(&[0.0, 1.0]).unwrap();
-            let second = changed.parameters(t).unwrap();
+            let (second, warm_derivatives) = changed.parameters(t).unwrap();
             assert!(Rc::ptr_eq(&first.terms, &second.terms));
             assert_ne!(first.a, second.a);
             assert_ne!(first.b, second.b);
-            let neighbor = changed.parameters(t.next_up()).unwrap();
+            let neighbor = changed.isothermal(t.next_up()).unwrap();
             assert!(!Rc::ptr_eq(&second.terms, &neighbor.terms));
             let independent = make().with_fractions(&[0.0, 1.0]).unwrap();
-            let cold = independent.parameters(t).unwrap();
-            let reloaded = changed.parameters(t).unwrap();
+            let (cold, cold_derivatives) = independent.parameters(t).unwrap();
+            assert_eq!(warm_derivatives, cold_derivatives);
+            let reloaded = changed.isothermal(t).unwrap();
             assert!(!Rc::ptr_eq(&cold.terms, &reloaded.terms));
             assert_eq!(
-                (second.a, second.da, second.d2a, second.b, second.cross),
-                (cold.a, cold.da, cold.d2a, cold.b, cold.cross)
+                (second.a, second.b, second.cross),
+                (cold.a, cold.b, cold.cross)
             );
         }
     }
