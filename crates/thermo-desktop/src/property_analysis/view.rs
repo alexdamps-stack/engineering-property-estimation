@@ -5,12 +5,13 @@ use eframe::egui::{
 };
 use engineering_desktop_style::{fields, theme::ValueRole};
 use flowsheet_project::PreparedPackage;
+use property_packages::reactive_analysis::SolventBasis;
 use property_packages::{AminePackage, EquilibriumState};
 use thermo_types::{COMPOSITION_SUM_TOLERANCE, CompositionBasis, Phase, ValidityStatus};
 
 use super::{
     Calculation, Condition, Draft, MAX_SAMPLES, PropertyAnalysis, Report, basis_label,
-    fraction_name,
+    convert_fractions, fixed_pressure, fraction_name,
 };
 use crate::app::commands::{AnalysisAction, CommandId};
 use crate::component_display::ComponentDisplay;
@@ -31,22 +32,13 @@ impl PropertyAnalysis {
         let Some(selection) = &editor.package else {
             return;
         };
-        let package = editor.package_cache.get(selection).built.clone();
+        let prepared = editor.package_cache.get(selection).built.clone();
         let units = editor.display();
         let theme = Theme::for_ui(ui);
         let mut submitted = false;
-        let run_reason = self.command_reason(AnalysisAction::Run, Some(&package));
-        match &package {
-            Ok(package)
-                if package
-                    .package()
-                    .supports_equilibrium_co2_partial_pressure() =>
-            {
-                self.show_amine(ui, units, package);
-                return;
-            }
+        match &prepared {
             Ok(package) if self.calculations(package).is_empty() => {
-                if let Some(reason) = &run_reason {
+                if let Some(reason) = self.command_reason(AnalysisAction::Run, Some(&prepared)) {
                     ui.label(reason);
                 }
             }
@@ -59,7 +51,7 @@ impl PropertyAnalysis {
                             ui,
                             "calculation_type",
                             "Calculation type",
-                            self.draft.calculation,
+                            self.draft.calculation.group(),
                             Calculation::label,
                             self.calculations(package)
                                 .iter()
@@ -68,59 +60,61 @@ impl PropertyAnalysis {
                         )
                     })
                     .inner;
-                if let Some(selected) = selected.filter(|&kind| kind != self.draft.calculation) {
+                if let Some(selected) =
+                    selected.filter(|&kind| kind != self.draft.calculation.group())
+                {
                     self.draft.calculation = selected;
                     self.draft.attempted = false;
                     self.inputs_changed();
                 }
-                self.show_copy_stream(ui, editor, package);
-                let basis = ui
-                    .horizontal_wrapped(|ui| {
-                        let mass_reason = package
-                            .package()
-                            .component_molar_masses_kg_mol()
-                            .err()
-                            .map(|_| {
-                                "Molar masses are unavailable for this property package.".into()
-                            });
-                        dropdown(
-                            ui,
-                            "composition_basis",
-                            "Composition basis",
-                            self.draft.basis,
-                            basis_label,
-                            [
-                                (CompositionBasis::Mole, None),
-                                (CompositionBasis::Mass, mass_reason),
-                            ],
-                        )
-                    })
-                    .inner;
-                if let Some(basis) = basis {
-                    match self.draft.change_basis(basis, package) {
-                        Ok(()) => self.error = None,
-                        Err(error) => self.error = Some(error),
+                if self.draft.calculation == Calculation::PressureScreen {
+                    self.show_amine(ui, units, package);
+                } else {
+                    self.show_copy_stream(ui, editor, package);
+                    let basis = ui
+                        .horizontal_wrapped(|ui| {
+                            let mass_reason = package
+                                .package()
+                                .component_molar_masses_kg_mol()
+                                .err()
+                                .map(|_| {
+                                    "Molar masses are unavailable for this property package.".into()
+                                });
+                            dropdown(
+                                ui,
+                                "composition_basis",
+                                "Composition basis",
+                                self.draft.basis,
+                                basis_label,
+                                [
+                                    (CompositionBasis::Mole, None),
+                                    (CompositionBasis::Mass, mass_reason),
+                                ],
+                            )
+                        })
+                        .inner;
+                    if let Some(basis) = basis {
+                        match self.draft.change_basis(basis, package) {
+                            Ok(()) => self.error = None,
+                            Err(error) => self.error = Some(error),
+                        }
                     }
-                }
-                if self.draft.show(
-                    ui,
-                    units,
-                    &package.selection().components,
-                    self.project_generation,
-                ) {
-                    self.inputs_changed();
-                }
-                let command = CommandId::Analysis(AnalysisAction::Run).command();
-                if command
-                    .button(ui, command.label, run_reason.as_deref())
-                    .clicked()
-                {
-                    self.execute(AnalysisAction::Run, package, ui.ctx());
-                    submitted = true;
+                    if self.draft.show(ui, units, package, self.project_generation) {
+                        self.inputs_changed();
+                    }
+                    let run_reason = self.command_reason(AnalysisAction::Run, Some(&prepared));
+                    let command = CommandId::Analysis(AnalysisAction::Run).command();
+                    if command
+                        .button(ui, command.label, run_reason.as_deref())
+                        .clicked()
+                    {
+                        self.execute(AnalysisAction::Run, package, ui.ctx());
+                        submitted = true;
+                    }
                 }
             }
             Err(_) => {
-                if let Some(reason) = &run_reason {
+                if let Some(reason) = self.command_reason(AnalysisAction::Run, Some(&prepared)) {
                     ui.colored_label(theme.error, reason);
                 }
             }
@@ -152,12 +146,13 @@ impl PropertyAnalysis {
                 if matches!(
                     result.status,
                     Some(ItemStatus::Solved | ItemStatus::Warning)
-                ) && let Some(state) = result.material.and_then(|result| result.state.as_ref())
+                ) && let Some(material) = result.material
+                    && let Some(state) = material.state.as_ref()
                     && state.mole_fractions.len() == package.selection().components.len()
                 {
                     let label =
                         crate::canvas::stream_label(tags.remove(&stream.id).unwrap(), &stream.name);
-                    streams.push((label, state));
+                    streams.push((label, state, material.molar_flow_mol_s));
                 }
             }
         }
@@ -178,7 +173,8 @@ impl PropertyAnalysis {
             |index| index.map_or("Copy from stream", |i: usize| streams[i].0.as_str()),
             (0..streams.len()).map(|i| (Some(i), None)),
         ) {
-            match self.draft.copy_stream(streams[index].1, package) {
+            let (_, state, flow) = &streams[index];
+            match self.draft.copy_stream(state, *flow, package) {
                 Ok(()) => self.inputs_changed(),
                 Err(error) => self.error = Some(error),
             }
@@ -195,7 +191,6 @@ impl PropertyAnalysis {
         if let Some(analysis) = descriptor.analysis_only {
             ui.label(analysis.input_help);
         }
-        let roster = &prepared.selection().components;
         self.draft.set_units(units);
         let mut changed = false;
         inspector_grid(ui, ("amine_conditions", self.project_generation)).show(ui, |ui| {
@@ -208,16 +203,16 @@ impl PropertyAnalysis {
                 self.draft.attempted,
             );
         });
-        changed |= self.draft.composition(ui, roster, self.project_generation);
+        changed |= self.show_solvent(ui, prepared);
+        changed |= self
+            .draft
+            .composition(ui, prepared, self.project_generation);
         if changed {
             self.inputs_changed();
         }
         let command = CommandId::Analysis(AnalysisAction::Estimate).command();
         if command.button(ui, command.label, None).clicked() {
             self.execute(AnalysisAction::Estimate, prepared, ui.ctx());
-        }
-        if let Some(error) = &self.error {
-            ui.colored_label(theme.error, error);
         }
         if let Some((revision, result)) = &self.amine_result {
             let current = *revision == self.revision;
@@ -280,6 +275,16 @@ impl PropertyAnalysis {
             }
         }
     }
+
+    fn show_solvent(&mut self, ui: &mut Ui, package: &PreparedPackage) -> bool {
+        match self.draft.solvent(ui, package, self.project_generation) {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
+        }
+    }
 }
 
 impl Draft {
@@ -287,11 +292,58 @@ impl Draft {
         &mut self,
         ui: &mut Ui,
         units: UnitDisplay,
-        roster: &[String],
+        package: &PreparedPackage,
         generation: u64,
     ) -> bool {
-        let tp = self.calculation == Calculation::Tp;
-        let mut changed = tp
+        let reactive = self.reactive_model(package);
+        let mut changed = false;
+        if let Some(model) = reactive {
+            ui.label(format!(
+                "{} · Experimental model independent of the project property package.",
+                model.display_name
+            ));
+            changed |= ui
+                .horizontal_wrapped(|ui| {
+                    let tp = ui.radio_value(
+                        &mut self.calculation,
+                        Calculation::ReactiveTp,
+                        "Temperature and pressure (TP)",
+                    );
+                    let ph = ui.radio_value(
+                        &mut self.calculation,
+                        Calculation::ReactivePh,
+                        "Pressure and enthalpy (PH)",
+                    );
+                    tp.changed() || ph.changed()
+                })
+                .inner;
+            if changed {
+                self.attempted = false;
+            }
+            let [lo, hi] = model.envelope.temperature_k;
+            let [p_lo, p_hi] = model.envelope.pressure_pa.unwrap();
+            let temperature = |value| format_quantity(units, Quantity::Temperature, value);
+            let pressure =
+                |value| format_quantity(units.absolute_pressure(), Quantity::Pressure, value);
+            let pressure_range = if p_lo == p_hi {
+                pressure(p_lo)
+            } else {
+                format!("{}–{}", pressure(p_lo), pressure(p_hi))
+            };
+            ui.label(format!(
+                "Model range · {}–{} · {pressure_range}",
+                temperature(lo),
+                temperature(hi)
+            ));
+            if self.calculation == Calculation::ReactivePh {
+                ui.label(format!(
+                    "Enthalpy per mole of apparent feed. {}",
+                    model.caloric_reference
+                ));
+            }
+        }
+        let tp = matches!(self.calculation, Calculation::Tp | Calculation::ReactiveTp);
+        changed |= tp
             && ui
                 .horizontal_wrapped(|ui| {
                     let point = ui.radio_value(&mut self.sweep, false, "Single point");
@@ -300,16 +352,19 @@ impl Draft {
                 })
                 .inner;
         inspector_grid(ui, ("analysis_conditions", generation)).show(ui, |ui| {
-            changed |= measurement_row(
-                ui,
-                units.pressure_label(),
-                &mut self.pressure,
-                units,
-                Quantity::Pressure,
-                self.attempted,
-            );
+            if fixed_pressure(reactive).is_none() {
+                changed |= measurement_row(
+                    ui,
+                    units.pressure_label(),
+                    &mut self.pressure,
+                    units,
+                    Quantity::Pressure,
+                    self.attempted,
+                );
+            }
             if let Some((quantity, mut name)) = self.calculation.condition() {
                 let condition = match quantity {
+                    Quantity::MolarEnthalpy if reactive.is_some() => &mut self.reactive_enthalpy,
                     Quantity::MolarEnthalpy => &mut self.enthalpy,
                     Quantity::MolarEntropy => &mut self.entropy,
                     _ => &mut self.first_temperature,
@@ -353,12 +408,83 @@ impl Draft {
                 }
                 changed |= response.changed();
             }
+            if self.calculation == Calculation::ReactivePh
+                && reactive.is_some_and(|model| model.ph_requires_bracket)
+            {
+                for (name, condition) in [
+                    ("Lower bracket temperature", &mut self.first_temperature),
+                    ("Upper bracket temperature", &mut self.last_temperature),
+                ] {
+                    changed |= measurement_row(
+                        ui,
+                        name,
+                        condition,
+                        units,
+                        Quantity::Temperature,
+                        self.attempted,
+                    );
+                }
+            }
         });
         ui.add_space(SECTION_SPACE);
-        changed | self.composition(ui, roster, generation)
+        match self.solvent(ui, package, generation) {
+            Ok(applied) => changed |= applied,
+            Err(error) => {
+                ui.colored_label(Theme::for_ui(ui).error, error);
+            }
+        }
+        changed | self.composition(ui, package, generation)
     }
 
-    fn composition(&mut self, ui: &mut Ui, roster: &[String], generation: u64) -> bool {
+    fn solvent(
+        &mut self,
+        ui: &mut Ui,
+        package: &PreparedPackage,
+        generation: u64,
+    ) -> Result<bool, String> {
+        let reactive = self.reactive_model(package);
+        let Some(basis) = self.solvent_basis(package) else {
+            return Ok(false);
+        };
+        let fractions = self.mole_fractions(package).ok();
+        let edit = ui
+            .push_id(("analysis_solvent", generation, reactive.is_some()), |ui| {
+                crate::solvent_input::show(
+                    ui,
+                    self.units,
+                    basis,
+                    fractions.as_deref(),
+                    self.total_flow,
+                )
+            })
+            .inner;
+        let Some((fractions, flow)) = edit else {
+            return Ok(false);
+        };
+        let fractions = convert_fractions(package, fractions, CompositionBasis::Mole, self.basis)?;
+        self.composition_history.push(self.composition_snapshot());
+        self.composition_version = self.composition_version.wrapping_add(1);
+        self.fractions = fractions.into_iter().map(Some).collect();
+        self.total_flow = Some(flow);
+        self.invalid_draft = None;
+        self.reveal_fraction = None;
+        self.new_fractions.clear();
+        self.review_sum = false;
+        Ok(true)
+    }
+
+    fn solvent_basis(&self, package: &PreparedPackage) -> Option<SolventBasis> {
+        let selection = package.selection();
+        SolventBasis::for_roster(
+            selection.variant.descriptor(),
+            &selection.components,
+            self.reactive_model(package),
+        )
+    }
+
+    fn composition(&mut self, ui: &mut Ui, package: &PreparedPackage, generation: u64) -> bool {
+        let roster = &package.selection().components;
+        let compact_reading = self.solvent_basis(package).is_some();
         let units = self.units;
         let basis = self.basis;
         let symbol = units.composition_fraction_symbol(basis);
@@ -390,7 +516,7 @@ impl Draft {
                     label.id,
                     value,
                     units,
-                    basis,
+                    (basis, compact_reading),
                     focus,
                     show_missing_error,
                 );
@@ -580,6 +706,10 @@ impl Report {
                 theme.warning,
                 "These values belong to an earlier run. Run analysis again for the current inputs.",
             );
+        }
+        if self.input.calculation.is_reactive() {
+            self.show_reactive(ui, units, current);
+            return;
         }
         let package = self.package.selection();
         let prov = self.package.provenance();

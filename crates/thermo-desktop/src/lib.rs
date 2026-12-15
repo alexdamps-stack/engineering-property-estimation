@@ -34,6 +34,7 @@ mod preferences;
 mod project_setup;
 mod property_analysis;
 mod solve;
+mod solvent_input;
 mod stream_overlay;
 mod stream_phase;
 #[doc(hidden)]

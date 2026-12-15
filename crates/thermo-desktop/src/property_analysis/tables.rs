@@ -129,11 +129,29 @@ pub(super) fn phase_name(phase: Phase) -> &'static str {
 }
 
 fn table(ui: &mut Ui, headers: &[String], rows: &[Vec<String>], current: bool) {
+    named_table(
+        ui,
+        "Property analysis results",
+        headers,
+        rows,
+        current,
+        |_, _| None,
+    );
+}
+
+pub(super) fn named_table(
+    ui: &mut Ui,
+    name: &str,
+    headers: &[String],
+    rows: &[Vec<String>],
+    current: bool,
+    cell_hint: impl Fn(usize, usize) -> Option<&'static str>,
+) {
     if !current {
         ui.strong("Previous-run table");
     }
     let theme = Theme::for_ui(ui);
-    egui::Grid::new("analysis_results")
+    egui::Grid::new(("analysis_results", name))
         .striped(true)
         .max_col_width((ui.available_width() / headers.len() as f32 - 8.0).max(64.0))
         .show(ui, |ui| {
@@ -175,11 +193,17 @@ fn table(ui: &mut Ui, headers: &[String], rows: &[Vec<String>], current: bool) {
                                 let values = headers
                                     .iter()
                                     .zip(row)
+                                    .enumerate()
                                     .skip(1)
-                                    .map(|(header, value)| format!("{header} {value}."))
+                                    .map(|(col, (header, value))| {
+                                        let value = cell_hint(index, col).unwrap_or(value);
+                                        format!("{header} {value}.")
+                                    })
                                     .collect::<Vec<_>>()
                                     .join(" ");
                                 node.set_description(format!("{}{values}", result_status(current)));
+                            } else if let Some(hint) = cell_hint(index, column) {
+                                node.set_description(hint);
                             }
                         });
                         if column == 0 {
@@ -188,7 +212,11 @@ fn table(ui: &mut Ui, headers: &[String], rows: &[Vec<String>], current: bool) {
                             }
                             theme.focus_outline(ui, &cell, -2.0);
                         }
-                        cell
+                        if let Some(hint) = cell_hint(index, column) {
+                            cell.on_hover_text(hint)
+                        } else {
+                            cell
+                        }
                     })
                     .collect();
                 ids.push(finish_row(ui, index + 1, &cells));
@@ -196,9 +224,9 @@ fn table(ui: &mut Ui, headers: &[String], rows: &[Vec<String>], current: bool) {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(Role::Table);
                 node.set_label(if current {
-                    "Property analysis results"
+                    name.to_owned()
                 } else {
-                    "Previous property analysis results"
+                    format!("Previous {}", name.to_lowercase())
                 });
                 node.set_bounds(accessibility_bounds(ui.min_rect()));
                 node.set_row_count(ids.len());

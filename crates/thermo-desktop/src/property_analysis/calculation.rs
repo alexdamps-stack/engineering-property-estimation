@@ -15,6 +15,9 @@ pub(super) enum Calculation {
     Bubble,
     Dew,
     Transport,
+    PressureScreen,
+    ReactiveTp,
+    ReactivePh,
 }
 
 impl Calculation {
@@ -39,6 +42,21 @@ impl Calculation {
             (Self::Bubble, saturation),
             (Self::Dew, saturation),
             (Self::Transport, tp && supports_transport(package)),
+            (
+                Self::PressureScreen,
+                package.supports_equilibrium_co2_partial_pressure(),
+            ),
+            (
+                Self::ReactiveTp,
+                property_packages::PackageDescriptor::reactive_analysis(
+                    &package
+                        .component_ids()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>(),
+                )
+                .is_some(),
+            ),
         ]
         .into_iter()
         .filter_map(|(calculation, supported)| supported.then_some(calculation))
@@ -53,16 +71,32 @@ impl Calculation {
             Self::Bubble => "Bubble point",
             Self::Dew => "Dew point",
             Self::Transport => "Transport properties",
+            Self::PressureScreen => "CO₂ partial pressure",
+            Self::ReactiveTp | Self::ReactivePh => "Reactive equilibrium (experimental)",
         }
     }
 
     pub(super) fn condition(self) -> Option<(Quantity, &'static str)> {
         match self {
-            Self::Tp | Self::Transport => Some((Quantity::Temperature, "Temperature")),
-            Self::Ph => Some((Quantity::MolarEnthalpy, "Molar enthalpy")),
+            Self::Tp | Self::Transport | Self::ReactiveTp | Self::PressureScreen => {
+                Some((Quantity::Temperature, "Temperature"))
+            }
+            Self::Ph | Self::ReactivePh => Some((Quantity::MolarEnthalpy, "Molar enthalpy")),
             Self::Ps => Some((Quantity::MolarEntropy, "Molar entropy")),
             Self::Bubble | Self::Dew => None,
         }
+    }
+
+    pub(super) fn group(self) -> Self {
+        if self == Self::ReactivePh {
+            Self::ReactiveTp
+        } else {
+            self
+        }
+    }
+
+    pub(super) fn is_reactive(self) -> bool {
+        self.group() == Self::ReactiveTp
     }
 
     pub(super) fn saturation(self) -> Option<SaturationKind> {

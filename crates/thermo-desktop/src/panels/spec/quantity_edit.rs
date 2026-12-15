@@ -32,6 +32,7 @@ struct Field {
     quantity: Quantity,
     units: UnitDisplay,
     composition_basis: Option<CompositionBasis>,
+    compact_reading: bool,
     integer: Option<(u16, u16)>,
     role: ValueRole,
 }
@@ -60,6 +61,7 @@ pub(super) fn stage(
         quantity: Quantity::Factor,
         units: UnitDisplay::default(),
         composition_basis: None,
+        compact_reading: false,
         integer: Some((min, max)),
         role,
     };
@@ -112,6 +114,7 @@ pub(super) fn input_role(
         quantity,
         units,
         composition_basis: None,
+        compact_reading: false,
         integer: None,
         role,
     }
@@ -124,12 +127,14 @@ pub(in crate::panels) fn mole_fraction(
     si: &mut f64,
     units: UnitDisplay,
     role: ValueRole,
+    compact_reading: bool,
 ) -> Response {
     let mut value = Some(*si);
     let response = Field {
         quantity: Quantity::Fraction,
         units,
         composition_basis: Some(CompositionBasis::Mole),
+        compact_reading,
         integer: None,
         role,
     }
@@ -145,7 +150,7 @@ pub(crate) fn composition_fraction(
     label: Id,
     value: &mut Option<f64>,
     units: UnitDisplay,
-    basis: CompositionBasis,
+    (basis, compact_reading): (CompositionBasis, bool),
     focus: bool,
     show_missing_error: bool,
 ) -> (Response, bool) {
@@ -153,6 +158,7 @@ pub(crate) fn composition_fraction(
         quantity: Quantity::Fraction,
         units,
         composition_basis: Some(basis),
+        compact_reading,
         integer: None,
         role: if value.is_some() {
             ValueRole::Specified
@@ -451,7 +457,13 @@ impl Field {
                 .speed(speed)
                 .range(min..=max)
                 .clamp_existing_to_range(false)
-                .custom_formatter(move |shown, _| self.display_text(shown));
+                .custom_formatter(move |shown, _| {
+                    if self.compact_reading {
+                        self.units.compact_value(shown)
+                    } else {
+                        self.display_text(shown)
+                    }
+                });
             let response = fields::field(ui, self.role, |ui| ui.add(drag));
             if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
                 response.request_focus();
