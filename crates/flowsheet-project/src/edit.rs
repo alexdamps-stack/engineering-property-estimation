@@ -15,6 +15,7 @@ pub struct EditInputs {
     pub recycle_solver: RecycleSolver,
     pub feeds: FeedFractions,
     pub layout: BTreeMap<UnitId, [f32; 2]>,
+    pub subflowsheets: Vec<crate::Subflowsheet>,
     pub module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     pub utilities: UtilityCatalog,
     pub inventory_control: Option<InventoryControlStudy>,
@@ -25,6 +26,7 @@ pub struct ProjectClipboard {
     graph: UnitClipboard,
     feeds: FeedFractions,
     layout: BTreeMap<UnitId, [f32; 2]>,
+    subflowsheets: Vec<crate::Subflowsheet>,
     module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
 }
 
@@ -47,6 +49,12 @@ impl EditInputs {
             graph,
             feeds,
             layout,
+            subflowsheets: self
+                .subflowsheets
+                .iter()
+                .filter(|w| w.units.iter().all(|id| units.contains(id)))
+                .cloned()
+                .collect(),
             module_layout,
         })
     }
@@ -67,6 +75,11 @@ impl EditInputs {
                 self.module_layout.insert(new, module_layout.clone());
             }
         }
+        self.subflowsheets
+            .extend(clipboard.subflowsheets.iter().map(|w| crate::Subflowsheet {
+                units: w.units.iter().map(|id| units[id]).collect(),
+                minimized: w.minimized,
+            }));
         Ok(units)
     }
 }
@@ -95,6 +108,7 @@ mod tests {
             recycle_solver: RecycleSolver::default(),
             feeds: BTreeMap::new(),
             layout: BTreeMap::new(),
+            subflowsheets: Vec::new(),
             module_layout: BTreeMap::new(),
             utilities: UtilityCatalog::default(),
             inventory_control: None,

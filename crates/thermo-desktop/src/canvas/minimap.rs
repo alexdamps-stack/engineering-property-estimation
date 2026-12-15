@@ -8,7 +8,7 @@ use crate::editor::Editor;
 use crate::preferences::Density;
 use crate::symbols::Theme;
 use crate::ui_style;
-use crate::view::{SNAP, unit_block_rect};
+use crate::view::SNAP;
 
 pub(super) struct Minimap {
     response: Response,
@@ -137,17 +137,13 @@ impl Minimap {
                 .collect();
             painter.line(points, Stroke::new(0.8, theme.muted));
         }
-        for unit in ed.fs.units() {
-            if let Some(center) = ed.unit_center(unit.id) {
-                let block = self
-                    .world_to_map
-                    .transform_rect(unit_block_rect(unit, center));
-                painter.rect_filled(
-                    Rect::from_center_size(block.center(), block.size().max(Vec2::splat(2.0))),
-                    0.0,
-                    theme.line,
-                );
-            }
+        for bounds in super::Windows::new(ed).bounds(ed) {
+            let block = self.world_to_map.transform_rect(bounds);
+            painter.rect_filled(
+                Rect::from_center_size(block.center(), block.size().max(Vec2::splat(2.0))),
+                0.0,
+                theme.line,
+            );
         }
         let viewport = self.world_to_map.transform_rect(world_viewport(ed, canvas));
         painter.rect(

@@ -97,6 +97,7 @@ impl Editor {
                 .iter()
                 .map(|(&id, p)| (id, [p.x, p.y]))
                 .collect(),
+            subflowsheets: self.subflowsheets.clone(),
             module_layout: self.module_layout.clone(),
             utilities: self.utilities.clone(),
             inventory_control: self.inventory_control,
@@ -128,6 +129,7 @@ impl Editor {
             .map(|(id, [x, y])| (id, pos2(x, y)))
             .collect();
         self.utilities = inputs.utilities;
+        self.subflowsheets = inputs.subflowsheets;
         self.module_layout = inputs.module_layout;
         self.inventory_control = inputs.inventory_control;
         if from_history {

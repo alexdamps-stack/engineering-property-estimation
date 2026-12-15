@@ -268,6 +268,14 @@ pub(crate) fn submenu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
     describe_trigger(ui, &trigger, popup.is_some());
 }
 
+/// A context action without a global command or shortcut.
+pub(crate) fn context_action(ui: &mut Ui, label: &str) -> bool {
+    let response = ui.button(ui_style::button_text(ui, label));
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(label));
+    item(ui, &response, Role::MenuItem)
+}
+
 pub(crate) fn command(
     ui: &mut Ui,
     command: &Command,

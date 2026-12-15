@@ -1405,6 +1405,7 @@ pub(super) fn canvas_menu(
             let rows = |app: &mut FlowsheetApp, ui: &mut Ui, ids: &[CommandId]| {
                 show_items_at(app, ui, response.id, ids.iter().copied(), Some(position));
             };
+            app.editor.window_menu(ui);
             if grouped {
                 rows(app, ui, &[OpenInspector, Cut, Copy, Duplicate, Delete]);
                 if app.editor.selected_units().count() > 1 {
