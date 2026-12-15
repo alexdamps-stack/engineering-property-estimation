@@ -9,8 +9,10 @@ On a cold start the first pass measures the return with empty tears.
 For linear component transfers the solver solves (I − A)x = b, where b is
 that first return and A maps changes in tear rates to changes in the
 return. Independent components can use xᵢ = bᵢ/(1 − aᵢ). Fixed conversions
-can couple components. Eligible two-phase vapor returns use at most 64
-reduced flash iterations with a contraction-dependent stopping test.
+can couple components. Eligible two-phase vapor returns first try a
+[simultaneous equilibrium and recycle prediction](simultaneous-recycle.md).
+The fallback uses at most 64 reduced flash iterations with a
+contraction-dependent stopping test.
 Selective splits use component-specific return fractions.
 
 Prediction is limited to 96 tear-component unknowns and requires an

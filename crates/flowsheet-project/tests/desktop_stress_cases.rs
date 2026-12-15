@@ -104,6 +104,21 @@ fn compare_defaults(project: &Project, name: &str, mode: &str, factor: f64, upse
                 samples[i][round - 1] = report.performance.elapsed.as_micros();
             } else if i == 1 {
                 let work = report.performance.work;
+                let predictions = &report.performance.separator_predictions;
+                if std::env::var_os("FLOW_FIXED_EXTENT").is_none() {
+                    assert_eq!(predictions.len(), usize::from(name != "condensate"));
+                    assert!(predictions.iter().all(|p| p.supplied_seed));
+                }
+                for p in predictions {
+                    println!(
+                        "SEPARATOR,{name},{mode},{factor},{upset},{},{},{},{},{}",
+                        p.newton_steps,
+                        p.rejected_trials,
+                        p.supplied_seed,
+                        p.assembly.as_nanos(),
+                        p.elapsed.as_nanos()
+                    );
+                }
                 println!(
                     "WORK,{name},{mode},{factor},{upset},{},{},{},{}",
                     work.tp_requests,

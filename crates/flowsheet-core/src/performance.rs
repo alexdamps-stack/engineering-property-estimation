@@ -24,8 +24,32 @@ pub struct SolvePerformance {
     /// iteration numbering. Pass time includes tear checks and updates.
     /// Tear initialization is included in total time.
     pub recycle_passes: Vec<RecyclePassTiming>,
+    /// Simultaneous separator predictions, before full flowsheet verification.
+    pub separator_predictions: Vec<SeparatorPrediction>,
     /// Work from the property packages, equilibrium solvers and column solvers.
     pub work: WorkCounters,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
+pub struct SeparatorPrediction {
+    /// Total cost including assembly and the independent equilibrium check.
+    pub elapsed: Duration,
+    pub assembly: Duration,
+    pub newton_steps: usize,
+    pub rejected_trials: usize,
+    /// True if the prediction supplied a seed for full flowsheet verification.
+    pub supplied_seed: bool,
+}
+
+impl SeparatorPrediction {
+    pub(crate) fn record(self) {
+        ACTIVE.with(|active| {
+            if let Some(performance) = active.borrow_mut().as_mut() {
+                performance.separator_predictions.push(self);
+            }
+        });
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]

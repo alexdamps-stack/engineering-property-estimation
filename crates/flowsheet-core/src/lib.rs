@@ -39,7 +39,9 @@ pub use edit::{EditHistory, UnitClipboard};
 pub use engine::*;
 pub use kinetic_units::KineticUnits;
 pub use particles::*;
-pub use performance::{RecyclePassTiming, SolvePerformance, UnitTiming, WorkCounters};
+pub use performance::{
+    RecyclePassTiming, SeparatorPrediction, SolvePerformance, UnitTiming, WorkCounters,
+};
 pub use reaction::{ReactionBalance, ReactionComponentFlow, ReactionDetail, ReactionTerms};
 pub use reaction_library::*;
 pub use reactors::{

@@ -6,7 +6,14 @@ use crate::units::SimpleLogicalSpec;
 use crate::{MixerPressure, ReactionExtent, ResolvedReactions};
 use thermo_types::Phase;
 
+mod simultaneous;
+
 type Tears = BTreeMap<StreamId, MaterialStream>;
+
+enum Destination {
+    SeparatorInlet,
+    Tear,
+}
 
 fn split(fraction: f64, port: usize) -> Option<f64> {
     match port {
@@ -305,9 +312,18 @@ impl Plan<'_> {
             .collect()
     }
 
+    fn feed_delta(&self, input: &[f64]) -> Option<Vec<f64>> {
+        Some(self.propagate(input, Destination::SeparatorInlet)?.0)
+    }
+
     // For linear operations propagate only the change from the first pass.
-    // At a knockout replace the linear step with the package's actual TP split.
-    fn change(&self, input: &[f64], vapor_out: &mut Option<MaterialStream>) -> Option<Vec<f64>> {
+    // At a knockout either stop at its inlet or use the package's TP split.
+    fn propagate(
+        &self,
+        input: &[f64],
+        destination: Destination,
+    ) -> Option<(Vec<f64>, Option<MaterialStream>)> {
+        let mut vapor_out: Option<MaterialStream> = None;
         let initial: BTreeMap<_, _> = self
             .ids
             .iter()
@@ -322,7 +338,7 @@ impl Plan<'_> {
                 Transfer::Mix(a, b) => read(a).iter().zip(read(b)).map(|(a, b)| a + b).collect(),
                 Transfer::Pass(id) => read(id).clone(),
                 Transfer::Scale(id, fractions) => {
-                    if let Some(stream) = vapor_out
+                    if let Some(stream) = &mut vapor_out
                         && !self.selective
                     {
                         stream.molar_flow_mol_s *= fractions[0];
@@ -340,6 +356,9 @@ impl Plan<'_> {
                     rates
                 }
                 Transfer::Vapor(id, t, p) => {
+                    if matches!(destination, Destination::SeparatorInlet) {
+                        return Some((read(id).clone(), None));
+                    }
                     let mut rates = self.first.streams[id].component_flows_mol_s(self.count);
                     for (rate, delta) in rates.iter_mut().zip(read(id)) {
                         *rate += delta;
@@ -354,19 +373,23 @@ impl Plan<'_> {
                     let index = flash.phases.iter().position(|p| p.phase == Phase::Vapor)?;
                     let stream = crate::engine::phase_outlet(flow, &flash, index);
                     let vapor = stream.component_flows_mol_s(self.count);
-                    *vapor_out = Some(stream);
+                    vapor_out = Some(stream);
                     let original = self.first.streams[out].component_flows_mol_s(self.count);
                     vapor.iter().zip(original).map(|(y, old)| y - old).collect()
                 }
             };
             changes.insert(*out, rates);
         }
-        Some(
+        if matches!(destination, Destination::SeparatorInlet) {
+            return None;
+        }
+        Some((
             self.ids
                 .iter()
                 .flat_map(|id| changes[id].iter().copied())
                 .collect(),
-        )
+            vapor_out,
+        ))
     }
 
     fn linear(&self) -> Option<Vec<f64>> {
@@ -381,7 +404,7 @@ impl Plan<'_> {
         {
             let tears = self.ids.len();
             if tears == 1 {
-                let gain = self.change(&vec![1.0; self.count], &mut None)?;
+                let (gain, _) = self.propagate(&vec![1.0; self.count], Destination::Tear)?;
                 return b
                     .iter()
                     .zip(gain)
@@ -394,7 +417,7 @@ impl Plan<'_> {
                 let column = start / self.count;
                 let block = start..start + self.count;
                 basis[block.clone()].fill(1.0);
-                let change = self.change(&basis, &mut None)?;
+                let (change, _) = self.propagate(&basis, Destination::Tear)?;
                 for (i, value) in change.into_iter().enumerate() {
                     systems[i % self.count][i / self.count][column] = basis[i] - value;
                 }
@@ -420,7 +443,7 @@ impl Plan<'_> {
         for col in 0..n {
             let mut basis = vec![0.0; n];
             basis[col] = 1.0;
-            let change = self.change(&basis, &mut None)?;
+            let (change, _) = self.propagate(&basis, Destination::Tear)?;
             for (row, value) in change.into_iter().enumerate() {
                 system[row][col] = basis[row] - value;
             }
@@ -471,19 +494,25 @@ impl Plan<'_> {
             .and_then(|f| f.solve(base.clone()))
             .filter(|v| physical(v))
             .unwrap_or_else(|| base.clone());
+        if let Some(seed) = self.simultaneous(&rates, tol, check)? {
+            return Ok(Some(seed));
+        }
         let mut previous = f64::INFINITY;
         let mut history: Option<Vec<f64>> = None;
         let mut backup = (rates != base).then(|| base.clone());
         for _ in 0..64 {
             check()?;
-            let mut vapor = None;
-            let mapped = self.change(&rates, &mut vapor).map(|delta| {
-                base.iter()
-                    .zip(delta)
-                    .map(|(b, d)| b + d)
-                    .collect::<Vec<_>>()
-            });
-            let Some(next) = mapped.filter(|v| physical(v)) else {
+            let mapped = self
+                .propagate(&rates, Destination::Tear)
+                .map(|(delta, vapor)| {
+                    let next = base
+                        .iter()
+                        .zip(delta)
+                        .map(|(b, d)| b + d)
+                        .collect::<Vec<_>>();
+                    (next, vapor)
+                });
+            let Some((next, vapor)) = mapped.filter(|(v, _)| physical(v)) else {
                 if let Some(plain) = backup.take() {
                     factor = None;
                     rates = plain;

@@ -6,6 +6,30 @@ import Std
    parameterized by its scalar type and property relations. -/
 namespace Flowsheet
 
+-- B v is the component return after reaction and splitting. The phase
+-- relation can include stability. This proves elimination, not existence.
+theorem eliminate_liquid {I : Type} (f v : I → Rat)
+    (B : (I → Rat) → I → Rat) (phase : (I → Rat) → (I → Rat) → Prop) :
+    (∃ l, (∀ i, l i + v i = f i + B v i) ∧ phase v l) ↔
+      phase v (fun i => f i - (v i - B v i)) := by
+  constructor
+  · rintro ⟨l, balance, h⟩
+    have eq : l = fun i => f i - (v i - B v i) := by
+      funext i
+      specialize balance i
+      grind
+    rw [← eq]
+    exact h
+  · intro h
+    exact ⟨_, fun i => by grind, h⟩
+
+-- One row of the damped update, with db = (B dv)_i. Moving the
+-- liquid incrementally preserves balance for every step length.
+theorem phase_step_balance (f b l v db dv α : Rat)
+    (balance : l + v = f + b) :
+    (l - α * (dv - db)) + (v + α * dv) = f + (b + α * db) := by
+  grind
+
 def Recycle (fresh fraction returned : Rat) : Prop :=
   returned = fraction * (fresh + returned)
 
