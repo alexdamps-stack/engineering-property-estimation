@@ -43,7 +43,7 @@ impl PropertiesSection {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Components => "Components",
-            Self::PropertyModel => "Property model",
+            Self::PropertyModel => "Property package",
             Self::Reactions => "Reactions",
             Self::Utilities => "Utilities",
             Self::ReferenceData => "Reference data",
@@ -141,7 +141,7 @@ pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectActio
     ui.label("Select a unit or stream to inspect it.");
     ui.separator();
     let descriptor = package.variant.descriptor();
-    ui.strong(format!("Default model · {}", descriptor.display_name));
+    ui.strong(format!("Default package · {}", descriptor.display_name));
     if !descriptor.capabilities.flowsheet_solve {
         ui.label(descriptor.limitations);
     }
@@ -354,8 +354,8 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
         })
         .inner;
     reveal_control(&change, reveal);
+    model_scope(ui, package, ed.display());
     let cached = ed.package_cache.get(package);
-    model_scope(ui, package);
     let prepared = match &cached.built {
         Ok(prepared) => Some(prepared),
         Err(error) => {
@@ -466,7 +466,7 @@ pub(crate) fn units_dropdown(ui: &mut Ui, units: &mut DisplayUnits) {
     }
 }
 
-fn model_scope(ui: &mut Ui, package: &PackageSelection) {
+fn model_scope(ui: &mut Ui, package: &PackageSelection, units: UnitDisplay) {
     let descriptor = package.variant.descriptor();
     if !matches!(descriptor.roster_rule, RosterRule::Subset(_)) {
         ui.label(descriptor.roster_message);
@@ -482,7 +482,7 @@ fn model_scope(ui: &mut Ui, package: &PackageSelection) {
         let ids: Vec<_> = db.pure_liquids().iter().map(|liquid| liquid.id()).collect();
         ui.label(format!("Pure-liquid records · {}", ids.join(", ")));
     }
-    let range = operating_range(descriptor.envelope);
+    let range = operating_range(descriptor.envelope, units);
     if let Some(analysis) = descriptor.analysis_only {
         ui.label(format!(
             "Operating scope · {range}. {}",
@@ -514,7 +514,7 @@ pub(crate) fn interaction_source(package: &PackageSelection) -> &str {
 fn binary_interactions(ui: &mut Ui, units: UnitDisplay, package: &PackageSelection) {
     ui.label(format!("Source · {}", interaction_source(package)));
     if !package.variant.uses_kij() {
-        ui.label("This model uses embedded coefficients. A cubic kij matrix is unavailable.");
+        ui.label("This package uses embedded coefficients. A cubic kij matrix is unavailable.");
         if package.variant.descriptor().interactions == InteractionData::EmbeddedNrtlPairs {
             nrtl_sources(ui, &package.components);
         }

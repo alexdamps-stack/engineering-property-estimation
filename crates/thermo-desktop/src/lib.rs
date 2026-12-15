@@ -34,12 +34,14 @@ mod preferences;
 mod project_setup;
 mod property_analysis;
 mod solve;
+mod solvent_input;
 mod stream_overlay;
 mod stream_phase;
 #[doc(hidden)]
 pub mod study;
 pub mod symbols;
 mod ui_style;
+mod unit_availability;
 pub mod units;
 pub mod view;
 mod workspace_layout;

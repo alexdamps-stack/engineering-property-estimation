@@ -526,7 +526,7 @@ impl Run {
             if ui
                 .add_enabled(
                     !conflict && values.len() == self.manifest.inputs.len(),
-                    egui::Button::new("Apply inputs to model"),
+                    egui::Button::new("Apply inputs to flowsheet"),
                 )
                 .clicked()
             {

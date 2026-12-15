@@ -1,9 +1,12 @@
 //! Presentation metadata for the package choices exposed to engineering applications.
 
+use thermo_data::aqueous::reactive_co2_water::{PRESSURE_PA, TEMPERATURE_RANGE_K};
 use thermo_models::{
     ACTIVITY_PRESSURE_RANGE_PA, CubicModel, HENRY_PRESSURE_RANGE_PA, HENRY_TEMPERATURE_RANGE_K,
 };
 use thermo_types::CaloricReference;
+
+use crate::reactive_analysis::ReactiveModel;
 
 use crate::{
     AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage,
@@ -17,6 +20,7 @@ pub enum PackageFamily {
     ActivityCoefficient,
     Aqueous,
     Electrolyte,
+    Utility,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +100,7 @@ impl RosterRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComponentRole {
     Solvent,
+    Amine,
     Solute,
     Salt,
 }
@@ -104,6 +109,7 @@ impl ComponentRole {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Solvent => "Solvent",
+            Self::Amine => "Amine",
             Self::Solute => "Solute",
             Self::Salt => "Salt",
         }
@@ -152,6 +158,7 @@ pub struct PackageDescriptor {
     pub interactions: InteractionData,
     pub reference_details: Option<fn() -> CaloricReference>,
     pub component_roles: Option<ComponentRoles>,
+    pub solvent_envelope: Option<SolventEnvelope>,
     /// Short status and instructions for packages that run standalone analyses.
     pub analysis_only: Option<AnalysisOnly>,
     pub(crate) legacy_label: Option<&'static str>,
@@ -169,7 +176,84 @@ impl PackageDescriptor {
     pub fn secondary_code(&self) -> Option<&'static str> {
         (self.short_code != self.display_name).then_some(self.short_code)
     }
+
+    /// Analysis-only models have their own capabilities and do not inherit
+    /// the selected flowsheet package's capabilities or reference state.
+    pub fn reactive_analysis(components: &[String]) -> Option<&'static ReactiveAnalysisDescriptor> {
+        REACTIVE_ANALYSES
+            .iter()
+            .find(|analysis| analysis.roster.meets_requirements(components))
+    }
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct SolventEnvelope {
+    /// None means positive amine with at least as many moles of water.
+    pub unloaded_amine_wt_percent: Option<[f64; 2]>,
+    pub loading: [f64; 2],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ReactiveAnalysisDescriptor {
+    pub model: ReactiveModel,
+    pub display_name: &'static str,
+    pub envelope: PackageEnvelope,
+    pub roster: RosterRule,
+    pub component_roles: ComponentRoles,
+    pub solvent_envelope: Option<SolventEnvelope>,
+    pub ph_requires_bracket: bool,
+    pub caloric_reference: &'static str,
+    pub activity_basis: &'static str,
+}
+
+const MEA_ROLES: ComponentRoles = ComponentRoles {
+    entries: &[
+        ("water", ComponentRole::Solvent),
+        ("monoethanolamine", ComponentRole::Amine),
+        ("carbon-dioxide", ComponentRole::Solute),
+    ],
+    default: None,
+};
+
+const REACTIVE_ANALYSES: &[ReactiveAnalysisDescriptor] = &[
+    ReactiveAnalysisDescriptor {
+        model: ReactiveModel::Co2Water,
+        display_name: "Salt-free CO₂–water",
+        envelope: PackageEnvelope {
+            temperature_k: TEMPERATURE_RANGE_K,
+            pressure_pa: Some([PRESSURE_PA; 2]),
+        },
+        roster: RosterRule::Exact(&["water", "carbon-dioxide"]),
+        component_roles: ComponentRoles {
+            entries: &[
+                ("water", ComponentRole::Solvent),
+                ("carbon-dioxide", ComponentRole::Solute),
+            ],
+            default: None,
+        },
+        solvent_envelope: None,
+        ph_requires_bracket: false,
+        caloric_reference: "Ideal gases at zero enthalpy at 298.15 K, with a zero H⁺ ionic gauge.",
+        activity_basis: "Molal solutes at infinite dilution and pure-liquid water.",
+    },
+    ReactiveAnalysisDescriptor {
+        model: ReactiveModel::Mea,
+        display_name: "Reduced MEA capture screen",
+        envelope: PackageEnvelope {
+            temperature_k: [303.15, 403.15],
+            pressure_pa: Some([7_000.0, 210_000.0]),
+        },
+        roster: RosterRule::Exact(&AminePackage::COMPONENTS),
+        component_roles: MEA_ROLES,
+        solvent_envelope: Some(SolventEnvelope {
+            unloaded_amine_wt_percent: None,
+            loading: [0.0, 1.0],
+        }),
+        ph_requires_bracket: true,
+        caloric_reference: "Ideal-gas sensible datum at 298.15 K.",
+        activity_basis: "Pure-liquid water and MEA. Infinite dilution in pure water on a true mole-fraction basis for CO₂ and ions.",
+    },
+];
 
 const FLASH: PackageCapabilities = PackageCapabilities {
     tp: true,
@@ -203,6 +287,7 @@ const fn cubic(code: &'static str) -> PackageDescriptor {
         interactions: InteractionData::CubicMatrix,
         reference_details: Some(CubicModel::caloric_reference),
         component_roles: None,
+        solvent_envelope: None,
         analysis_only: None,
         legacy_label: None,
     }
@@ -239,6 +324,7 @@ impl PackageChoice {
                 interactions: InteractionData::Embedded,
                 reference_details: None,
                 component_roles: None,
+                solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
             },
@@ -262,6 +348,7 @@ impl PackageChoice {
                 interactions: InteractionData::Embedded,
                 reference_details: None,
                 component_roles: None,
+                solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
             },
@@ -285,6 +372,7 @@ impl PackageChoice {
                 interactions: InteractionData::EmbeddedNrtlPairs,
                 reference_details: None,
                 component_roles: None,
+                solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
             },
@@ -311,6 +399,7 @@ impl PackageChoice {
                     entries: &[("water", Solvent)],
                     default: Some(Solute),
                 }),
+                solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
             },
@@ -341,6 +430,7 @@ impl PackageChoice {
                     ],
                     default: None,
                 }),
+                solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
             },
@@ -369,13 +459,17 @@ impl PackageChoice {
                 embedded_data: "CCSI Aspen Plus numerical rows and approximate AspenTech HYSYS curve reads",
                 interactions: InteractionData::None,
                 reference_details: None,
-                component_roles: Some(ComponentRoles {
-                    entries: &[
-                        ("water", Solvent),
-                        ("monoethanolamine", Solvent),
-                        ("carbon-dioxide", Solute),
-                    ],
-                    default: None,
+                component_roles: Some(MEA_ROLES),
+                solvent_envelope: Some(SolventEnvelope {
+                    unloaded_amine_wt_percent: Some([
+                        100.0
+                            * (AminePackage::NOMINAL_MEA_MASS_FRACTION
+                                - AminePackage::MEA_MASS_FRACTION_TOLERANCE),
+                        100.0
+                            * (AminePackage::NOMINAL_MEA_MASS_FRACTION
+                                + AminePackage::MEA_MASS_FRACTION_TOLERANCE),
+                    ]),
+                    loading: AminePackage::LOADING_RANGE,
                 }),
                 analysis_only: Some(AnalysisOnly {
                     status: "Pressure screening · Solve unavailable",

@@ -30,6 +30,8 @@ use crate::view::{
 };
 
 mod minimap;
+mod windows;
+pub(crate) use windows::Windows;
 
 const STREAM_HIT_DISTANCE: f32 = 5.0;
 const MAJOR_EVERY: i32 = 5;
@@ -179,6 +181,13 @@ fn show_canvas(
         ed.refit_on_resize = true;
     }
 
+    if editable
+        && let Some(target) = reveal
+        && let Some(index) = Windows::new(ed).containing(ed, target)
+    {
+        ed.toggle_window(index);
+        ed.select(Some(target));
+    }
     let before_input = ed.viewport;
     let reveal_bounds = match reveal {
         Some(Selection::Unit(id)) => {
@@ -232,6 +241,26 @@ fn show_canvas(
         ui.ctx().request_repaint();
     }
 
+    let secondary = editable && response.secondary_clicked();
+    let clicked = response.clicked_by(PointerButton::Primary) || secondary;
+    let mut windows = Windows::new(ed);
+    let window_hit = response
+        .interact_pointer_pos()
+        .and_then(|p| windows.hit(ed, canvas, p));
+    if editable
+        && clicked
+        && let Some((index, control)) = window_hit
+    {
+        response.request_focus();
+        if !secondary && (control || response.double_clicked()) {
+            ed.toggle_window(index);
+            windows = Windows::new(ed);
+        } else {
+            ed.select_window(index);
+        }
+        ui.request_repaint();
+    }
+
     let fps = ed.fingerprints();
     let issues = ed.input_issues();
     let statuses: HashMap<UnitId, ItemStatus> = ed.unit_statuses(&fps, &issues).collect();
@@ -251,12 +280,14 @@ fn show_canvas(
             .interact_pointer_pos()
             .filter(|p| canvas.contains(*p))
     } else {
-        response.hover_pos()
+        response
+            .hover_pos()
+            .filter(|&p| windows.hit(ed, canvas, p).is_none())
     };
     let idle = ed.drag.is_none();
     let hovered_port = hover
         .filter(|_| mode != CanvasMode::ReadOnly)
-        .and_then(|p| port_at(ed, canvas, p, targets.port_radius));
+        .and_then(|p| port_at(ed, &windows, canvas, p, targets.port_radius));
     let connection_rejection = hovered_port.and_then(|port| {
         if let Some(reason) = ed.fs.port_spec(port)?.unavailable_reason {
             return Some(ed.connection_reason(ConnectError::PortUnavailable(port, reason)));
@@ -269,7 +300,7 @@ fn show_canvas(
     let routes: Vec<_> = ed
         .fs
         .streams()
-        .filter_map(|s| Some((s.id, stream_screen_route(ed, canvas, s.id)?)))
+        .filter_map(|s| Some((s.id, windows.route(ed, canvas, s)?)))
         .collect();
     let lines: Vec<&[Pos2]> = routes.iter().map(|(_, r)| r.as_slice()).collect();
     let specified = |item| overlay.is_some_and(|data| data.has_specified_inputs(item));
@@ -279,9 +310,13 @@ fn show_canvas(
             .value_colors(engineering_desktop_style::theme::ValueRole::Specified)
             .border,
     );
-    let mut taken = Vec::new();
+    let mut taken = windows.obstacles(ed, canvas);
     let mut unit_bounds = Vec::new();
-    for unit in ed.fs.units() {
+    for unit in ed
+        .fs
+        .units()
+        .filter(|u| !windows.hidden.contains_key(&u.id))
+    {
         let Some(center) = ed.unit_center(unit.id) else {
             continue;
         };
@@ -369,7 +404,7 @@ fn show_canvas(
         }
     }
     let unit_or_label_at = |p| {
-        unit_at(ed, canvas, p, targets).or_else(|| {
+        unit_at(ed, &windows, canvas, p, targets).or_else(|| {
             unit_labels
                 .iter()
                 .find(|(_, rect, _)| rect.contains(p))
@@ -391,9 +426,8 @@ fn show_canvas(
             (distance_to_polyline(p, route) <= STREAM_HIT_DISTANCE).then_some(*id)
         })
     };
-    let secondary = editable && response.secondary_clicked();
-    let clicked = response.clicked_by(PointerButton::Primary) || secondary;
     if !dialog_open
+        && window_hit.is_none()
         && clicked
         && let Some(p) = response.interact_pointer_pos()
     {
@@ -451,6 +485,11 @@ fn show_canvas(
         if let Some(unit) = unit {
             response.clone().on_hover_ui_at_pointer(|ui| {
                 ui.strong(&unit.name);
+                if let Some(reason) = ed.unit_package_warning(unit) {
+                    let (glyph, label, color) = status_style(ItemStatus::Warning, &theme);
+                    ui.colored_label(color, format!("{glyph} {label}"));
+                    ui.label(reason);
+                }
                 if specified(Selection::Unit(unit.id)) {
                     ui.label(SPECIFIED_READOUT);
                 }
@@ -718,6 +757,7 @@ fn show_canvas(
         painter.galley(rect.min, galley, theme.line);
     }
 
+    windows.draw(&painter, ed, canvas, &theme, &statuses);
     if let Some(Drag::Marquee { start, end }) = ed.drag {
         let rect = Rect::from_two_pos(
             ed.viewport.to_screen(canvas, start),
@@ -1081,7 +1121,7 @@ fn handle_edit_input(
                 if let Some(to) = response
                     .interact_pointer_pos()
                     .filter(|p| canvas.contains(*p))
-                    .and_then(|p| port_at(ed, canvas, p, targets.port_radius))
+                    .and_then(|p| port_at(ed, &Windows::new(ed), canvas, p, targets.port_radius))
                     && from != to
                     && ed.connect(from, to).is_none()
                 {
@@ -1136,17 +1176,21 @@ pub(crate) fn delete_requested(response: &Response) -> bool {
 }
 
 fn select_marquee(ed: &mut Editor, canvas: Rect, bounds: Rect) {
+    let windows = Windows::new(ed);
     let items: Vec<_> = ed
         .fs
         .units()
         .filter_map(|unit| {
-            let rect = unit_block_rect(unit, ed.unit_center(unit.id)?);
+            let rect = match windows.hidden.get(&unit.id) {
+                Some(&i) => windows.windows[i].rect,
+                None => unit_block_rect(unit, ed.unit_center(unit.id)?),
+            };
             bounds
                 .contains_rect(rect)
                 .then_some(Selection::Unit(unit.id))
         })
         .chain(ed.fs.streams().filter_map(|stream| {
-            let route = stream_screen_route(ed, canvas, stream.id)?;
+            let route = windows.route(ed, canvas, stream)?;
             route
                 .iter()
                 .all(|&point| bounds.contains(ed.viewport.to_world(canvas, point)))
@@ -1179,21 +1223,33 @@ fn travel(ui: &Ui, ed: &mut Editor, id: Id) -> bool {
     }) else {
         return false;
     };
+    let windows = Windows::new(ed);
+    let primary = |item| {
+        windows
+            .containing(ed, item)
+            .map_or(item, |i| Selection::Unit(ed.subflowsheets[i].units[0]))
+    };
     let mut order: Vec<_> = ed
         .fs
         .flow_order()
         .into_iter()
         .map(Selection::Unit)
         .chain(ed.fs.streams().map(|stream| Selection::Stream(stream.id)))
+        .filter(|&item| primary(item) == item)
         .collect();
     if reverse {
         order.reverse();
     }
     let mut items = order.into_iter();
     if let Some(selected) = ed.selection {
-        items.find(|&item| item == selected);
+        items.find(|&item| item == primary(selected));
     }
-    if ed.selection_count() > 1 {
+    if ed.selection_count() > 1
+        && ed
+            .selection
+            .and_then(|s| windows.containing(ed, s))
+            .is_none()
+    {
         ed.select(ed.selection);
         ui.request_repaint();
     }
@@ -1207,7 +1263,11 @@ fn travel(ui: &Ui, ed: &mut Editor, id: Id) -> bool {
     };
     ui.input_mut(|input| input.consume_key(modifiers, Key::Tab));
     ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
-    ed.select(Some(next));
+    if let Some(i) = windows.containing(ed, next) {
+        ed.select_window(i);
+    } else {
+        ed.select(Some(next));
+    }
     ui.request_repaint();
     true
 }
@@ -1277,9 +1337,17 @@ pub(crate) fn context_menu_requested(ui: &Ui, response: &Response) -> bool {
 }
 
 fn selection_position(ed: &Editor, canvas: Rect, target: Selection) -> Option<Pos2> {
+    let windows = Windows::new(ed);
+    if let Some(i) = windows.containing(ed, target) {
+        return Some(
+            ed.viewport
+                .to_screen(canvas, windows.windows[i].rect.center()),
+        );
+    }
     match target {
         Selection::Unit(id) => Some(ed.viewport.to_screen(canvas, ed.unit_center(id)?)),
-        Selection::Stream(id) => stream_screen_route(ed, canvas, id)?
+        Selection::Stream(id) => windows
+            .route(ed, canvas, ed.fs.stream(id)?)?
             .windows(2)
             .max_by(|a, b| a[0].distance_sq(a[1]).total_cmp(&b[0].distance_sq(b[1])))
             .map(|pair| pair[0].lerp(pair[1], 0.5)),
@@ -1379,10 +1447,13 @@ fn describe_canvas(
                 Some(selection_summary(ed, ed.selected_items()))
             } else {
                 match ed.selection {
-                    Some(Selection::Unit(id)) => ed
-                        .fs
-                        .unit(id)
-                        .map(|unit| format!("{} ({})", unit.name, unit.kind.label())),
+                    Some(Selection::Unit(id)) => ed.fs.unit(id).map(|unit| {
+                        let mut label = format!("{} ({})", unit.name, unit.kind.label());
+                        if let Some(reason) = ed.unit_package_warning(unit) {
+                            label.push_str(&format!(". Warning. {reason}"));
+                        }
+                        label
+                    }),
                     Some(Selection::Stream(id)) => ed.fs.stream(id).map(|stream| {
                         if let Some(reading) = &active_reading {
                             return reading.clone();
@@ -1416,12 +1487,22 @@ fn start_drag(
     targets: HitTargets,
     shift: bool,
 ) -> Drag {
-    if let Some(port) = port_at(ed, canvas, origin, targets.port_radius)
+    let windows = Windows::new(ed);
+    if let Some((index, _)) = windows.hit(ed, canvas, origin) {
+        ed.select_window(index);
+        let center = ed.layout[&ed.subflowsheets[index].units[0]];
+        return Drag::Moving {
+            origin: center,
+            grab: ed.viewport.to_world(canvas, origin) - center,
+            offset: Vec2::ZERO,
+        };
+    }
+    if let Some(port) = port_at(ed, &windows, canvas, origin, targets.port_radius)
         && ed.fs.stream_at(port).is_none()
     {
         return Drag::Connecting { from: port };
     }
-    if let Some(unit) = unit_at(ed, canvas, origin, targets) {
+    if let Some(unit) = unit_at(ed, &windows, canvas, origin, targets) {
         ed.focus_selection(Selection::Unit(unit));
         let center = ed.layout.get(&unit).copied().unwrap_or_default();
         let grab = ed.viewport.to_world(canvas, origin) - center;
@@ -1433,7 +1514,8 @@ fn start_drag(
     }
     if shift
         && !ed.fs.streams().any(|stream| {
-            stream_screen_route(ed, canvas, stream.id)
+            windows
+                .route(ed, canvas, stream)
                 .is_some_and(|route| distance_to_polyline(origin, &route) <= STREAM_HIT_DISTANCE)
         })
     {
@@ -1459,13 +1541,6 @@ fn to_screen(ed: &Editor, canvas: Rect, route: Vec<Pos2>) -> Vec<Pos2> {
         .collect()
 }
 
-fn stream_screen_route(ed: &Editor, canvas: Rect, id: StreamId) -> Option<Vec<Pos2>> {
-    let stream = ed.fs.stream(id)?;
-    let (a, exit) = port_world(ed, stream.from)?;
-    let (b, entry) = port_world(ed, stream.to)?;
-    Some(to_screen(ed, canvas, stream_route_into(a, exit, b, entry)))
-}
-
 /// Route from the nozzle being connected to the pointer.
 fn pending_route(ed: &Editor, canvas: Rect, from: PortRef, pointer: Pos2) -> Option<Vec<Pos2>> {
     let (p, exit) = port_world(ed, from)?;
@@ -1477,9 +1552,10 @@ fn pending_route(ed: &Editor, canvas: Rect, from: PortRef, pointer: Pos2) -> Opt
     Some(to_screen(ed, canvas, route))
 }
 
-fn port_at(ed: &Editor, canvas: Rect, p: Pos2, radius: f32) -> Option<PortRef> {
+fn port_at(ed: &Editor, windows: &Windows, canvas: Rect, p: Pos2, radius: f32) -> Option<PortRef> {
     ed.fs
         .units()
+        .filter(|u| !windows.hidden.contains_key(&u.id))
         .flat_map(|unit| {
             (0..unit.ports().len()).filter_map(move |i| {
                 let port = PortRef::new(unit.id, i);
@@ -1492,10 +1568,20 @@ fn port_at(ed: &Editor, canvas: Rect, p: Pos2, radius: f32) -> Option<PortRef> {
         .map(|(_, port)| port)
 }
 
-fn unit_at(ed: &Editor, canvas: Rect, p: Pos2, targets: HitTargets) -> Option<UnitId> {
+fn unit_at(
+    ed: &Editor,
+    windows: &Windows,
+    canvas: Rect,
+    p: Pos2,
+    targets: HitTargets,
+) -> Option<UnitId> {
     let world = ed.viewport.to_world(canvas, p);
     // Topmost (last drawn) first.
-    let units: Vec<_> = ed.fs.units().collect();
+    let units: Vec<_> = ed
+        .fs
+        .units()
+        .filter(|u| !windows.hidden.contains_key(&u.id))
+        .collect();
     units.into_iter().rev().find_map(|unit| {
         let center = ed.unit_center(unit.id)?;
         let tolerance =

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -6,11 +7,13 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, accesskit, vec2,
 };
 use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
+use property_packages::PackageDescriptor;
 
 use super::FlowsheetApp;
 use crate::{
     symbols::{Theme, draw_palette_unit},
     ui_style,
+    unit_availability::missing_capability,
 };
 
 const RECENTS_KEY: &str = "palette_recents_v1";
@@ -60,7 +63,7 @@ impl Palette {
         &mut self,
         ui: &mut Ui,
         interactive: bool,
-        analysis_only: Option<&str>,
+        package: Option<&PackageDescriptor>,
     ) -> Option<UnitKind> {
         ui.add_space(ui_style::PANEL_TOP_SPACE);
         let heading = if ui_style::short_workspace(ui) && ui.available_width() < 110.0 {
@@ -127,7 +130,7 @@ impl Palette {
             }
         });
 
-        let mut selected = self.show_recents(ui, analysis_only);
+        let mut selected = self.show_recents(ui, package);
         ui.add_space(ui_style::PANEL_TOP_SPACE);
         let mut scroll = ScrollArea::vertical()
             .id_salt(("palette_results", filtering))
@@ -145,9 +148,7 @@ impl Palette {
             for (category, kinds) in groups {
                 let items = |ui: &mut Ui| {
                     for kind in kinds.iter().copied() {
-                        let response = ui
-                            .push_id(kind, |ui| palette_item(ui, kind, analysis_only))
-                            .inner;
+                        let response = ui.push_id(kind, |ui| palette_item(ui, kind, package)).inner;
                         if std::mem::take(&mut focus_first) {
                             response.request_focus();
                             response.scroll_to_me(None);
@@ -164,7 +165,7 @@ impl Palette {
                     let open = self.category_open(category);
                     let calculated = kinds
                         .iter()
-                        .filter(|kind| !drawn_only(**kind, analysis_only))
+                        .filter(|kind| !drawn_only(**kind, package))
                         .count();
                     let response =
                         egui::CollapsingHeader::new(RichText::new(category.label()).strong())
@@ -183,7 +184,7 @@ impl Palette {
         selected.filter(|_| interactive)
     }
 
-    fn show_recents(&self, ui: &mut Ui, analysis_only: Option<&str>) -> Option<UnitKind> {
+    fn show_recents(&self, ui: &mut Ui, package: Option<&PackageDescriptor>) -> Option<UnitKind> {
         if self.recent.is_empty() {
             return None;
         }
@@ -197,7 +198,7 @@ impl Palette {
             let drawn_count = self
                 .recent
                 .iter()
-                .filter(|kind| drawn_only(**kind, analysis_only))
+                .filter(|kind| drawn_only(**kind, package))
                 .count();
             let icon_slots = (RECENT_LIMIT - drawn_count) as f32;
             let mut drawn_width = tile_width;
@@ -221,13 +222,13 @@ impl Palette {
             let icon_width = (row_width - drawn_count as f32 * drawn_width) / icon_slots.max(1.0);
             let mut selected = None;
             for kind in self.recent.iter().copied() {
-                let width = if drawn_only(kind, analysis_only) {
+                let width = if drawn_only(kind, package) {
                     drawn_width
                 } else {
                     icon_width
                 };
                 let response = ui.push_id(("recent", kind), |ui| {
-                    recent_tile(ui, kind, width, tag.as_ref(), analysis_only)
+                    recent_tile(ui, kind, width, tag.as_ref(), package)
                 });
                 if response.inner.clicked() {
                     selected = Some(kind);
@@ -314,11 +315,30 @@ pub(super) fn palette_kinds(category: PaletteCategory) -> impl Iterator<Item = U
         .filter(|kind| !matches!(kind, UnitKind::Multiplier | UnitKind::Selector))
 }
 
-fn drawn_only(kind: UnitKind, analysis_only: Option<&str>) -> bool {
-    analysis_only.is_some() || !kind.calculation_planned()
+fn drawn_only(kind: UnitKind, package: Option<&PackageDescriptor>) -> bool {
+    !kind.calculation_planned()
+        || package.is_some_and(|p| {
+            !p.capabilities.flowsheet_solve
+                || missing_capability(p.capabilities, kind, None).is_some()
+        })
 }
 
-fn palette_item(ui: &mut Ui, kind: UnitKind, analysis_only: Option<&str>) -> Response {
+fn package_reason(
+    kind: UnitKind,
+    package: Option<&PackageDescriptor>,
+) -> Option<Cow<'static, str>> {
+    let package = package?;
+    if !package.capabilities.flowsheet_solve {
+        return Some(Cow::Borrowed(package.limitations));
+    }
+    if !kind.calculation_planned() {
+        return None;
+    }
+    missing_capability(package.capabilities, kind, None)
+        .map(|requirement| Cow::Owned(requirement.reason(package)))
+}
+
+fn palette_item(ui: &mut Ui, kind: UnitKind, package: Option<&PackageDescriptor>) -> Response {
     const ICON_HEIGHT: f32 = 30.0;
     const MIN_LABEL_WIDTH: f32 = 72.0;
 
@@ -329,14 +349,22 @@ fn palette_item(ui: &mut Ui, kind: UnitKind, analysis_only: Option<&str>) -> Res
     let label_x = padding.x + icon_width + gap;
     let wrap = (width - label_x - padding.x).max(1.0);
     let name = text(ui, kind.label(), TextStyle::Body, wrap);
-    let tag = drawn_only(kind, analysis_only).then(|| text(ui, DRAWN_ONLY, TextStyle::Small, wrap));
+    let reason = package_reason(kind, package);
+    let tag = (reason.is_some() || !kind.calculation_planned())
+        .then(|| text(ui, DRAWN_ONLY, TextStyle::Small, wrap));
     // Keep the first line at the same height as in the calculated rows.
     let line_height = ui.text_style_height(&TextStyle::Body);
     let label_y = padding.y + (ICON_HEIGHT - line_height).max(0.0) / 2.0;
     let tag_y = label_y + name.size().y;
     let height = (tag_y + tag.as_ref().map_or(0.0, |tag| tag.size().y) + padding.y)
         .max(ICON_HEIGHT + 2.0 * padding.y);
-    let (response, color) = unit_button(ui, kind, vec2(width, height), kind.label(), analysis_only);
+    let (response, color) = unit_button(
+        ui,
+        kind,
+        vec2(width, height),
+        kind.label(),
+        reason.as_deref(),
+    );
     let rect = response.rect;
     let icon_area = Rect::from_min_size(rect.min + padding, vec2(icon_width, ICON_HEIGHT));
     draw_palette_unit(ui.painter(), kind, icon_area, Stroke::new(1.2, color));
@@ -354,13 +382,14 @@ fn recent_tile(
     kind: UnitKind,
     width: f32,
     tag: Option<&Arc<Galley>>,
-    analysis_only: Option<&str>,
+    package: Option<&PackageDescriptor>,
 ) -> Response {
     const ICON_HEIGHT: f32 = 24.0;
     let tag_height = tag.map_or(0.0, |tag| tag.size().y);
     let height = ICON_HEIGHT + tag_height + 2.0 * ui.spacing().button_padding.y;
     let label = format!("Recent {}", kind.label());
-    let (response, color) = unit_button(ui, kind, vec2(width, height), &label, analysis_only);
+    let reason = package_reason(kind, package);
+    let (response, color) = unit_button(ui, kind, vec2(width, height), &label, reason.as_deref());
     let rect = response.rect;
     let icon_area = Rect::from_min_size(
         rect.min + vec2(2.0, ui.spacing().button_padding.y),
@@ -368,7 +397,7 @@ fn recent_tile(
     );
     draw_palette_unit(ui.painter(), kind, icon_area, Stroke::new(1.2, color));
     if let Some(tag) = tag
-        && drawn_only(kind, analysis_only)
+        && (reason.is_some() || !kind.calculation_planned())
     {
         let x = rect.center().x - tag.size().x / 2.0;
         ui.painter()
@@ -391,7 +420,7 @@ fn unit_button(
     kind: UnitKind,
     size: egui::Vec2,
     label: &str,
-    analysis_only: Option<&str>,
+    package_reason: Option<&str>,
 ) -> (Response, Color32) {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let visuals = ui.style().interact(&response);
@@ -405,7 +434,7 @@ fn unit_button(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
 
     let name = kind.label().to_lowercase();
-    if let Some(reason) = analysis_only {
+    if let Some(reason) = package_reason {
         let description = format!("Drawn only. {reason}");
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_description(&description));

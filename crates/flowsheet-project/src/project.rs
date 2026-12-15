@@ -108,6 +108,7 @@ pub struct Project {
     pub feeds: FeedFractions,
     /// Canvas position (world coordinates) of each unit.
     pub layout: BTreeMap<UnitId, [f32; 2]>,
+    pub subflowsheets: Vec<Subflowsheet>,
     /// Internal module positions, independent of calculation inputs.
     pub module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     /// Display unit set.
@@ -166,6 +167,38 @@ struct LayoutRecord {
     unit: u64,
     x: f32,
     y: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubflowsheetRecord {
+    units: Vec<u64>,
+    minimized: bool,
+}
+
+/// A presentation-only window over units in the same calculation graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subflowsheet {
+    pub units: Vec<UnitId>,
+    pub minimized: bool,
+}
+
+fn validate_windows(windows: &[Subflowsheet], fs: &Flowsheet) -> Result<(), ProjectError> {
+    let mut assigned = std::collections::BTreeSet::new();
+    for window in windows {
+        if window.units.len() < 2
+            || window
+                .units
+                .iter()
+                .any(|&id| fs.unit(id).is_none() || !assigned.insert(id))
+        {
+            return Err(ProjectError::Invalid(
+                "Each sub-flowsheet needs at least two existing units, each in only one window."
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -248,6 +281,8 @@ struct ProjectFile {
     layout: Vec<LayoutRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     module_layout: Vec<ModuleLayoutRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    subflowsheets: Vec<SubflowsheetRecord>,
     display: DisplayRecord,
     results: Option<ResultSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,6 +300,7 @@ impl Project {
             recycle_solver: RecycleSolver::default(),
             feeds: FeedFractions::new(),
             layout: BTreeMap::new(),
+            subflowsheets: Vec::new(),
             module_layout: BTreeMap::new(),
             display_units: DisplayUnitSet::default(),
             results: None,
@@ -371,6 +407,14 @@ impl Project {
                     y: *y,
                 })
                 .collect(),
+            subflowsheets: self
+                .subflowsheets
+                .iter()
+                .map(|w| SubflowsheetRecord {
+                    units: w.units.iter().map(|id| id.0).collect(),
+                    minimized: w.minimized,
+                })
+                .collect(),
             module_layout: self
                 .module_layout
                 .iter()
@@ -447,6 +491,7 @@ impl Project {
                 return Err(non_finite(&format!("layout position of {id}")));
             }
         }
+        validate_windows(&self.subflowsheets, &self.flowsheet)?;
         for (&unit, modules) in &self.module_layout {
             if let Some(model) = module_assembly(&self.flowsheet, unit)
                 && model.modules.iter().any(|module| {
@@ -624,6 +669,15 @@ impl Project {
                 )));
             }
         }
+        let subflowsheets: Vec<_> = file
+            .subflowsheets
+            .into_iter()
+            .map(|w| Subflowsheet {
+                units: w.units.into_iter().map(UnitId).collect(),
+                minimized: w.minimized,
+            })
+            .collect();
+        validate_windows(&subflowsheets, &flowsheet)?;
         let mut module_layout = BTreeMap::<UnitId, BTreeMap<u32, [f32; 2]>>::new();
         for l in file.module_layout {
             let unit = UnitId(l.unit);
@@ -668,6 +722,7 @@ impl Project {
             recycle_solver: file.recycle_solver,
             feeds,
             layout,
+            subflowsheets,
             module_layout,
             display_units: file.display.unit_set,
             results,

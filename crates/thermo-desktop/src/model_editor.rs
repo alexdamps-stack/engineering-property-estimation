@@ -57,10 +57,10 @@ impl ModelEditor {
 
     fn show_draft(&mut self, ui: &mut Ui, ed: &Editor, entering: bool) -> bool {
         const DRAFT_MODEL: &str = "draft_model";
-        ui.heading("Change model");
+        ui.heading("Change package");
         let package = self.basis.package();
         ui.label(format!(
-            "Current model · {}",
+            "Current package · {}",
             package.variant.descriptor().display_name
         ));
         ui.horizontal(|ui| {
@@ -71,7 +71,7 @@ impl ModelEditor {
             if let Some(proposed) = dropdown(
                 ui,
                 DRAFT_MODEL,
-                "Proposed model",
+                "Proposed package",
                 self.proposed,
                 choice_label,
                 PackageChoice::ALL
@@ -91,7 +91,7 @@ impl ModelEditor {
             if ui
                 .add_enabled(
                     self.proposed != package.variant,
-                    egui::Button::new("Review model change"),
+                    egui::Button::new("Review package change"),
                 )
                 .clicked()
             {
@@ -111,7 +111,7 @@ impl ModelEditor {
 
     fn show_review(&mut self, ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
         let review = self.review.as_ref().expect("review is open");
-        ui.heading("Review model change");
+        ui.heading("Review package change");
         ui.label(format!(
             "Current {} · Proposed {}",
             self.basis.package().variant.descriptor().display_name,
@@ -137,7 +137,7 @@ impl ModelEditor {
                     ui.label(effect);
                 }
                 if ed.results.is_some() {
-                    ui.label("Results calculated with the current model will be marked stale. Solve again to update them.");
+                    ui.label("Results from the current package will be marked stale. Solve again to update them.");
                 }
                 if ed.is_solving() {
                     ui.label("Applying cancels the running calculation.");
@@ -170,12 +170,13 @@ impl ModelEditor {
             }
             let cancel = ui.button("Cancel").clicked();
             if ui
-                .add_enabled(can_apply, egui::Button::new("Apply model change"))
+                .add_enabled(can_apply, egui::Button::new("Apply package change"))
                 .on_disabled_hover_text("Resolve the package requirements above before applying.")
                 .clicked()
             {
                 if !self.matches_inputs(ed) {
-                    self.error = Some("Project inputs changed. Start a new model review.".into());
+                    self.error =
+                        Some("Project inputs changed. Review the package change again.".into());
                 } else {
                     match ed.change_package_model(self.proposed) {
                         Ok(()) => return true,

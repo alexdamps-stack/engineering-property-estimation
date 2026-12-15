@@ -62,8 +62,8 @@ cargo run -p thermo-desktop --locked
 
 The desktop command opens an empty flowsheet editor. To start a new flowsheet,
 use **New** to add components from the database in the **Properties** tab, then
-choose a property model. Use **Flowsheet** to work on the drawing and
-**Properties** to revisit the model and components.
+choose a property package. Use **Flowsheet** to work on the drawing and
+**Properties → Property package** to review or change the package.
 Use **File > Open** to load
 the [mix, cool, expand and separate example](examples/demonstration.flowsheet.json)
 or the [recycle example](examples/recycle.flowsheet.json), then press **F5** to solve.

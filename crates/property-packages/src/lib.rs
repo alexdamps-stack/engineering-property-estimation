@@ -4,6 +4,7 @@
 mod amine;
 pub use amine::{AminePackage, EquilibriumCo2PartialPressure};
 mod descriptor;
+pub mod reactive_analysis;
 pub use descriptor::{
     AnalysisOnly, ComponentRole, ComponentRoles, InteractionData, PackageCapabilities,
     PackageDescriptor, PackageEnvelope, PackageFamily, PackageMaturity, RosterRule,

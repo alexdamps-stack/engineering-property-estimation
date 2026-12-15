@@ -428,6 +428,19 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             text: blocker.reason(),
         });
     }
+    for unit in ed.fs.units() {
+        if let Some(reason) = ed.unit_package_warning(unit) {
+            out.push(Message {
+                unit: Some(unit.id),
+                target: None,
+                module_target: None,
+                status: ItemStatus::Warning,
+                currency: None,
+                text: format!("{} · {reason}", unit.name),
+                tears: Vec::new(),
+            });
+        }
+    }
     for d in diagnostics {
         let text = diagnostic_component_names(&diagnostic_text(ed, &d));
         if let DiagnosticKind::MissingSpecification(unit, fields) = &d.kind
