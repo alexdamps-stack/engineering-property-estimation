@@ -369,10 +369,10 @@ impl CubicModel {
         let (t, p) = (temperature.value(), pressure.value());
         Self::check_domain(t, p)?;
         let par = self.parameters(t)?;
-        Self::roots_with(&par, t, p)
+        Ok(Self::roots_with(&par, t, p)?.to_vec())
     }
 
-    fn roots_with(par: &Parameters, t: f64, p: f64) -> Result<Vec<f64>, Error> {
+    fn roots_with(par: &Parameters, t: f64, p: f64) -> Result<CubicRoots, Error> {
         let a = par.a * p / (R * t).powi(2);
         let b = par.b * p / (R * t);
         let (c2, c1, c0) = match par.variant {
@@ -383,8 +383,7 @@ impl CubicModel {
                 -a * b + b * b + b.powi(3),
             ),
         };
-        let mut roots = real_roots(c2, c1, c0, b, 128)?;
-        roots.retain(|z| *z > b && z.is_finite());
+        let roots = real_roots(c2, c1, c0, b, 128)?;
         if roots.is_empty() {
             return Err(Error::NumericalFailure("no admissible Z > B root".into()));
         }
@@ -779,6 +778,7 @@ impl CubicModel {
         let z = match selection {
             RootSelection::SmallestVolume => roots[0],
             RootSelection::LargestVolume => roots[roots.len() - 1],
+            RootSelection::MinimumGibbs if roots.len() == 1 => roots[0],
             RootSelection::MinimumGibbs => {
                 let mut best: Option<(f64, Vec<f64>, f64)> = None;
                 for &z in roots {
@@ -960,11 +960,27 @@ pub fn alpha_derivatives(
     Ok(result)
 }
 
-// The derivative partitions the cubic into monotone intervals. Isolate every
-// root above B, avoiding Cardano's cancellation near the ideal-gas limit.
-fn real_roots(c2: f64, c1: f64, c0: f64, lower: f64, limit: usize) -> Result<Vec<f64>, Error> {
+// Two stationary points partition the search into at most three monotone
+// intervals. Keep the roots inline throughout the flash iteration.
+#[derive(Debug, Default)]
+struct CubicRoots {
+    values: [f64; 3],
+    len: usize,
+}
+
+impl std::ops::Deref for CubicRoots {
+    type Target = [f64];
+
+    fn deref(&self) -> &[f64] {
+        &self.values[..self.len]
+    }
+}
+
+// Isolate every root above B, avoiding Cardano's cancellation near the ideal-gas limit.
+fn real_roots(c2: f64, c1: f64, c0: f64, lower: f64, limit: usize) -> Result<CubicRoots, Error> {
     let poly = |z: f64| ((z + c2) * z + c1) * z + c0;
-    let mut boundaries = vec![lower];
+    let mut boundaries = [lower; 4];
+    let mut last = 0;
     let derivative_disc = c2 * c2 - 3.0 * c1;
     // At the triple root, roundoff can make the derivative discriminant
     // slightly negative and otherwise hide the stationary inflection.
@@ -980,13 +996,13 @@ fn real_roots(c2: f64, c1: f64, c0: f64, lower: f64, limit: usize) -> Result<Vec
     if derivative_disc >= 0.0 {
         let q = -c2 - derivative_disc.sqrt().copysign(c2);
         let mut stationary = if q == 0.0 {
-            vec![-c2 / 3.0]
+            [-c2 / 3.0; 2]
         } else {
-            vec![q / 3.0, c1 / q]
+            [q / 3.0, c1 / q]
         };
         stationary.sort_by(f64::total_cmp);
         for z in stationary {
-            if z <= lower {
+            if z <= lower || z == boundaries[last] {
                 continue;
             }
             let scale = z.abs().powi(3) + c2.abs() * z * z + c1.abs() * z + c0.abs();
@@ -995,14 +1011,13 @@ fn real_roots(c2: f64, c1: f64, c0: f64, lower: f64, limit: usize) -> Result<Vec
                     "coalescent admissible cubic roots: critical/spinodal diagnostic".into(),
                 ));
             }
-            if boundaries.last().is_none_or(|previous| *previous != z) {
-                boundaries.push(z);
-            }
+            last += 1;
+            boundaries[last] = z;
         }
     }
-    boundaries.push(1.0 + c2.abs().max(c1.abs()).max(c0.abs()));
-    let mut roots = Vec::new();
-    for pair in boundaries.windows(2) {
+    boundaries[last + 1] = 1.0 + c2.abs().max(c1.abs()).max(c0.abs());
+    let mut roots = CubicRoots::default();
+    for pair in boundaries[..=last + 1].windows(2) {
         let (mut lo, mut hi) = (pair[0], pair[1]);
         let sign_lo = poly(lo).signum();
         if sign_lo == poly(hi).signum() {
@@ -1047,7 +1062,10 @@ fn real_roots(c2: f64, c1: f64, c0: f64, lower: f64, limit: usize) -> Result<Vec
         if !root.is_finite() || poly(root).abs() > 1e-11 * scale {
             return Err(Error::NumericalFailure("cubic root residual failed".into()));
         }
-        roots.push(root);
+        if root > lower {
+            roots.values[roots.len] = root;
+            roots.len += 1;
+        }
     }
     Ok(roots)
 }
@@ -1148,6 +1166,23 @@ mod tests {
                 (second.a, second.da, second.d2a, second.b, second.cross),
                 (cold.a, cold.da, cold.d2a, cold.b, cold.cross)
             );
+        }
+    }
+
+    #[test]
+    fn cubic_intervals_preserve_order_and_exclude_lower_roots() {
+        // (z - 1)(z - 2)(z - 3), with zero, one or both extrema above B.
+        for (lower, expected) in [
+            (0.0, &[1.0, 2.0, 3.0][..]),
+            (1.5, &[2.0, 3.0]),
+            (2.5, &[3.0]),
+            (3.5, &[]),
+        ] {
+            let roots = real_roots(-6.0, 11.0, -6.0, lower, 128).unwrap();
+            assert_eq!(roots.len(), expected.len());
+            for (root, exact) in roots.iter().zip(expected) {
+                assert!((root - exact).abs() <= 2e-14 * exact);
+            }
         }
     }
 

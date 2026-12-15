@@ -70,3 +70,50 @@ FLOW_BENCHMARK_DEFAULTS=1 taskset -c 4 cargo test --locked --release \
 
 [Lean proofs](lean/README.md) check the mathematical models during
 development. Runtime verification still checks each floating-point solution.
+
+## Follow-up measurement of cubic root storage
+
+The PR, PR-BM and SRK evaluators now keep at most two stationary points,
+four interval boundaries and three roots in fixed-size arrays. A single
+admissible root needs no Gibbs ranking. Multiple roots retain the Gibbs
+comparison. The public root list still returns a vector. The root
+iteration, critical-point diagnostics and residual tolerances are unchanged.
+
+Both binaries here use automatic recycle prediction and the temperature
+cache. The baseline is local main at `970810fe`. Each column shows the
+percentage reduction in the sum of median solver times for that group.
+Negative values indicate a slower candidate.
+
+| Group | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| 25% feed | 8.8% | 11.8% | 20.3% |
+| 100% feed | 10.3% | 19.4% | 19.1% |
+| 200% feed | 12.0% | 5.7% | 22.1% |
+| 100% upset | 7.7% | −5.9% | 19.4% |
+| Standard purity | 8.2% | 4.7% | 21.7% |
+| Tight purity | 11.0% | 10.6% | 18.9% |
+| Condensate | 9.0% | 10.4% | 25.5% |
+| Hydrogen | 10.4% | −2.0% | 17.4% |
+| Methanol | 10.1% | 13.2% | 15.5% |
+| All 24 points | 9.7% | 7.9% | 20.2% |
+| Faster points | 24 | 19 | 24 |
+
+The [three runs](cubic-root-timings.csv) took 188.84 → 170.52,
+418.89 → 385.84 and 320.70 → 255.88 ms respectively. All retained 48
+passes and 528 unit executions. Concurrent builds and tests caused large
+timing variation. The median reduction across runs was 9.7%. A dedicated
+host would be needed for precise estimates.
+
+Build the stress test as above with `--no-run` at each revision and copy
+the two executables to separate paths before rebuilding. Keep both
+source trees available for the test data. From the repository root run
+
+```sh
+taskset -c 4 python3 validation/compare-solver-defaults.py /path/to/before /path/to/after
+```
+
+The script alternates binary order over six rounds and reports the median
+of each binary's six default solver timings per point. Each timing already
+uses the warmed six-pair harness described above. Run 2 started with the
+candidate by swapping the paths. The CSV puts the baseline first for all
+three runs.
