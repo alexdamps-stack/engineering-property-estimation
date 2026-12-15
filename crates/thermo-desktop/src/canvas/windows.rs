@@ -3,7 +3,8 @@
 use super::*;
 use crate::units::{Quantity, format_quantity};
 use flowsheet_core::{UnitSpec, units::HeatTransportSpec};
-use flowsheet_project::Subflowsheet;
+use flowsheet_project::{MAX_SUBFLOWSHEET_DEPTH, Subflowsheet, SubflowsheetTree};
+use std::collections::BTreeSet;
 
 const HEADER_HEIGHT: f32 = 26.0;
 const CONTROL_WIDTH: f32 = 28.0;
@@ -13,32 +14,61 @@ const MINIMIZED_HEIGHT: f32 = 106.0;
 
 impl Editor {
     pub(crate) fn create_window(&mut self) {
-        if !self.can_create_window() {
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let selection = self.window_selection();
+        let Some(parent) = selection.creation_parent(&tree) else {
             return;
-        }
-        let mut units: Vec<_> = self.selected_units().collect();
-        units.sort();
+        };
+        let parent = parent.map(|i| self.subflowsheets[i].tag);
         self.edit_infallible("create sub-flowsheet".into(), None, |inputs| {
+            let tag = Subflowsheet::next_tag(&inputs.subflowsheets);
+            for window in &mut inputs.subflowsheets {
+                window.units.retain(|id| !selection.units.contains(id));
+            }
+            for child in selection.windows {
+                inputs.subflowsheets[child].parent = Some(tag);
+            }
             inputs.subflowsheets.push(Subflowsheet {
-                units,
+                units: selection.units.into_iter().collect(),
                 minimized: false,
-                tag: Subflowsheet::next_tag(&inputs.subflowsheets),
+                tag,
                 name: None,
+                parent,
             });
+            inputs.prune_subflowsheets();
         });
         self.select_window(self.subflowsheets.len() - 1);
     }
 
     pub(crate) fn select_window(&mut self, index: usize) {
-        let units = self.subflowsheets[index].units.clone();
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let units: Vec<_> = tree.units(index).collect();
         self.replace_selection(units.into_iter().map(Selection::Unit));
+        self.selected_window_tags
+            .insert(self.subflowsheets[index].tag);
+    }
+
+    pub(super) fn toggle_window_selection(&mut self, index: usize) {
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let units: Vec<_> = tree.units(index).map(Selection::Unit).collect();
+        let tag = self.subflowsheets[index].tag;
+        if units.iter().all(|&item| self.selected(item)) {
+            for item in units {
+                self.toggle_selection(item);
+            }
+            self.selected_window_tags.remove(&tag);
+        } else {
+            for item in units {
+                if !self.selected(item) {
+                    self.toggle_selection(item);
+                }
+            }
+            self.selected_window_tags.insert(tag);
+        }
     }
 
     pub(crate) fn selected_window(&self) -> Option<&Subflowsheet> {
-        self.subflowsheets.iter().find(|w| {
-            w.units.len() == self.selection_count()
-                && w.units.iter().all(|&id| self.selected(Selection::Unit(id)))
-        })
+        self.window_for_selection().map(|i| &self.subflowsheets[i])
     }
 
     pub(crate) fn rename_window(&mut self, tag: u64, name: &str) {
@@ -70,81 +100,203 @@ impl Editor {
 
     pub(crate) fn ungroup_window(&mut self, index: usize) {
         self.edit_infallible("ungroup sub-flowsheet".into(), None, |inputs| {
-            inputs.subflowsheets.remove(index);
+            let window = inputs.subflowsheets.remove(index);
+            for other in &mut inputs.subflowsheets {
+                if other.parent == Some(window.tag) {
+                    other.parent = window.parent;
+                }
+                if Some(other.tag) == window.parent {
+                    other.units.extend(window.units.iter().copied());
+                }
+            }
         });
+        self.selected_window_tags.clear();
     }
 
     pub(crate) fn add_to_window(&mut self, index: usize) {
-        if !self.window_destinations().any(|(i, _)| i == index) {
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let selection = self.window_selection();
+        if !selection.can_add_to(&tree, index) {
             return;
         }
-        let mut additions: Vec<_> = self
-            .selected_units()
-            .filter(|id| !self.subflowsheets[index].units.contains(id))
+        let destination = self.subflowsheets[index].tag;
+        let additions: Vec<_> = selection
+            .units
+            .iter()
+            .copied()
+            .filter(|&id| tree.innermost(id) != Some(index))
             .collect();
-        additions.sort();
         self.edit_infallible("add to sub-flowsheet".into(), None, |inputs| {
+            for (i, window) in inputs.subflowsheets.iter_mut().enumerate() {
+                if i == index {
+                    continue;
+                }
+                window.units.retain(|id| !selection.units.contains(id));
+                if selection.windows.contains(&i) {
+                    window.parent = Some(destination);
+                }
+            }
             inputs.subflowsheets[index].units.extend(additions);
+            inputs.prune_subflowsheets();
         });
-        if self.subflowsheets[index].minimized {
-            self.select_window(index);
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let index = tree
+            .by_tag(destination)
+            .expect("destination remains in the tree");
+        let visible_block = std::iter::once(index)
+            .chain(tree.ancestors(index))
+            .filter(|&i| self.subflowsheets[i].minimized)
+            .last();
+        if let Some(i) = visible_block {
+            self.select_window(i);
         }
     }
 
-    /// The one window touched by the selected units, and the number of ungrouped
-    /// units. A selection spanning multiple windows cannot use window commands.
-    fn window_selection(&self) -> Option<(Option<usize>, usize)> {
-        let mut window = None;
-        let mut ungrouped = 0;
-        for id in self.selected_units() {
-            if let Some(index) = self
-                .subflowsheets
-                .iter()
-                .position(|w| w.units.contains(&id))
-            {
-                if window.is_some_and(|w| w != index) {
-                    return None;
-                }
-                window = Some(index);
-            } else {
-                ungrouped += 1;
-            }
-        }
-        Some((window, ungrouped))
+    pub(crate) fn window_selection(&self) -> WindowSelection {
+        WindowSelection::new(self, self.selected_units().collect())
     }
 
     pub(crate) fn can_create_window(&self) -> bool {
-        self.window_selection()
-            .is_some_and(|(window, ungrouped)| window.is_none() && ungrouped >= 2)
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        self.window_selection().creation_parent(&tree).is_some()
     }
 
     pub(crate) fn window_for_selection(&self) -> Option<usize> {
-        let (window, ungrouped) = self.window_selection()?;
-        window.filter(|_| ungrouped == 0)
+        if self.selection_count() < 2 {
+            return None;
+        }
+        let selected: BTreeSet<_> = self.selected_units().collect();
+        if selected.len() != self.selection_count() {
+            return None;
+        }
+        WindowSelection::new(self, selected).single_window()
     }
 
-    pub(crate) fn window_destinations(&self) -> impl Iterator<Item = (usize, &Subflowsheet)> {
+    pub(crate) fn window_for_command(&self) -> Option<usize> {
+        self.window_selection().single_window().or_else(|| {
+            let tree = SubflowsheetTree::new(&self.subflowsheets);
+            let mut owners = self.selected_units().map(|id| tree.innermost(id));
+            let owner = owners.next()??;
+            owners.all(|i| i == Some(owner)).then_some(owner)
+        })
+    }
+
+    pub(crate) fn window_destinations(&self) -> impl Iterator<Item = (usize, String)> + '_ {
         let selection = self.window_selection();
-        self.subflowsheets
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        (0..self.subflowsheets.len()).filter_map(move |i| {
+            if selection.can_add_to(&tree, i) {
+                Some((i, tree.path(i)))
+            } else {
+                None
+            }
+        })
+    }
+}
+
+/// Whole selected windows and individual units outside those windows.
+pub(crate) struct WindowSelection {
+    pub(crate) windows: BTreeSet<usize>,
+    units: BTreeSet<UnitId>,
+}
+
+impl WindowSelection {
+    pub(super) fn new(ed: &Editor, mut units: BTreeSet<UnitId>) -> Self {
+        let tree = SubflowsheetTree::new(&ed.subflowsheets);
+        // A parent whose only child is selected can have the same unit set.
+        // Respect explicit window clicks before inferring groups from units.
+        let excluded: BTreeSet<_> = ed
+            .selected_window_tags
             .iter()
-            .enumerate()
-            .filter(move |(index, _)| {
-                selection.is_some_and(|(window, ungrouped)| {
-                    ungrouped > 0 && window.is_none_or(|w| w == *index)
-                })
+            .filter_map(|&tag| tree.by_tag(tag))
+            .filter(|&i| tree.units(i).all(|id| units.contains(&id)))
+            .flat_map(|i| tree.ancestors(i))
+            .collect();
+        let whole: BTreeSet<_> = (0..ed.subflowsheets.len())
+            .filter(|i| !excluded.contains(i))
+            .filter(|&i| tree.units(i).all(|id| units.contains(&id)))
+            .collect();
+        let windows: BTreeSet<_> = whole
+            .iter()
+            .copied()
+            .filter(|&i| !tree.ancestors(i).any(|p| whole.contains(&p)))
+            .collect();
+        for id in windows.iter().flat_map(|&i| tree.units(i)) {
+            units.remove(&id);
+        }
+        Self { windows, units }
+    }
+
+    pub(super) fn single_window(&self) -> Option<usize> {
+        self.windows
+            .first()
+            .copied()
+            .filter(|_| self.windows.len() == 1 && self.units.is_empty())
+    }
+
+    fn creation_parent(&self, tree: &SubflowsheetTree<'_>) -> Option<Option<usize>> {
+        if self.windows.is_empty() && self.units.len() < 2 {
+            return None;
+        }
+        let parents = self
+            .windows
+            .iter()
+            .map(|&i| tree.parent(i))
+            .chain(self.units.iter().map(|&id| tree.innermost(id)));
+        let parent = parents.reduce(|first, second| tree.common_scope(first?, second?))?;
+        let depth = parent.map_or(0, |i| tree.depth(i));
+        let height = self
+            .windows
+            .iter()
+            .map(|&i| subtree_height(tree, i))
+            .max()
+            .unwrap_or(0);
+        (depth + 1 + height <= MAX_SUBFLOWSHEET_DEPTH).then_some(parent)
+    }
+
+    fn can_add_to(&self, tree: &SubflowsheetTree<'_>, destination: usize) -> bool {
+        let owner = |id| tree.innermost(id);
+        let parent = tree.parent(destination);
+        let moves_unit = self.units.iter().any(|&id| owner(id) != Some(destination));
+        if self
+            .units
+            .iter()
+            .any(|&id| owner(id).is_some_and(|i| i != destination && Some(i) != parent))
+        {
+            return false;
+        }
+        let mut moved_windows = self.windows.iter().copied().filter(|&i| i != destination);
+        let depth = tree.depth(destination);
+        (moves_unit
+            || moved_windows
+                .clone()
+                .any(|i| tree.parent(i) != Some(destination)))
+            && moved_windows.all(|i| {
+                !tree.ancestors(destination).any(|ancestor| ancestor == i)
+                    && depth + subtree_height(tree, i) <= MAX_SUBFLOWSHEET_DEPTH
             })
     }
 }
 
+fn subtree_height(tree: &SubflowsheetTree<'_>, index: usize) -> usize {
+    tree.subtree(index)
+        .map(|child| tree.depth(child))
+        .max()
+        .unwrap_or(0)
+        + 1
+        - tree.depth(index)
+}
+
 pub(super) struct Window {
     pub(super) rect: Rect,
+    pub(super) units: Vec<UnitId>,
     minimized: bool,
     inputs: Vec<StreamId>,
     outputs: Vec<StreamId>,
 }
 
 impl Window {
-    fn header(&self, zoom: f32) -> Rect {
+    pub(super) fn header(&self, zoom: f32) -> Rect {
         Rect::from_min_size(self.rect.min, vec2(self.rect.width(), HEADER_HEIGHT / zoom))
     }
 
@@ -172,27 +324,46 @@ impl Window {
 pub(crate) struct Windows {
     pub(super) windows: Vec<Window>,
     pub(super) hidden: HashMap<UnitId, usize>,
+    visible: Vec<usize>,
 }
 
 impl Windows {
+    pub(super) fn is_visible(&self, index: usize) -> bool {
+        self.windows[index].rect.is_positive()
+    }
+
+    pub(super) fn contained_windows(&self, ed: &Editor, bounds: Rect) -> BTreeSet<u64> {
+        let tree = SubflowsheetTree::new(&ed.subflowsheets);
+        let enclosed = |i: usize| bounds.contains_rect(self.windows[i].rect);
+        self.visible
+            .iter()
+            .copied()
+            .filter(|&i| enclosed(i) && !tree.ancestors(i).any(enclosed))
+            .map(|i| ed.subflowsheets[i].tag)
+            .collect()
+    }
+
     pub(crate) fn new(ed: &Editor) -> Self {
+        let tree = SubflowsheetTree::new(&ed.subflowsheets);
         let mut view = Self::default();
-        for (index, w) in ed.subflowsheets.iter().enumerate() {
-            let bounds = w
-                .units
-                .iter()
-                .filter_map(|&id| Some(unit_block_rect(ed.fs.unit(id)?, ed.unit_center(id)?)))
-                .reduce(Rect::union)
-                .unwrap_or(Rect::ZERO);
-            if w.minimized {
-                view.hidden.extend(w.units.iter().map(|&id| (id, index)));
-            }
+        for (i, w) in ed.subflowsheets.iter().enumerate() {
             view.windows.push(Window {
-                rect: bounds,
+                rect: Rect::NOTHING,
+                units: tree.units(i).collect(),
                 minimized: w.minimized,
                 inputs: vec![],
                 outputs: vec![],
             });
+        }
+        view.visible = (0..view.windows.len())
+            .filter(|&i| !tree.ancestors(i).any(|p| ed.subflowsheets[p].minimized))
+            .collect();
+        view.visible.sort_by_key(|&i| tree.depth(i));
+        for &i in &view.visible {
+            let w = &view.windows[i];
+            if w.minimized {
+                view.hidden.extend(w.units.iter().map(|&id| (id, i)));
+            }
         }
         if !view.hidden.is_empty() {
             for s in ed.fs.streams() {
@@ -210,8 +381,33 @@ impl Windows {
             }
         }
         let z = ed.viewport.zoom;
-        for w in &mut view.windows {
-            let center = w.rect.center();
+        // Compute child rectangles first so an open frame encloses its visible
+        // children. A folded block stays centered on the equipment it represents.
+        for &i in view.visible.iter().rev() {
+            let unit_bounds = |id| Some(unit_block_rect(ed.fs.unit(id)?, ed.unit_center(id)?));
+            let w = &view.windows[i];
+            let bounds = if w.minimized {
+                w.units
+                    .iter()
+                    .copied()
+                    .filter_map(unit_bounds)
+                    .reduce(Rect::union)
+            } else {
+                ed.subflowsheets[i]
+                    .units
+                    .iter()
+                    .copied()
+                    .filter_map(unit_bounds)
+                    .chain(
+                        tree.children(i)
+                            .iter()
+                            .map(|&child| view.windows[child].rect),
+                    )
+                    .reduce(Rect::union)
+            }
+            .unwrap_or(Rect::ZERO);
+            let center = bounds.center();
+            let w = &mut view.windows[i];
             if w.minimized {
                 for (ports, output) in [(&mut w.inputs, false), (&mut w.outputs, true)] {
                     let y = |id| {
@@ -231,7 +427,7 @@ impl Windows {
                     ) / z,
                 );
             } else {
-                w.rect = w.rect.expand(28.0 / z);
+                w.rect = bounds.expand(28.0 / z);
                 w.rect.min.y -= 30.0 / z;
                 if w.rect.width() < 148.0 / z {
                     w.rect.min.x = center.x - 74.0 / z;
@@ -247,14 +443,15 @@ impl Windows {
             .units()
             .filter(|u| !self.hidden.contains_key(&u.id))
             .filter_map(|u| Some(unit_block_rect(u, ed.unit_center(u.id)?)))
-            .chain(self.windows.iter().map(|w| w.rect))
+            .chain(self.visible.iter().map(|&i| self.windows[i].rect))
     }
 
     pub(super) fn hit(&self, ed: &Editor, canvas: Rect, p: Pos2) -> Option<usize> {
         let world = ed.viewport.to_world(canvas, p);
-        self.windows.iter().enumerate().rev().find_map(|(i, w)| {
+        self.visible.iter().rev().copied().find(|&i| {
+            let w = &self.windows[i];
             let header = w.header(ed.viewport.zoom);
-            (header.contains(world) || (w.minimized && w.rect.contains(world))).then_some(i)
+            header.contains(world) || (w.minimized && w.rect.contains(world))
         })
     }
 
@@ -278,11 +475,12 @@ impl Windows {
         ed: &Editor,
         canvas: &Response,
     ) -> Vec<(usize, Response)> {
-        self.windows
+        let tree = SubflowsheetTree::new(&ed.subflowsheets);
+        self.visible
             .iter()
-            .zip(&ed.subflowsheets)
-            .enumerate()
-            .filter_map(|(i, (window, group))| {
+            .filter_map(|&i| {
+                let window = &self.windows[i];
+                let group = &ed.subflowsheets[i];
                 let rect = self.control_rect(ed, canvas.rect, i).intersect(canvas.rect);
                 if !rect.is_positive() {
                     return None;
@@ -298,7 +496,7 @@ impl Windows {
                     WidgetInfo::labeled(
                         Role::Button,
                         response.enabled(),
-                        format!("{action} {}", group.title()),
+                        format!("{action} {}", tree.path(i)),
                     )
                 });
                 Some((i, response))
@@ -350,9 +548,10 @@ impl Windows {
     }
 
     pub(super) fn obstacles(&self, ed: &Editor, canvas: Rect) -> Vec<Rect> {
-        self.windows
+        self.visible
             .iter()
-            .map(|w| {
+            .map(|&i| {
+                let w = &self.windows[i];
                 let r = if w.minimized {
                     w.rect
                 } else {
@@ -374,15 +573,14 @@ impl Windows {
         theme: &Theme,
         statuses: &HashMap<UnitId, ItemStatus>,
     ) {
-        for (w, group) in self.windows.iter().zip(&ed.subflowsheets) {
+        let tree = SubflowsheetTree::new(&ed.subflowsheets);
+        for &i in &self.visible {
+            let w = &self.windows[i];
             let r = Window::screen_rect(w.rect, ed, canvas);
             if !canvas.intersects(r) {
                 continue;
             }
-            let selected = group
-                .units
-                .iter()
-                .any(|&id| ed.selected(Selection::Unit(id)));
+            let selected = w.units.iter().any(|&id| ed.selected(Selection::Unit(id)));
             let color = if selected { theme.select } else { theme.muted };
             let header = Rect::from_min_size(r.min, vec2(r.width(), HEADER_HEIGHT));
             if w.minimized {
@@ -396,9 +594,15 @@ impl Windows {
                 Stroke::new(if selected { 2.0 } else { 1.0 }, color),
                 StrokeKind::Inside,
             );
+            let mut title: Vec<_> = tree
+                .ancestors(i)
+                .map(|p| ed.subflowsheets[p].tag_label())
+                .collect();
+            title.reverse();
+            title.push(ed.subflowsheets[i].title());
             let title = single_line(
                 painter,
-                group.title(),
+                title.join(" › "),
                 FontId::monospace(13.0),
                 theme.line,
                 header.width() - CONTROL_WIDTH - 14.0,
@@ -413,7 +617,7 @@ impl Windows {
             painter.line_segment([at - vec2(5.0, 0.0), at + vec2(5.0, 0.0)], stroke);
             if w.minimized {
                 painter.line_segment([at - vec2(0.0, 5.0), at + vec2(0.0, 5.0)], stroke);
-                draw_summary(painter, ed, header, group, statuses, theme);
+                draw_summary(painter, ed, header, &w.units, statuses, theme);
             }
         }
     }
@@ -436,11 +640,11 @@ fn draw_summary(
     painter: &eframe::egui::Painter,
     ed: &Editor,
     header: Rect,
-    group: &Subflowsheet,
+    units: &[UnitId],
     statuses: &HashMap<UnitId, ItemStatus>,
     theme: &Theme,
 ) {
-    let (info, status) = summary_lines(ed, group, statuses, theme);
+    let (info, status) = summary_lines(ed, units, statuses, theme);
     for (row, line) in info.into_iter().enumerate() {
         let at = header.left_bottom() + vec2(10.0, 12.0 + row as f32 * 17.0);
         let galley = single_line(
@@ -465,12 +669,11 @@ fn draw_summary(
 
 pub(super) fn summary_lines(
     ed: &Editor,
-    group: &Subflowsheet,
+    members: &[UnitId],
     statuses: &HashMap<UnitId, ItemStatus>,
     theme: &Theme,
 ) -> (Vec<String>, Option<ItemStatus>) {
-    let status = group
-        .units
+    let status = members
         .iter()
         .filter_map(|id| statuses.get(id).copied())
         .min_by_key(|s| match s {
@@ -481,7 +684,7 @@ pub(super) fn summary_lines(
             ItemStatus::Ready => 4,
             ItemStatus::Solved => 5,
         });
-    let mut info = vec![format!("{} units", group.units.len())];
+    let mut info = vec![format!("{} units", members.len())];
     if let Some(status) = status {
         info.push(status_style(status, theme).1.into());
     }
@@ -489,7 +692,7 @@ pub(super) fn summary_lines(
     let (mut heat, mut power, mut available) = (0.0, 0.0, 0);
     let mut stale = false;
     let mut missing_fan_power = false;
-    for &id in &group.units {
+    for &id in members {
         let Some(&status) = statuses.get(&id) else {
             continue;
         };
@@ -524,7 +727,7 @@ pub(super) fn summary_lines(
         let units = ed.display();
         let qualifier = if stale {
             " (stale)"
-        } else if available < group.units.len() {
+        } else if available < members.len() {
             " (partial)"
         } else {
             ""
@@ -550,6 +753,129 @@ pub(super) fn summary_lines(
 mod tests {
     use super::*;
     use flowsheet_project::Project;
+
+    #[test]
+    fn create_window_uses_the_shared_scope_of_selected_subtrees() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        let ids: Vec<_> = ed.fs.units().map(|u| u.id).collect();
+        for pair in [[ids[0], ids[1]], [ids[2], ids[3]]] {
+            ed.replace_selection(pair.map(Selection::Unit));
+            ed.create_window();
+        }
+        ed.select_window(0);
+        ed.create_window();
+        assert_eq!(ed.subflowsheets[0].parent, Some(3));
+        ed.select_window(0);
+        ed.toggle_window_selection(1);
+        ed.create_window();
+        let tree = SubflowsheetTree::new(&ed.subflowsheets);
+        assert!(tree.by_tag(3).is_none());
+        let parent = tree.by_tag(4).unwrap();
+        assert_eq!(tree.children(parent), [0, 1]);
+        assert_eq!(ed.selected_window().unwrap().tag, 4);
+        assert!(ed.undo());
+        assert_eq!(ed.subflowsheets[0].parent, Some(3));
+        assert_eq!(ed.subflowsheets[1].parent, None);
+    }
+
+    #[test]
+    fn nested_windows_fold_and_route_at_the_outermost_visible_block() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        let original = ed.to_project().unwrap();
+        let stream = ed.fs.streams().next().unwrap().clone();
+        let units: Vec<_> = ed.fs.units().map(|u| u.id).collect();
+        let other = units
+            .into_iter()
+            .find(|&id| id != stream.from.unit && id != stream.to.unit)
+            .unwrap();
+        ed.replace_selection([stream.from.unit, other].map(Selection::Unit));
+        ed.create_window();
+        ed.toggle_window(0);
+        ed.toggle_selection(Selection::Unit(stream.to.unit));
+        ed.create_window();
+        assert_eq!(ed.subflowsheets[0].parent, Some(2));
+        assert_eq!(ed.subflowsheets[1].units, [stream.to.unit]);
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0));
+        let expanded = Windows::new(&ed);
+        assert!(
+            expanded.windows[1]
+                .rect
+                .contains_rect(expanded.windows[0].rect)
+        );
+        assert!(expanded.route(&ed, canvas, &stream).is_some());
+        assert_eq!(expanded.hidden[&stream.from.unit], 0);
+
+        ed.toggle_window(1);
+        let folded = Windows::new(&ed);
+        assert_eq!(folded.visible, [1]);
+        assert_eq!(folded.hidden[&stream.from.unit], 1);
+        assert!(folded.route(&ed, canvas, &stream).is_none());
+        let outside = SubflowsheetTree::new(&ed.subflowsheets)
+            .boundary_streams(1, &ed.fs)
+            .next()
+            .unwrap();
+        let (port, _) = folded
+            .boundary_anchors(&ed, canvas, outside)
+            .next()
+            .unwrap();
+        assert!(
+            folded.windows[1]
+                .rect
+                .expand(0.01)
+                .contains(ed.viewport.to_world(canvas, port))
+        );
+        assert!(original.flowsheet.same_calculation_inputs(&ed.fs));
+        assert_eq!(original.layout, ed.to_project().unwrap().layout);
+    }
+
+    #[test]
+    fn nested_windows_copy_reparent_ungroup_and_delete_as_subtrees() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        let ids: Vec<_> = ed.fs.units().map(|u| u.id).collect();
+        for pair in [[ids[0], ids[1]], [ids[2], ids[3]]] {
+            ed.replace_selection(pair.map(Selection::Unit));
+            ed.create_window();
+        }
+        ed.add_to_window(0);
+        assert_eq!(ed.subflowsheets[1].parent, Some(1));
+        ed.select_window(0);
+        assert!(!ed.window_destinations().any(|(i, _)| i == 1));
+        ed.create_window();
+        let original = ed.subflowsheets.clone();
+        assert_eq!(original[0].parent, Some(3));
+        ed.duplicate().unwrap();
+        assert_eq!(ed.subflowsheets.len(), 6);
+        assert_eq!(ed.subflowsheets[3].parent, Some(6));
+        assert_eq!(ed.subflowsheets[4].parent, Some(4));
+        assert_eq!(ed.subflowsheets[5].parent, None);
+        assert!(ed.undo());
+        assert_eq!(ed.subflowsheets, original);
+        assert!(ed.redo());
+        assert_eq!(ed.subflowsheets.len(), 6);
+        assert!(ed.undo());
+
+        ed.select_window(0);
+        ed.copy().unwrap();
+        ed.ungroup_window(0);
+        assert_eq!(ed.subflowsheets[0].parent, Some(3));
+        assert_eq!(ed.subflowsheets[1].units, [ids[0], ids[1]]);
+        assert!(ed.undo());
+        assert_eq!(ed.subflowsheets, original);
+        ed.select_window(0);
+        ed.delete_selection();
+        assert!(ed.subflowsheets.is_empty());
+        assert!(ed.undo());
+        assert_eq!(ed.subflowsheets, original);
+        assert!(ed.redo());
+        ed.paste().unwrap();
+        assert_eq!(ed.subflowsheets.len(), 2);
+        assert_eq!(ed.subflowsheets[0].parent, None);
+        assert_eq!(ed.subflowsheets[1].parent, Some(3));
+        assert!(ed.to_project().unwrap().to_json().is_ok());
+    }
 
     #[test]
     fn subflowsheet_add_extends_only_the_chosen_window_and_undo_restores_it() {

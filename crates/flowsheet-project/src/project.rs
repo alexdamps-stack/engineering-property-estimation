@@ -26,9 +26,9 @@ use crate::{
 
 /// Latest project file format version supported by this program.
 ///
-/// Version 6 stores sub-flowsheet windows. Projects without windows still
-/// write version 5 for compatibility. Version 5 files written before the
-/// version bump can also contain windows.
+/// Version 7 adds nested sub-flowsheet windows. Version 6 stores flat windows.
+/// Projects without windows still write version 5 for compatibility. Older
+/// version 5 files can also contain flat windows.
 ///
 /// Version 5 moves reactor chemistry into a project reaction library. Optional
 /// allocation floors preserve IDs through deletion and reopening.
@@ -45,9 +45,10 @@ use crate::{
 /// no transferred duty until recalculated) and are written back as version
 /// 5. Files declaring any other version are rejected, so older programs
 /// report an unsupported version instead of an unknown field.
-pub const FORMAT_VERSION: u64 = 6;
+pub const FORMAT_VERSION: u64 = 7;
 
 const FORMAT_WITHOUT_SUBFLOWSHEETS: u64 = 5;
+const FORMAT_WITH_FLAT_SUBFLOWSHEETS: u64 = 6;
 
 /// Oldest project file format version this program reads.
 pub const OLDEST_READABLE_FORMAT_VERSION: u64 = 1;
@@ -184,16 +185,21 @@ struct SubflowsheetRecord {
     tag: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<u64>,
 }
 
 /// A presentation-only window over units in the same calculation graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subflowsheet {
+    /// Direct members. Units of child windows are stored only in their innermost window.
     pub units: Vec<UnitId>,
     pub minimized: bool,
     /// Persistent numeric part of the window's SF tag.
     pub tag: u64,
     pub name: Option<String>,
+    /// The persistent tag of the parent window, if this window is nested.
+    pub parent: Option<u64>,
 }
 
 impl Subflowsheet {
@@ -204,40 +210,20 @@ impl Subflowsheet {
     }
 
     pub fn title(&self) -> String {
-        let tag = format!("SF-{:02}", self.tag);
+        let tag = self.tag_label();
         match &self.name {
             Some(name) => format!("{tag} · {name}"),
             None => tag,
         }
     }
-}
 
-fn free_window_tags(used: &BTreeSet<u64>) -> impl Iterator<Item = u64> + '_ {
-    (1..).filter(|tag| !used.contains(tag))
-}
-
-fn validate_windows(windows: &[Subflowsheet], fs: &Flowsheet) -> Result<(), ProjectError> {
-    let mut assigned = BTreeSet::new();
-    let mut tags = BTreeSet::new();
-    for window in windows {
-        if window.tag == 0 || !tags.insert(window.tag) {
-            return Err(ProjectError::Invalid(
-                "Each sub-flowsheet needs a unique positive tag.".into(),
-            ));
-        }
-        if window.units.len() < 2
-            || window
-                .units
-                .iter()
-                .any(|&id| fs.unit(id).is_none() || !assigned.insert(id))
-        {
-            return Err(ProjectError::Invalid(
-                "Each sub-flowsheet needs at least two existing units, each in only one window."
-                    .into(),
-            ));
-        }
+    pub fn tag_label(&self) -> String {
+        format!("SF-{:02}", self.tag)
     }
-    Ok(())
+}
+
+pub(crate) fn free_window_tags(used: &BTreeSet<u64>) -> impl Iterator<Item = u64> + '_ {
+    (1..).filter(|tag| !used.contains(tag))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -394,10 +380,12 @@ impl Project {
             return Err(non_finite(&what));
         }
         let file = ProjectFile {
-            format_version: if self.subflowsheets.is_empty() {
+            format_version: if self.subflowsheets.iter().any(|w| w.parent.is_some()) {
+                FORMAT_VERSION
+            } else if self.subflowsheets.is_empty() {
                 FORMAT_WITHOUT_SUBFLOWSHEETS
             } else {
-                FORMAT_VERSION
+                FORMAT_WITH_FLAT_SUBFLOWSHEETS
             },
             generator: concat!("thermo-desktop ", env!("CARGO_PKG_VERSION")).into(),
             package: self.package.clone(),
@@ -458,6 +446,7 @@ impl Project {
                     minimized: w.minimized,
                     tag: Some(w.tag),
                     name: w.name.clone(),
+                    parent: w.parent,
                 })
                 .collect(),
             module_layout: self
@@ -536,7 +525,7 @@ impl Project {
                 return Err(non_finite(&format!("layout position of {id}")));
             }
         }
-        validate_windows(&self.subflowsheets, &self.flowsheet)?;
+        crate::subflowsheets::validate_windows(&self.subflowsheets, &self.flowsheet)?;
         for (&unit, modules) in &self.module_layout {
             if let Some(model) = module_assembly(&self.flowsheet, unit)
                 && model.modules.iter().any(|module| {
@@ -714,6 +703,11 @@ impl Project {
                 )));
             }
         }
+        if version < 7 && file.subflowsheets.iter().any(|w| w.parent.is_some()) {
+            return Err(ProjectError::Invalid(
+                "Nested sub-flowsheets require project format version 7.".into(),
+            ));
+        }
         let tags = file.subflowsheets.iter().filter_map(|w| w.tag).collect();
         let mut free_tags = free_window_tags(&tags);
         let subflowsheets: Vec<_> = file
@@ -724,9 +718,10 @@ impl Project {
                 minimized: w.minimized,
                 tag: w.tag.unwrap_or_else(|| free_tags.next().unwrap()),
                 name: w.name,
+                parent: w.parent,
             })
             .collect();
-        validate_windows(&subflowsheets, &flowsheet)?;
+        crate::subflowsheets::validate_windows(&subflowsheets, &flowsheet)?;
         let mut module_layout = BTreeMap::<UnitId, BTreeMap<u32, [f32; 2]>>::new();
         for l in file.module_layout {
             let unit = UnitId(l.unit);
@@ -872,7 +867,7 @@ pub(crate) fn migrate(
 ) -> Result<serde_json::Value, ProjectError> {
     for from in version..FORMAT_VERSION {
         match from {
-            1..=3 | 5 => {}
+            1..=3 | 5 | 6 => {}
             4 => migrate_reactions(&mut value)?,
             _ => return Err(ProjectError::UnsupportedVersion(Some(version))),
         }

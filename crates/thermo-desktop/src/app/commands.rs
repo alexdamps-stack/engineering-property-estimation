@@ -407,7 +407,7 @@ impl Command {
             CommandId::Rename if editor.selected_window().is_some() => "Rename…".into(),
             CommandId::ToggleSubflowsheet
                 if editor
-                    .window_for_selection()
+                    .window_for_command()
                     .is_some_and(|i| editor.subflowsheets[i].minimized) =>
             {
                 "Restore sub-flowsheet".into()
@@ -538,16 +538,18 @@ impl Command {
             {
                 Some("Open the flowsheet first.".into())
             }
-            CreateSubflowsheet if !editor.can_create_window() => {
-                Some("Select at least two ungrouped units.".into())
-            }
+            CreateSubflowsheet if !editor.can_create_window() => Some(
+                "Select at least two units or a whole sub-flowsheet. You can nest up to eight levels."
+                    .into(),
+            ),
             AddToSubflowsheet if editor.subflowsheets.is_empty() => {
                 Some("Create a sub-flowsheet first.".into())
             }
-            AddToSubflowsheet if editor.window_destinations().next().is_none() => {
-                Some("Select ungrouped units to add to one sub-flowsheet.".into())
-            }
-            ToggleSubflowsheet | UngroupSubflowsheet if editor.window_for_selection().is_none() => {
+            AddToSubflowsheet if editor.window_destinations().next().is_none() => Some(
+                "Select units or whole sub-flowsheets that can move into another sub-flowsheet."
+                    .into(),
+            ),
+            ToggleSubflowsheet | UngroupSubflowsheet if editor.window_for_command().is_none() => {
                 Some("Select a single sub-flowsheet or units within it.".into())
             }
             Rename if editor.selected_window().is_some() => None,
@@ -769,7 +771,7 @@ impl Command {
                 app.command_dialog = Some(CommandDialog::add_to_subflowsheet(return_focus));
             }
             ToggleSubflowsheet | UngroupSubflowsheet => {
-                if let Some(index) = app.editor.window_for_selection() {
+                if let Some(index) = app.editor.window_for_command() {
                     if self.id == ToggleSubflowsheet {
                         app.editor.toggle_window(index);
                     } else {
@@ -1299,8 +1301,8 @@ fn show_items_at(
         if id == CommandId::AddToSubflowsheet && disabled.is_none() {
             let mut destination = None;
             menu_bar::submenu(ui, command.label, |ui| {
-                for (index, window) in app.editor.window_destinations() {
-                    if menu_bar::context_action(ui, &window.title()) {
+                for (index, path) in app.editor.window_destinations() {
+                    if menu_bar::context_action(ui, &path) {
                         destination = Some(index);
                     }
                 }

@@ -145,8 +145,8 @@ impl CommandDialog {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.5).max(40.0))
                         .show(ui, |ui| {
-                            for (row, (index, window)) in ed.window_destinations().enumerate() {
-                                let button = ui.button(window.title());
+                            for (row, (index, path)) in ed.window_destinations().enumerate() {
+                                let button = ui.button(path);
                                 if entering && row == 0 {
                                     button.request_focus();
                                 }

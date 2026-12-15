@@ -10,13 +10,13 @@ use eframe::egui::{
     accesskit::{Action, Live, Role},
     pos2, vec2,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use flowsheet_core::{
     ConnectError, Flowsheet, PortDirection, PortMedium, PortRef, Stream, StreamId, UnitId, UnitKind,
 };
-use flowsheet_project::Fingerprints;
+use flowsheet_project::{Fingerprints, SubflowsheetTree};
 
 use crate::editor::{Drag, Editor, ItemStatus, Selection};
 use crate::panels::{presentation::stream_readout, status_style};
@@ -185,7 +185,27 @@ fn show_canvas(
         && let Some(target) = reveal
         && let Some(index) = Windows::new(ed).containing(ed, target)
     {
-        ed.toggle_window(index);
+        let tree = SubflowsheetTree::new(&ed.subflowsheets);
+        let owner = match target {
+            Selection::Unit(id) => tree.innermost(id),
+            Selection::Stream(id) => ed.fs.stream(id).and_then(|stream| {
+                tree.common_scope(
+                    tree.innermost(stream.from.unit)?,
+                    tree.innermost(stream.to.unit)?,
+                )
+            }),
+        };
+        let restore: Vec<_> = owner
+            .into_iter()
+            .flat_map(|i| std::iter::once(i).chain(tree.ancestors(i)))
+            .take_while(|&i| i != index)
+            .chain(std::iter::once(index))
+            .collect();
+        ed.edit_infallible("restore sub-flowsheet".into(), None, |inputs| {
+            for i in restore {
+                inputs.subflowsheets[i].minimized = false;
+            }
+        });
         ed.select(Some(target));
     }
     let before_input = ed.viewport;
@@ -232,7 +252,12 @@ fn show_canvas(
                 .filter(|&i| {
                     ui.memory(|mem| mem.has_focus(Windows::control_id(id, ed.subflowsheets[i].tag)))
                 })
-                .map(|i| Windows::new(ed).control_rect(ed, canvas, i).center())
+                .and_then(|i| {
+                    let windows = Windows::new(ed);
+                    windows
+                        .is_visible(i)
+                        .then(|| windows.control_rect(ed, canvas, i).center())
+                })
                 .or_else(|| selection_position(ed, canvas, target))
         })
         && !canvas.shrink(24.0).contains(at)
@@ -272,7 +297,17 @@ fn show_canvas(
         if secondary_at.is_none() && response.double_clicked() {
             ed.toggle_window(index);
             windows = Windows::new(ed);
-        } else {
+        } else if secondary_at.is_none()
+            && ui.input(|input| input.modifiers.ctrl || input.modifiers.command)
+        {
+            ed.toggle_window_selection(index);
+        } else if secondary_at.is_none()
+            || ed.selection_count() <= windows.windows[index].units.len()
+            || !windows.windows[index]
+                .units
+                .iter()
+                .all(|&id| ed.selected(Selection::Unit(id)))
+        {
             ed.select_window(index);
         }
         ui.request_repaint();
@@ -557,10 +592,13 @@ fn show_canvas(
             .hover_pos()
             .and_then(|p| windows.minimized_at(ed, canvas, p));
         if let Some(index) = hovered_window {
-            let group = &ed.subflowsheets[index];
             response.clone().on_hover_ui_at_pointer(|ui| {
-                ui.strong(group.title());
-                for unit in group.units.iter().filter_map(|&id| ed.fs.unit(id)) {
+                ui.strong(SubflowsheetTree::new(&ed.subflowsheets).path(index));
+                for unit in windows.windows[index]
+                    .units
+                    .iter()
+                    .filter_map(|&id| ed.fs.unit(id))
+                {
                     ui.label(&unit.name);
                 }
             });
@@ -843,7 +881,7 @@ fn show_canvas(
     for (index, control) in controls {
         if ed.subflowsheets[index].minimized {
             let (lines, _) =
-                windows::summary_lines(ed, &ed.subflowsheets[index], &statuses, &theme);
+                windows::summary_lines(ed, &windows.windows[index].units, &statuses, &theme);
             ui.ctx()
                 .accesskit_node_builder(control.id, |node| node.set_description(lines.join(". ")));
         }
@@ -1268,6 +1306,7 @@ pub(crate) fn delete_requested(response: &Response) -> bool {
 
 fn select_marquee(ed: &mut Editor, canvas: Rect, bounds: Rect) {
     let windows = Windows::new(ed);
+    let tags = windows.contained_windows(ed, bounds);
     let items: Vec<_> = ed
         .fs
         .units()
@@ -1289,16 +1328,11 @@ fn select_marquee(ed: &mut Editor, canvas: Rect, bounds: Rect) {
         }))
         .collect();
     ed.replace_selection(items);
+    ed.selected_window_tags = tags;
 }
 
 fn travel(ui: &Ui, ed: &mut Editor, id: Id, editable: bool) -> bool {
-    let control = editable
-        .then(|| ed.selected_window())
-        .flatten()
-        .map(|w| Windows::control_id(id, w.tag));
-    if ed.drag.is_some()
-        || !ui.memory(|mem| mem.has_focus(id) || control.is_some_and(|id| mem.has_focus(id)))
-    {
+    if ed.drag.is_some() {
         return false;
     }
     let Some(reverse) = ui.input(|input| {
@@ -1320,6 +1354,14 @@ fn travel(ui: &Ui, ed: &mut Editor, id: Id, editable: bool) -> bool {
     }) else {
         return false;
     };
+    let windows = Windows::new(ed);
+    let selected_window = ed.window_for_selection().filter(|&i| windows.is_visible(i));
+    let control = selected_window
+        .filter(|_| editable)
+        .map(|i| Windows::control_id(id, ed.subflowsheets[i].tag));
+    if !ui.memory(|mem| mem.has_focus(id) || control.is_some_and(|id| mem.has_focus(id))) {
+        return false;
+    }
     let modifiers = if reverse {
         Modifiers::SHIFT
     } else {
@@ -1336,32 +1378,57 @@ fn travel(ui: &Ui, ed: &mut Editor, id: Id, editable: bool) -> bool {
         });
         return true;
     }
-    let windows = Windows::new(ed);
-    let primary = |item| {
+    #[derive(PartialEq)]
+    enum Stop {
+        Window(usize),
+        Item(Selection),
+    }
+    let tree = SubflowsheetTree::new(&ed.subflowsheets);
+    let mut seen = BTreeSet::new();
+    let mut order = Vec::new();
+    for unit in ed.fs.flow_order() {
+        let scopes = tree
+            .innermost(unit)
+            .into_iter()
+            .flat_map(|i| std::iter::once(i).chain(tree.ancestors(i)));
+        let scopes: Vec<_> = scopes.collect();
+        for &i in scopes.iter().rev() {
+            let minimized = ed.subflowsheets[i].minimized;
+            if (editable || minimized) && seen.insert(i) {
+                order.push(Stop::Window(i));
+            }
+            if minimized {
+                break;
+            }
+        }
+        if !windows.hidden.contains_key(&unit) {
+            order.push(Stop::Item(Selection::Unit(unit)));
+        }
+    }
+    order.extend(ed.fs.streams().filter_map(|stream| {
+        let item = Selection::Stream(stream.id);
         windows
             .containing(ed, item)
-            .map_or(item, |i| Selection::Unit(ed.subflowsheets[i].units[0]))
-    };
-    let mut order: Vec<_> = ed
-        .fs
-        .flow_order()
-        .into_iter()
-        .map(Selection::Unit)
-        .chain(ed.fs.streams().map(|stream| Selection::Stream(stream.id)))
-        .filter(|&item| primary(item) == item)
-        .collect();
+            .is_none()
+            .then_some(Stop::Item(item))
+    }));
     if reverse {
         order.reverse();
     }
     let mut items = order.into_iter();
     if let Some(selected) = ed.selection {
-        items.find(|&item| item == primary(selected));
+        let selected = selected_window
+            .filter(|_| editable)
+            .or_else(|| windows.containing(ed, selected))
+            .map_or(Stop::Item(selected), Stop::Window);
+        items.find(|item| *item == selected);
     }
     if ed.selection_count() > 1
         && ed
             .selection
             .and_then(|s| windows.containing(ed, s))
             .is_none()
+        && ed.window_for_selection().is_none()
     {
         ed.select(ed.selection);
         ui.request_repaint();
@@ -1371,10 +1438,9 @@ fn travel(ui: &Ui, ed: &mut Editor, id: Id, editable: bool) -> bool {
     };
     ui.input_mut(|input| input.consume_key(modifiers, Key::Tab));
     ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
-    if let Some(i) = windows.containing(ed, next) {
-        ed.select_window(i);
-    } else {
-        ed.select(Some(next));
+    match next {
+        Stop::Window(i) => ed.select_window(i),
+        Stop::Item(item) => ed.select(Some(item)),
     }
     if !from_canvas {
         ui.memory_mut(|mem| mem.request_focus(id));
@@ -1449,6 +1515,15 @@ pub(crate) fn context_menu_requested(ui: &Ui, response: &Response) -> bool {
 
 fn selection_position(ed: &Editor, canvas: Rect, target: Selection) -> Option<Pos2> {
     let windows = Windows::new(ed);
+    if ed.selection == Some(target)
+        && let Some(i) = ed.window_for_selection()
+        && windows.is_visible(i)
+    {
+        return Some(
+            ed.viewport
+                .to_screen(canvas, windows.windows[i].header(ed.viewport.zoom).center()),
+        );
+    }
     if let Some(i) = windows.containing(ed, target) {
         return Some(
             ed.viewport
@@ -1478,28 +1553,43 @@ fn readout_status(
 pub(crate) fn selection_summary(ed: &Editor, items: impl IntoIterator<Item = Selection>) -> String {
     let mut items: Vec<_> = items.into_iter().collect();
     items.sort_unstable();
-    if let Some(group) = ed.subflowsheets.iter().find(|w| {
-        w.units.len() == items.len()
-            && w.units
-                .iter()
-                .all(|&id| items.binary_search(&Selection::Unit(id)).is_ok())
-    }) {
-        let state = if group.minimized {
+    let tree = SubflowsheetTree::new(&ed.subflowsheets);
+    let groups = windows::WindowSelection::new(
+        ed,
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Selection::Unit(id) => Some(*id),
+                Selection::Stream(_) => None,
+            })
+            .collect(),
+    );
+    if let Some(i) = groups
+        .single_window()
+        .filter(|&i| tree.units(i).count() == items.len())
+    {
+        let state = if ed.subflowsheets[i].minimized {
             "minimized sub-flowsheet"
         } else {
             "sub-flowsheet"
         };
-        return format!("{}, {state}, {} units", group.title(), group.units.len());
+        return format!("{}, {state}, {} units", tree.path(i), items.len());
     }
-    let labels: Vec<_> = items
+    let grouped: BTreeSet<_> = groups.windows.iter().flat_map(|&i| tree.units(i)).collect();
+    let labels: Vec<_> = groups
+        .windows
         .into_iter()
-        .filter_map(|item| match item {
-            Selection::Unit(id) => ed.fs.unit(id).map(|unit| unit.name.clone()),
-            Selection::Stream(id) => ed
-                .fs
-                .stream(id)
-                .map(|stream| stream_full_label(&ed.fs, stream)),
-        })
+        .map(|i| tree.path(i))
+        .chain(items.into_iter().filter_map(|item| {
+            match item {
+                Selection::Unit(id) if grouped.contains(&id) => None,
+                Selection::Unit(id) => ed.fs.unit(id).map(|unit| unit.name.clone()),
+                Selection::Stream(id) => ed
+                    .fs
+                    .stream(id)
+                    .map(|stream| stream_full_label(&ed.fs, stream)),
+            }
+        }))
         .collect();
     match labels.len() {
         0 => "No canvas selection".into(),
@@ -1614,7 +1704,11 @@ fn start_drag(
     let windows = Windows::new(ed);
     if let Some(index) = windows.hit(ed, canvas, origin) {
         ed.select_window(index);
-        let center = ed.layout[&ed.subflowsheets[index].units[0]];
+        let center = windows.windows[index]
+            .units
+            .iter()
+            .find_map(|id| ed.layout.get(id).copied())
+            .unwrap_or_else(|| windows.windows[index].rect.center());
         return Drag::Moving {
             origin: center,
             grab: ed.viewport.to_world(canvas, origin) - center,

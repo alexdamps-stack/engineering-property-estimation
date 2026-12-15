@@ -286,6 +286,7 @@ pub struct Editor {
     /// Primary item for focus and the single-item inspector. Use `select` to replace it.
     pub selection: Option<Selection>,
     other_selected: BTreeSet<Selection>,
+    pub(crate) selected_window_tags: BTreeSet<u64>,
     pub drag: Option<Drag>,
     pub units: DisplayUnits,
     pub(crate) display_options: DisplayOptions,
@@ -343,6 +344,7 @@ impl Default for Editor {
             viewport: Viewport::default(),
             selection: None,
             other_selected: BTreeSet::new(),
+            selected_window_tags: BTreeSet::new(),
             drag: None,
             units: DisplayUnits::default(),
             display_options: DisplayOptions::default(),
@@ -605,12 +607,12 @@ impl Editor {
                     }
                 }
             }
-            inputs.subflowsheets.retain_mut(|window| {
+            for window in &mut inputs.subflowsheets {
                 window
                     .units
                     .retain(|&id| inputs.flowsheet.unit(id).is_some());
-                window.units.len() >= 2
-            });
+            }
+            inputs.prune_subflowsheets();
             inputs.utilities.retain_existing_streams(&inputs.flowsheet);
         });
         self.select(None);

@@ -91,7 +91,7 @@ Empty streams can pass through thermal units with a warning. A final result requ
 
 ### 2.6 Project file — *implemented*
 
-Project files use JSON with a top-level `format_version`. Projects with sub-flowsheets use version 6. Other projects use version 5. Readers accept versions 1 through 6, including older version-5 files with sub-flowsheets. Version 5 stores project reactions and ordered sets for conversion, equilibrium and kinetic reactors. Readers migrate each format-4 reactor with inline chemistry to its own set, named after the reactor tag, and preserve the reaction order. Version 4 added energy connections and A17 units, including reactor specifications and results. Projects declaring versions 1 through 3 cannot contain A17 unit kinds. A project stores the components, property package selection, reaction library, units, streams, specifications, canvas layout, and display settings. Results include their engine, model, and data provenance. Results with incompatible provenance are shown as stale until recalculated.
+Project files use JSON with a top-level `format_version`. Projects with nested sub-flowsheets use version 7. Flat sub-flowsheets use version 6, and projects without sub-flowsheets use version 5. Readers accept versions 1 through 7, including older version-5 files with flat sub-flowsheets. Version 5 stores project reactions and ordered sets for conversion, equilibrium and kinetic reactors. Readers migrate each format-4 reactor with inline chemistry to its own set, named after the reactor tag, and preserve the reaction order. Version 4 added energy connections and A17 units, including reactor specifications and results. Projects declaring versions 1 through 3 cannot contain A17 unit kinds. A project stores the components, property package selection, reaction library, units, streams, specifications, canvas layout, and display settings. Results include their engine, model, and data provenance. Results with incompatible provenance are shown as stale until recalculated.
 
 Reading and writing support up to 64 MiB, 10,000 units, and 20,000 streams. New identifiers stay within the range of integers that JSON readers can exchange exactly. Duplicate layout entries and stored compositions that have the wrong number of components are rejected. Both the editor and the project API save through an atomic replacement of the destination file.
 
@@ -384,15 +384,19 @@ calculated role.
 
 #### Sub-flowsheet windows
 
-Select two or more ungrouped units and choose **Flowsheet → Create
-sub-flowsheet**. The four sub-flowsheet commands are also in the canvas context
+Select two or more units or one or more whole sub-flowsheets, and choose
+**Flowsheet → Create sub-flowsheet**. The new window sits in the nearest
+scope shared by the selection. Ctrl-click
+title bars or minimized blocks to include whole sub-flowsheets in a selection.
+The four sub-flowsheet commands are also in the canvas context
 menu, which opens with a right-click, `Shift+F10`, or the Menu key. Drag the
 title bar to move the window. Inside the frame, edit equipment and connect
 streams as usual.
 
-To extend a window, select one or more ungrouped units and use **Add to
-sub-flowsheet** to pick its tag and name. The units keep their positions.
-Membership changes through the menu.
+To extend a window, select units or whole sub-flowsheets and use **Add to
+sub-flowsheet** to pick a destination by its full path. The destination
+can take units from the canvas or its parent, and whole sub-flowsheets
+that keep the tree within eight levels. Units keep their positions.
 
 Select the title bar or minimized block and press `F2` or choose **Rename**
 from its context menu. Leave the name blank to show only the stable tag.
@@ -404,12 +408,19 @@ canvas focus and the whole sub-flowsheet selected, press `Tab` to reach
 the button and `Space` or `Enter` to activate it. The minimized block
 shows its status, labels its boundary streams, and displays available net
 heat duty and shaft power in the current display units. Hover over the
-block to see its member units. Drag it to move the whole group.
+block to see its member units. Drag it to move the whole group. An open
+window frames its child windows and any minimized blocks. A minimized
+window hides its entire subtree and takes over the boundary connections.
+Keyboard travel and the selection announcement identify nested windows by
+their full path, such as **SF-01 › SF-03**.
 
-**Ungroup sub-flowsheet** removes the frame and leaves the equipment and
-connections in place. Windows share the parent calculation and support undo
-and redo. Each unit can belong to one window. Projects save membership,
-minimized state, tag, and name.
+**Ungroup sub-flowsheet** removes the frame and moves its direct units and
+child windows up one level. Copies appear at the canvas level with their
+selected subtrees and fresh project tags. Deleting a selected
+window deletes its equipment and attached streams. Undo and redo restore
+the tree. Each unit belongs directly to at most one window. The windows
+share the flowsheet calculation, and the project saves each window's parent
+tag, direct members, minimized state, tag, and name.
 
 #### Dialogs and tool windows
 
@@ -597,7 +608,7 @@ Sections 3 and 4 describe the current desktop layout and workflow.
 | Splitter in first version | Include one inlet, two outlets and one split fraction, including 0 and 1 | A8; arbitrary port counts are deferred |
 | Additional prototype exchanger | Hot/cold outlet temperature or transferred duty; independent side pressure drops; no terminal crossover | A8; pumps/compressors/expanders require PS and remain unsupported |
 | Separator phase endpoints | Preserve existing phases for unchanged adiabatic conditions; absent outlet has zero flow, no state, and a warning | A8; a single supercritical fluid uses the vapor port by routing convention and retains its actual label |
-| Project file format | Versioned JSON with integer `format_version`, package/component/input/layout selections and result provenance; unknown versions fail; incompatible results load stale | `flowsheet-project` writes version 6 for projects with sub-flowsheets and version 5 for other projects. It reads versions 1–6. Version 2 added recycle results, version 3 added heat-exchanger transferred duty (#152), version 4 added energy connections and A17 units, and version 5 added the reaction library. The A8 example JSON is a calculation report. |
+| Project file format | Versioned JSON with integer `format_version`, package/component/input/layout selections and result provenance; unknown versions fail; incompatible results load stale | `flowsheet-project` writes version 7 for nested sub-flowsheets, version 6 for flat sub-flowsheets and version 5 without them. It reads versions 1–7. Version 2 added recycle results, version 3 added heat-exchanger transferred duty (#152), version 4 added energy connections and A17 units, and version 5 added the reaction library. The A8 example JSON is a calculation report. |
 | Result invalidation | Compare full topology/specification snapshot, feed compositions and immutable package identity; a failed solve returns no partially current result | A8 API; A9 adds per-unit input fingerprints (unit, feed composition, package/provenance and all upstream units) so only affected results turn stale, plus background solve and cancel |
 | Default unit set | Process metric display, SI calculations | Existing prototype; A9 |
 | Interface language | English first; German localization deferred | Existing prototype; A9 |

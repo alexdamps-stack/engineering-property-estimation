@@ -286,9 +286,14 @@ fn malformed_and_foreign_files_are_rejected() {
         assert!(text.contains(from), "{from}");
         Project::from_json(&text.replacen(from, to, 1))
     };
+    let newer = flowsheet_project::FORMAT_VERSION + 1;
     assert_eq!(
-        edit("\"format_version\": 5", "\"format_version\": 7").unwrap_err(),
-        ProjectError::UnsupportedVersion(Some(7))
+        edit(
+            "\"format_version\": 5",
+            &format!("\"format_version\": {newer}")
+        )
+        .unwrap_err(),
+        ProjectError::UnsupportedVersion(Some(newer))
     );
     assert_eq!(
         edit("\"format_version\": 5", "\"format_version\": 0").unwrap_err(),
@@ -464,7 +469,7 @@ fn reloaded_projects_continue_identifiers_and_tags() {
 
 #[test]
 fn version_5_is_written_and_version_1_to_4_files_still_load() {
-    assert_eq!(flowsheet_project::FORMAT_VERSION, 6);
+    assert_eq!(flowsheet_project::FORMAT_VERSION, 7);
     let mut project = demonstration(CubicVariantChoice::PengRobinson);
     project.results = Some(solve(&project));
     let text = project.to_json().unwrap();
@@ -500,12 +505,14 @@ fn subflowsheets_write_version_6_and_legacy_windows_get_tags_in_order() {
             minimized: true,
             tag: 9,
             name: Some("Separation".into()),
+            parent: None,
         },
         flowsheet_project::Subflowsheet {
             units: units[..3].to_vec(),
             minimized: false,
             tag: 3,
             name: None,
+            parent: None,
         },
     ];
     let saved = project.to_json().unwrap();
@@ -534,6 +541,78 @@ fn subflowsheets_write_version_6_and_legacy_windows_get_tags_in_order() {
     );
     assert!(reopened.subflowsheets[0].minimized);
     assert!(reopened.subflowsheets[0].name.is_none());
+}
+
+#[test]
+fn nested_subflowsheets_round_trip_and_validate_the_tree() {
+    use flowsheet_project::{MAX_SUBFLOWSHEET_DEPTH, Subflowsheet, SubflowsheetTree};
+
+    let mut project = demonstration(CubicVariantChoice::PengRobinson);
+    let units: Vec<_> = project.flowsheet.units().map(|unit| unit.id).collect();
+    project.subflowsheets = vec![
+        Subflowsheet {
+            units: units[..2].to_vec(),
+            minimized: true,
+            tag: 3,
+            name: None,
+            parent: Some(1),
+        },
+        Subflowsheet {
+            units: vec![units[2]],
+            minimized: false,
+            tag: 1,
+            name: None,
+            parent: None,
+        },
+    ];
+
+    let saved = project.to_json().unwrap();
+    assert!(saved.contains("\"format_version\": 7"));
+    let loaded = Project::from_json(&saved).unwrap();
+    assert_eq!(loaded.subflowsheets, project.subflowsheets);
+    assert!(loaded.flowsheet.same_calculation_inputs(&project.flowsheet));
+    let tree = SubflowsheetTree::new(&loaded.subflowsheets);
+    assert_eq!(tree.innermost(units[0]), Some(0));
+    assert_eq!(tree.ancestors(0).collect::<Vec<_>>(), [1]);
+    assert_eq!(tree.path(0), "SF-01 › SF-03");
+    let boundary: Vec<_> = tree
+        .boundary_streams(1, &loaded.flowsheet)
+        .map(|s| s.id)
+        .collect();
+    let expected: Vec<_> = loaded
+        .flowsheet
+        .streams()
+        .filter(|s| units[..3].contains(&s.from.unit) != units[..3].contains(&s.to.unit))
+        .map(|s| s.id)
+        .collect();
+    assert!(!boundary.is_empty());
+    assert_eq!(boundary, expected);
+
+    for (field, value) in [
+        ("parent", serde_json::json!(3)),
+        ("parent", serde_json::json!(99)),
+        ("units", serde_json::json!([units[0].0])),
+    ] {
+        let mut invalid: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        invalid["subflowsheets"][1][field] = value;
+        assert!(Project::from_json(&invalid.to_string()).is_err());
+    }
+    let older = saved.replace("\"format_version\": 7", "\"format_version\": 6");
+    assert!(Project::from_json(&older).is_err());
+
+    for depth in 2..=MAX_SUBFLOWSHEET_DEPTH {
+        let tag = depth as u64 + 2;
+        let root = project.subflowsheets.last_mut().unwrap();
+        root.parent = Some(tag);
+        project.subflowsheets.push(Subflowsheet {
+            units: vec![],
+            minimized: false,
+            tag,
+            name: None,
+            parent: None,
+        });
+        assert_eq!(project.to_json().is_ok(), depth < MAX_SUBFLOWSHEET_DEPTH);
+    }
 }
 
 /// The demonstration feeds routed through a heat exchanger that moves 1 kW
