@@ -213,6 +213,22 @@ and transport properties are reported for each phase. **Copy from stream** fills
 temperature, pressure and overall composition from a current solved material
 stream. The composition can be entered in mole or mass fractions.
 
+For a water/CO₂ or water/MEA/CO₂ project, **Reactive equilibrium (experimental)**
+uses a standalone model selected by the component roster. It offers TP single
+points and temperature sweeps, plus PH on the model's own caloric reference.
+For reduced MEA, enter a valid temperature bracket for PH. The results list
+the apparent liquid/vapor split, aqueous species and solver residuals. The
+water model reports pH. The reduced MEA model reports liquid loading and omits
+the hydrogen-ion equilibrium needed to determine pH.
+[CO₂–water scope](aqueous-speciation.md#temperature-dependent-reactive-co₂water-tp-and-ph-equilibrium) ·
+[Reduced MEA scope](mixed-enrtl-status.md#reduced-mea-capture-screening-model)
+
+For water/MEA/CO₂, the **Solvent composition helper** in the Feed inspector
+and Property analysis accepts unloaded wt% MEA, mol CO₂/mol MEA, and total
+molar flow. Applying it converts the solvent inputs to apparent mole
+fractions. The helper shows limits for the active calculation. In reactive
+analysis, a specified flow gives the species amount column in flow units.
+
 Select **MEA CO₂ pressure screen** for a water/MEA/CO₂ project and
 open **Properties → Property analysis** to evaluate equilibrium CO₂ partial
 pressure for an apparent liquid composition. The project saves the package

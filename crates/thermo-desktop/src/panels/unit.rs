@@ -584,6 +584,30 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
         );
         return None;
     }
+    if let Some(UnitSpec::Feed {
+        molar_flow_mol_s, ..
+    }) = ed.fs.unit(id).map(|unit| &unit.spec)
+        && let Some(basis) = property_packages::reactive_analysis::SolventBasis::for_roster(
+            package.variant.descriptor(),
+            &package.components,
+            None,
+        )
+    {
+        let before = ed.feeds.get(&id).map(Vec::as_slice);
+        let edit = ui
+            .push_id(("feed_solvent", ed.project_generation, id), |ui| {
+                crate::solvent_input::show(ui, units, basis, before, *molar_flow_mol_s)
+            })
+            .inner;
+        if let Some((fractions, flow)) = edit
+            && let Err(error) = ed.set_solvent_feed(id, fractions, flow)
+        {
+            ui.colored_label(
+                theme.error,
+                format!("Solvent composition could not be applied. {error}"),
+            );
+        }
+    }
     let Some(mut x) = ed.feeds.get(&id).cloned() else {
         return Some(
             ui.horizontal(|ui| {

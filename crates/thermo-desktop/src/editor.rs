@@ -771,6 +771,39 @@ impl Editor {
         });
     }
 
+    pub(crate) fn set_solvent_feed(
+        &mut self,
+        id: UnitId,
+        fractions: Vec<f64>,
+        flow: f64,
+    ) -> Result<(), SpecChangeError> {
+        let unit = self.fs.unit(id).ok_or(SpecChangeError::UnknownUnit(id))?;
+        let UnitSpec::Feed {
+            temperature_k,
+            pressure_pa,
+            ..
+        } = unit.spec
+        else {
+            return Err(SpecChangeError::WrongKind(id));
+        };
+        let mut defaults = unit.default_spec_fields.clone();
+        defaults.retain(|field| *field != flowsheet_core::DefaultSpecField::FeedComposition);
+        self.edit(None, |inputs| {
+            inputs.flowsheet.try_set_spec(
+                id,
+                UnitSpec::Feed {
+                    temperature_k,
+                    pressure_pa,
+                    molar_flow_mol_s: Some(flow),
+                },
+            )?;
+            inputs.flowsheet.set_default_spec_fields(id, &defaults);
+            inputs.feeds.insert(id, fractions);
+            let tag = &inputs.flowsheet.unit(id).expect("updated feed").name;
+            Ok(((), format!("edit {tag} solvent composition and flow")))
+        })
+    }
+
     /// World-space bounding box of all blocks.
     pub fn content_bounds(&self) -> Option<Rect> {
         self.fs

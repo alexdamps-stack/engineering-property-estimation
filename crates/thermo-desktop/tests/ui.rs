@@ -2326,7 +2326,8 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
     let table = h.get_by_role_and_label(Role::Table, "Project components");
-    assert_eq!(table.query_all_by_label("Solvent").count(), 2);
+    table.get_by_label("Solvent");
+    table.get_by_label("Amine");
     table.get_by_label("Solute");
     select_property_section(&mut h, "Property package");
     let properties = h.get_by_role_and_label(Role::TabPanel, "Property package");
@@ -18607,6 +18608,250 @@ fn property_analysis_harness(
     select_property_section(&mut h, "Property analysis");
     h.get_by_role_and_label(Role::TextInput, "Temperature (°C)");
     h
+}
+
+fn enter_analysis_text(h: &mut Harness<FlowsheetApp>, label: &str, value: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label)
+        .focus();
+    h.step();
+    key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text(value.into()));
+    h.run();
+}
+
+fn choose_reactive_analysis(h: &mut Harness<FlowsheetApp>) {
+    dropdown_trigger(h, "Calculation type").focus();
+    h.run();
+    key(h, Key::Enter);
+    h.get_by_role_and_label(
+        egui::accesskit::Role::ListBoxOption,
+        "Reactive equilibrium (experimental)",
+    )
+    .click_accesskit();
+    h.run();
+}
+
+fn run_reactive_analysis(h: &mut Harness<FlowsheetApp>, completion: &str) {
+    h.get_by_label("Run analysis").focus();
+    h.run();
+    key(h, Key::Enter);
+    let started = std::time::Instant::now();
+    loop {
+        h.step();
+        if let Some(error) = h.query_by_label_contains("Stopped at point") {
+            panic!("{error:?}");
+        }
+        if h.query_by_label(completion).is_some()
+            && h.query_by_label("Previous analysis results").is_none()
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "Reactive analysis did not complete"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn property_analysis_reactive_water_runs_a_temperature_sweep_and_ph() {
+    use egui::accesskit::Role;
+    use flowsheet_project::PackageChoice::PengRobinson;
+
+    let mut h = property_analysis_harness(
+        PengRobinson,
+        &["carbon-dioxide", "water"],
+        egui::Theme::Light,
+    );
+    choose_reactive_analysis(&mut h);
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, "Absolute pressure (bar(a))")
+            .is_none()
+    );
+    h.get_by_label_contains("Salt-free CO₂–water · Experimental model independent");
+    for (name, value) in [("carbon dioxide", "62"), ("water", "38")] {
+        h.get_by_role_and_label(Role::SpinButton, &format!("{name} mole fraction (mol%)"))
+            .focus();
+        h.run();
+        type_and_accept(&mut h, value);
+    }
+    h.get_by_label("Temperature sweep").click_accesskit();
+    h.run();
+    enter_analysis_text(&mut h, "Start temperature (°C)", "20");
+    enter_analysis_text(&mut h, "End temperature (°C)", "30");
+    enter_analysis_text(&mut h, "Samples (2–41)", "3");
+    run_reactive_analysis(&mut h, "Completed 3 of 3 requested points.");
+    h.get_by_role_and_label(Role::Table, "Reactive phase split")
+        .get_by_role_and_label(Role::ColumnHeader, "pH");
+    dropdown_trigger(&h, "Speciation and verification at").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::ListBoxOption, "25.0000 °C")
+        .click_accesskit();
+    h.run();
+    let speciation = h.get_by_role_and_label(Role::Table, "Liquid speciation");
+    speciation.get_by_label("Bicarbonate (HCO₃⁻)");
+    speciation
+        .get_by_role_and_label(Role::RowHeader, "Water (H₂O)")
+        .focus();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "reactive_water_sweep_light");
+    h.get_by_label("Verification").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label_contains("Charge residual · ");
+    h.get_by_label("Run inputs and provenance")
+        .click_accesskit();
+    h.run();
+    h.get_by_label_contains("Model · reactive-co2-water-thermal");
+    h.get_by_label_contains("Data · aqueous-reactive-co2-water+aqueous-speciation");
+    h.get_by_label("Pressure and enthalpy (PH)")
+        .click_accesskit();
+    h.run();
+    assert!(h.query_by_label("Temperature sweep").is_none());
+    // Two-phase interior from the PH fixture, with the same 0.62 CO₂ feed.
+    enter_analysis_text(&mut h, "Molar enthalpy (kJ/kmol)", "-15866.940980576775");
+    run_reactive_analysis(&mut h, "Completed 1 of 1 requested points.");
+    h.get_by_role_and_label(Role::Table, "Reactive phase split")
+        .get_by_role_and_label(Role::RowHeader, "25.000");
+}
+
+#[test]
+fn property_analysis_reactive_mea_uses_solvent_inputs_without_editing_the_project() {
+    use egui::accesskit::Role;
+    use flowsheet_project::PackageChoice::Amine;
+
+    let mut h = property_analysis_harness(
+        Amine,
+        &["carbon-dioxide", "water", "monoethanolamine"],
+        egui::Theme::Dark,
+    );
+    let before = h.state().editor().to_project().unwrap();
+    choose_reactive_analysis(&mut h);
+    h.get_by_label("Solvent composition helper").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    enter_analysis_text(&mut h, "Unloaded MEA (wt%)", "90");
+    h.get_by_label_contains("Enter a value in range. Above 0");
+    enter_analysis_text(&mut h, "Unloaded MEA (wt%)", "31");
+    enter_analysis_text(&mut h, "CO₂ loading (mol CO₂/mol MEA)", "0.4");
+    enter_analysis_text(&mut h, "Total molar flow (kmol/h)", "36");
+    h.get_by_label("Apply solvent composition").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label_contains("Sum 100 mol%");
+    h.get_by_label("Solvent composition helper")
+        .click_accesskit();
+    h.run();
+    enter_analysis_text(&mut h, "Absolute pressure (bar(a))", "1.023");
+    enter_analysis_text(&mut h, "Temperature (°C)", "45.85");
+    run_reactive_analysis(&mut h, "Completed 1 of 1 requested points.");
+    h.get_by_label_contains("pH is unavailable");
+    h.get_by_role_and_label(Role::Table, "Reactive phase split")
+        .get_by_role_and_label(Role::ColumnHeader, "Liquid loading (mol CO₂/mol MEA)");
+    h.get_by_role_and_label(Role::Table, "Liquid speciation")
+        .get_by_role_and_label(Role::ColumnHeader, "Amount (kmol/h)");
+    h.get_by_role_and_label(Role::Table, "Liquid speciation")
+        .get_by_role_and_label(Role::RowHeader, "Bicarbonate (HCO₃⁻)")
+        .focus();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "reactive_mea_result_dark");
+
+    use property_packages::PackageDescriptor;
+    use property_packages::reactive_analysis::{
+        ReactiveAnalysis, ReactiveSpecification, SolventBasis,
+    };
+    let roster = &before.package.components;
+    let model = PackageDescriptor::reactive_analysis(roster);
+    let basis = SolventBasis::for_roster(Amine.descriptor(), roster, model).unwrap();
+    let fractions = basis.mole_fractions(31.0, 0.4).unwrap();
+    let tp = ReactiveAnalysis::new(roster)
+        .unwrap()
+        .evaluate(&fractions, 102_300.0, ReactiveSpecification::Tp(319.0))
+        .unwrap();
+    h.get_by_label("Pressure and enthalpy (PH)")
+        .click_accesskit();
+    h.run();
+    enter_analysis_text(
+        &mut h,
+        "Molar enthalpy (kJ/kmol)",
+        &tp.enthalpy_j_mol.to_string(),
+    );
+    enter_analysis_text(&mut h, "Lower bracket temperature (°C)", "36.85");
+    enter_analysis_text(&mut h, "Upper bracket temperature (°C)", "56.85");
+    run_reactive_analysis(&mut h, "Completed 1 of 1 requested points.");
+    h.get_by_role_and_label(Role::Table, "Reactive phase split")
+        .get_by_role_and_label(Role::RowHeader, "45.850");
+    assert_eq!(h.state().editor().to_project().unwrap(), before);
+}
+
+#[test]
+fn feed_solvent_helper_applies_composition_and_flow_together_in_every_theme() {
+    use egui::accesskit::Role;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_core::{UnitKind, UnitSpec};
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    for theme in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{theme:?}"),
+        )]));
+        let mut app = FlowsheetApp::default().with_saved_workspace_layout(Some(&storage));
+        app.editor_mut().new_project(PackageSelection::default_for(
+            PackageChoice::Amine,
+            vec![
+                "carbon-dioxide".into(),
+                "water".into(),
+                "monoethanolamine".into(),
+            ],
+            "Test",
+        ));
+        let id = app
+            .editor_mut()
+            .add_unit_at(UnitKind::Feed, egui::pos2(100.0, 100.0));
+        let before = app.editor().to_project().unwrap();
+        let mut h = harness(app, theme.base());
+        h.get_by_label("Solvent composition helper").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        enter_analysis_text(&mut h, "Unloaded MEA (wt%)", "31");
+        h.get_by_label_contains("29.9999–30.0001 wt%");
+        enter_analysis_text(&mut h, "Unloaded MEA (wt%)", "30");
+        enter_analysis_text(&mut h, "CO₂ loading (mol CO₂/mol MEA)", "0.5");
+        h.get_by_label_contains("Enter a value in range. 0.3–0.4");
+        enter_analysis_text(&mut h, "CO₂ loading (mol CO₂/mol MEA)", "0.35");
+        enter_analysis_text(&mut h, "Total molar flow (kmol/h)", "-1");
+        h.get_by_label_contains("Enter a value in range. Finite, above 0");
+        enter_analysis_text(&mut h, "Total molar flow (kmol/h)", "36");
+        h.get_by_label("Apply solvent composition").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        let editor = h.state().editor();
+        let UnitSpec::Feed {
+            molar_flow_mol_s, ..
+        } = editor.fs.unit(id).unwrap().spec
+        else {
+            panic!("Expected Feed");
+        };
+        assert_eq!(molar_flow_mol_s, Some(10.0));
+        let fractions = &editor.feeds[&id];
+        assert!((fractions[0] / fractions[2] - 0.35).abs() < 1e-12);
+        h.get_by_role_and_label(Role::SpinButton, "carbon dioxide");
+        assert!(
+            editor
+                .undo_label()
+                .ends_with("solvent composition and flow")
+        );
+        assert!(h.state_mut().editor_mut().undo());
+        h.run();
+        let after = h.state().editor().to_project().unwrap();
+        assert_eq!(after.feeds, before.feeds);
+        assert_eq!(after.flowsheet.unit(id), before.flowsheet.unit(id));
+    }
 }
 
 #[test]
