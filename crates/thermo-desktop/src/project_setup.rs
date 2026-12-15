@@ -4,12 +4,12 @@ use eframe::egui::{
 };
 use engineering_desktop_style::{fields, numbers::quantity_drag, theme::ValueRole};
 use flowsheet_project::{PackageChoice, PackageSelection};
-use property_packages::{InteractionData, PackageCapabilities, PackageEnvelope, PackageFamily};
+use property_packages::{InteractionData, PackageCapabilities, PackageFamily};
 
 use crate::app::DIALOG_INTERACTIONS;
 use crate::component_display::{ComponentDisplay, diagnostic_component_names};
 use crate::component_picker::ComponentPicker;
-use crate::package_display::maturity_badge;
+use crate::package_display::{maturity_badge, operating_range};
 use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay, UnitOverride};
 
@@ -70,7 +70,7 @@ impl PackageOption {
     ) {
         let descriptor = self.choice.descriptor();
         let capabilities = capability_chips(descriptor.capabilities);
-        let envelope = envelope_label(descriptor.envelope, units);
+        let envelope = operating_range(descriptor.envelope, units);
         let compatibility = self
             .incompatibility
             .as_ref()
@@ -144,18 +144,6 @@ fn capability_chips(c: PackageCapabilities) -> Vec<&'static str> {
     .collect()
 }
 
-fn envelope_label(envelope: PackageEnvelope, units: UnitDisplay) -> String {
-    let range = |quantity, [low, high]: [f64; 2]| {
-        let show = |si| units.compact_value(units.si_to_display(quantity, si));
-        format!("{}–{} {}", show(low), show(high), units.symbol(quantity))
-    };
-    let temperature = range(Quantity::Temperature, envelope.temperature_k);
-    match envelope.pressure_pa {
-        Some(pressure) => format!("{temperature} · {}", range(Quantity::Pressure, pressure)),
-        None => temperature,
-    }
-}
-
 /// Draft package settings for a new project or the current sketch.
 #[derive(Debug)]
 pub(crate) struct ProjectSetup {
@@ -210,7 +198,7 @@ impl ProjectSetup {
         let entering =
             ui.is_enabled() && !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
         let (create, cancel) = if self.choosing_package {
-            self.choose_package(ui, entering, units.absolute_pressure())
+            self.choose_package(ui, entering, units)
         } else {
             self.picker.show(ui, None, entering);
             self.show_error(ui);

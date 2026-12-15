@@ -2503,7 +2503,12 @@ fn property_package_setup_edits_ph_limits_in_project_display_units() {
         h.run();
         let first = h.get_by_role_and_label(Role::RadioButton, "PR-BM");
         let description = first.accesskit_node().data().description().unwrap();
-        assert!(description.contains("bar(a)"));
+        let envelope = if override_to_kelvin {
+            "200–600 K · 0–1000 bar(a)"
+        } else {
+            "-73,15–326,85 °C · 0–1000 bar(a)"
+        };
+        assert!(description.contains(envelope));
         assert!(!description.contains("bar(g)"));
         key(&mut h, Key::Space);
         h.run();
@@ -2544,6 +2549,17 @@ fn property_package_setup_edits_ph_limits_in_project_display_units() {
         let package = h.state().editor().package.as_ref().unwrap();
         assert!((package.ph_minimum_temperature_k - 253.15).abs() < 1e-10);
         assert!((package.ph_maximum_temperature_k - 400.65).abs() < 1e-10);
+        assert_eq!(
+            h.get_by_label("Default package · PR-BM")
+                .accesskit_node()
+                .data()
+                .description(),
+            Some(envelope)
+        );
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        select_property_section(&mut h, "Property model");
+        h.get_by_label_contains(&format!("Operating scope · {envelope}."));
     }
 }
 
@@ -19335,7 +19351,7 @@ fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
     use egui_kittest::kittest::NodeT;
     let roster_label = roster.accesskit_node().data().value().unwrap().to_owned();
     assert!(roster_label.contains("ammonia") && roster_label.contains("methyldiethanolamine"));
-    h.get_by_label_contains("330–350 K, 0.1–2 MPa. Gas branch only.");
+    h.get_by_label_contains("56.85–76.85 °C · 1–20 bar(a). Gas branch only.");
     h.get_by_label_contains("Independent references cover CO₂/normal H₂.");
     h.get_by_label_contains("Interaction data · Embedded EOS-CG-2021 pure-fluid and binary");
     select_property_section(&mut h, "Reference data");

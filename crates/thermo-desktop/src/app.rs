@@ -1787,6 +1787,17 @@ fn status_bar(
         RichText::new("Unsolved")
     };
     let model = descriptor.map_or("None", |d| d.display_name);
+    let package_label = format!("Default package · {model}");
+    let package_hover = |ui: &Ui, response: egui::Response| {
+        if let Some(descriptor) = descriptor {
+            let range = crate::package_display::operating_range(descriptor.envelope, ed.display());
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_description(&range));
+            response.on_hover_text(format!("{package_label}\n{range}"));
+        } else if ui_style::short_workspace(ui) {
+            response.on_hover_text(&package_label);
+        }
+    };
     let timestamp = if let Some(when) = failure.and_then(|f| f.completed_at_unix_s) {
         let label = if failed {
             "Last attempt (this session)"
@@ -1843,8 +1854,9 @@ fn status_bar(
                     revision_link(ui);
                     ui.separator();
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(model).small()).truncate())
-                            .on_hover_text(format!("Default package · {model}"));
+                        let label =
+                            ui.add(egui::Label::new(RichText::new(model).small()).truncate());
+                        package_hover(ui, label);
                         if let Some(descriptor) = descriptor {
                             crate::package_display::name_details(ui, descriptor);
                         }
@@ -1863,7 +1875,8 @@ fn status_bar(
     let compact_timestamp = ui.available_width() < 800.0
         && ui_style::density(ui) == engineering_desktop_style::preferences::Density::Comfortable;
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(format!("Default package · {model}")).small());
+        let label = ui.label(RichText::new(&package_label).small());
+        package_hover(ui, label);
         if let Some(descriptor) = descriptor {
             crate::package_display::name_details(ui, descriptor);
         }

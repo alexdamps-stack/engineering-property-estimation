@@ -354,8 +354,8 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
         })
         .inner;
     reveal_control(&change, reveal);
+    model_scope(ui, package, ed.display());
     let cached = ed.package_cache.get(package);
-    model_scope(ui, package);
     let prepared = match &cached.built {
         Ok(prepared) => Some(prepared),
         Err(error) => {
@@ -466,7 +466,7 @@ pub(crate) fn units_dropdown(ui: &mut Ui, units: &mut DisplayUnits) {
     }
 }
 
-fn model_scope(ui: &mut Ui, package: &PackageSelection) {
+fn model_scope(ui: &mut Ui, package: &PackageSelection, units: UnitDisplay) {
     let descriptor = package.variant.descriptor();
     if !matches!(descriptor.roster_rule, RosterRule::Subset(_)) {
         ui.label(descriptor.roster_message);
@@ -482,7 +482,7 @@ fn model_scope(ui: &mut Ui, package: &PackageSelection) {
         let ids: Vec<_> = db.pure_liquids().iter().map(|liquid| liquid.id()).collect();
         ui.label(format!("Pure-liquid records · {}", ids.join(", ")));
     }
-    let range = operating_range(descriptor.envelope);
+    let range = operating_range(descriptor.envelope, units);
     if let Some(analysis) = descriptor.analysis_only {
         ui.label(format!(
             "Operating scope · {range}. {}",
