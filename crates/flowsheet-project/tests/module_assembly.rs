@@ -224,6 +224,7 @@ fn copying_an_assembled_unit_copies_its_internal_positions() {
         recycle_solver: project.recycle_solver,
         feeds: project.feeds,
         layout: [(heater.unit, [10.0, 20.0])].into(),
+        subflowsheets: Vec::new(),
         module_layout: [(heater.unit, [(2, [80.0, 100.0])].into())].into(),
         utilities: UtilityCatalog::default(),
         inventory_control: project.inventory_control,

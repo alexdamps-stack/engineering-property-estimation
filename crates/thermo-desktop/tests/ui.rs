@@ -10138,6 +10138,97 @@ fn select_all_on_canvas(h: &mut Harness<FlowsheetApp>) {
 }
 
 #[test]
+fn subflowsheet_menu_adds_to_a_minimized_window() {
+    use egui::accesskit::Role;
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let product = unit_of_kind(&h, UnitKind::Product);
+    let before = h.state().editor().layout.clone();
+    ctrl_click_unit(&mut h, valve);
+    ctrl_click_unit(&mut h, product);
+    let at = to_screen(&h, before[&valve]);
+    right_click_at(&mut h, at);
+    h.get_by_label("Create sub-flowsheet").click();
+    h.run();
+    right_click_at(&mut h, at);
+    h.get_by_label("Minimize sub-flowsheet").click();
+    h.run();
+    let at = to_screen(&h, before[&feed]);
+    right_click_at(&mut h, at);
+    h.get_by_role_and_label(Role::MenuItem, "Add to sub-flowsheet")
+        .focus();
+    h.run();
+    key(&mut h, Key::ArrowRight);
+    h.get_by_role_and_label(Role::MenuItem, &format!("SF-{:02}", valve.0))
+        .click();
+    h.run();
+    h.get_by_label_contains("3 items selected.");
+    assert!(
+        h.state()
+            .editor()
+            .undo_label()
+            .contains("add to sub-flowsheet")
+    );
+    assert_eq!(h.state().editor().layout, before);
+    assert_eq!(h.state().editor().fs.streams().count(), 2);
+}
+
+#[test]
+fn subflowsheet_window_minimizes_moves_and_reopens_in_place() {
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let product = unit_of_kind(&h, UnitKind::Product);
+    let before = h.state().editor().layout.clone();
+    let bounds = |id| unit_block_rect(h.state().editor().fs.unit(id).unwrap(), before[&id]);
+    let rect = bounds(feed).union(bounds(valve));
+    ctrl_click_unit(&mut h, feed);
+    ctrl_click_unit(&mut h, valve);
+    let at = to_screen(&h, before[&valve]);
+    right_click_at(&mut h, at);
+    h.get_by_label("Create sub-flowsheet").click();
+    h.run();
+    let minus = to_screen(&h, rect.right_top()) + egui::vec2(13.0, -45.0);
+    click_at(&mut h, minus);
+    assert!(
+        h.state()
+            .editor()
+            .undo_label()
+            .contains("minimize sub-flowsheet")
+    );
+    key(&mut h, Key::Tab);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(product)));
+    let center = to_screen(&h, rect.center());
+    let delta = egui::vec2(40.0, 30.0);
+    drag(&mut h, center, center + delta);
+    for id in [feed, valve] {
+        assert_eq!(h.state().editor().layout[&id], before[&id] + delta);
+    }
+    assert_eq!(h.state().editor().layout[&product], before[&product]);
+    click_at(&mut h, center + delta + egui::vec2(59.0, -18.0));
+    assert!(
+        h.state()
+            .editor()
+            .undo_label()
+            .contains("restore sub-flowsheet")
+    );
+    let moved = to_screen(&h, before[&valve] + delta);
+    click_at(&mut h, moved);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+    right_click_at(&mut h, moved);
+    h.get_by_label("Ungroup sub-flowsheet").click();
+    h.run();
+    assert!(
+        h.state()
+            .editor()
+            .undo_label()
+            .contains("ungroup sub-flowsheet")
+    );
+    assert_eq!(h.state().editor().fs.streams().count(), 2);
+}
+
+#[test]
 fn multi_selection_marquee_toggles_and_travels_from_primary() {
     use egui::accesskit::{Live, Role};
     use egui_kittest::kittest::NodeT;

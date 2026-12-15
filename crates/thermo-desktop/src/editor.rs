@@ -27,7 +27,7 @@ use crate::model_edit::ModelChange;
 use crate::solve::{PackageCache, SolveJob, SolveOutcome, plain_diagnostic};
 use crate::stream_phase::StreamPhase;
 use crate::units::{DisplayOptions, DisplayUnits, UnitDisplay};
-use crate::view::{Viewport, unit_block_rect};
+use crate::view::Viewport;
 
 mod commands;
 mod selection;
@@ -195,6 +195,7 @@ struct ModifiedCache {
     recycle_solver: RecycleSolver,
     feeds: FeedFractions,
     layout: HashMap<UnitId, Pos2>,
+    subflowsheets: Vec<flowsheet_project::Subflowsheet>,
     module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     units: DisplayUnits,
     results: Option<ResultSet>,
@@ -213,6 +214,7 @@ impl ModifiedCache {
             && self.recycle_solver == ed.recycle_solver
             && self.feeds == ed.feeds
             && self.layout == ed.layout
+            && self.subflowsheets == ed.subflowsheets
             && self.module_layout == ed.module_layout
             && self.results == ed.results
             && self.inventory_control == ed.inventory_control
@@ -277,6 +279,7 @@ pub struct Editor {
     draft_store: Option<RevisionStore>,
     /// World-space centre of each unit block. Layout is GUI-only data.
     pub layout: HashMap<UnitId, Pos2>,
+    pub(crate) subflowsheets: Vec<flowsheet_project::Subflowsheet>,
     /// Internal module positions, independent of the physical flowsheet.
     pub(crate) module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     pub viewport: Viewport,
@@ -335,6 +338,7 @@ impl Default for Editor {
             draft_digest: None,
             draft_store: None,
             layout: HashMap::new(),
+            subflowsheets: Vec::new(),
             module_layout: BTreeMap::new(),
             viewport: Viewport::default(),
             selection: None,
@@ -601,6 +605,12 @@ impl Editor {
                     }
                 }
             }
+            inputs.subflowsheets.retain_mut(|window| {
+                window
+                    .units
+                    .retain(|&id| inputs.flowsheet.unit(id).is_some());
+                window.units.len() >= 2
+            });
             inputs.utilities.retain_existing_streams(&inputs.flowsheet);
         });
         self.select(None);
@@ -806,10 +816,9 @@ impl Editor {
 
     /// World-space bounding box of all blocks.
     pub fn content_bounds(&self) -> Option<Rect> {
-        self.fs
-            .units()
-            .filter_map(|u| Some(unit_block_rect(u, *self.layout.get(&u.id)?)))
-            .reduce(|a, b| a.union(b))
+        crate::canvas::Windows::new(self)
+            .bounds(self)
+            .reduce(Rect::union)
     }
 
     /// Fits the viewport to the content (or resets it when empty).
@@ -856,6 +865,7 @@ impl Editor {
             });
         }
         self.fs = project.flowsheet;
+        self.subflowsheets = project.subflowsheets;
         self.module_layout = project.module_layout;
         self.package = Some(project.package);
         self.recycle_solver = project.recycle_solver;
@@ -888,6 +898,7 @@ impl Editor {
                 .filter(|(id, _)| self.fs.unit(**id).is_some())
                 .map(|(id, p)| (*id, [p.x, p.y]))
                 .collect(),
+            subflowsheets: self.subflowsheets.clone(),
             module_layout: self.module_layout.clone(),
             display_units: self.units,
             results: None,
@@ -1133,6 +1144,7 @@ impl Editor {
             recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             layout: self.layout.clone(),
+            subflowsheets: self.subflowsheets.clone(),
             module_layout: self.module_layout.clone(),
             units: self.units,
             results: self.results.clone(),

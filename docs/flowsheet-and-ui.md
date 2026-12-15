@@ -378,6 +378,28 @@ calculated role.
   such as specifications, placement and connections. **Edit** also offers
   cut, copy, paste, duplicate, delete, and rename.
 
+#### Sub-flowsheet windows
+
+Select two or more ungrouped units, right-click one of them and choose
+**Create sub-flowsheet**. Drag the title bar to move the window. Inside
+the frame, edit equipment and connect streams as usual.
+
+To extend a window, select one or more ungrouped units, right-click one
+of them and choose **Add to sub-flowsheet**. Pick the tag shown on the
+target window or minimized block. The units keep their positions and the
+window stays in its current state. Dragging a unit across the frame alone
+does not change membership.
+
+Click **−** to minimize the window to a block. Internal streams disappear
+and external streams attach to its sides. Drag the block to move the whole
+group. Click **+** to restore it, or double-click the title bar to switch
+views. Right-click the title bar or block and choose **Ungroup sub-flowsheet**
+to remove the frame while keeping the equipment and connections.
+
+Windows share the parent calculation and support undo and redo. Each unit
+can belong to one window. Projects save membership and minimized state.
+Older builds may reject files containing the optional `subflowsheets` field.
+
 #### Dialogs and tool windows
 
 Use a modal for revisions and tasks that need a decision before work can
