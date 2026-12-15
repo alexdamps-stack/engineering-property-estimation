@@ -74,7 +74,7 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             explicit: false,
-            scale_feeds: false,
+            scale_feeds: true,
             inputs: vec![],
             outputs: vec![],
             unit: None,
@@ -1006,7 +1006,6 @@ impl Draft {
         }
         if let Some(index) = remove_input {
             self.inputs.remove(index);
-            self.scale_feeds = false;
         }
         let mut remove_output = None;
         for (index, output) in self.outputs.iter().enumerate() {
@@ -1142,12 +1141,9 @@ impl Draft {
                     .map_err(|_| "Enter a whole point count.")?;
                 let mut rows = grid(start, end, count)?;
                 if self.scale_feeds
-                    && !self.ordered
                     && let Some(editor) = editor
+                    && let Some(keys) = self.feed_grid(editor)
                 {
-                    let keys = self.feed_grid(editor).ok_or(
-                        "Select two to four positive feeds or turn off proportional scaling.",
-                    )?;
                     let reference = input_value(&editor.fs, keys[0]).unwrap();
                     for row in &mut rows {
                         let k = row[0].unwrap() / reference;
@@ -1221,8 +1217,11 @@ impl Draft {
         if let Some(keys) = editor.and_then(|editor| self.feed_grid(editor)) {
             ui.checkbox(&mut self.scale_feeds, format!("Scale all {} feeds proportionally", keys.len()))
                 .on_hover_text("Use the selected feed for the grid and keep every other feed in its original ratio. All rates are saved with the study.");
-        } else {
-            self.scale_feeds = false;
+            if self.scale_feeds {
+                ui.small(
+                    "All feed ratios stay fixed. Clear the box to vary only the selected feed.",
+                );
+            }
         }
         Grid::new("study_execution").show(ui, |ui| {
             let timeout_label = if mode.is_independent() {
@@ -1397,11 +1396,6 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert_eq!(
-            draft.rows(Some(&editor), units).unwrap()[0],
-            vec![Some(5.0)]
-        );
-        draft.scale_feeds = true;
         let rows = draft.rows(Some(&editor), units).unwrap();
         assert_eq!(
             draft.input_keys(&editor),
@@ -1412,6 +1406,17 @@ mod tests {
         draft.ordered = true;
         assert_eq!(draft.input_keys(&editor).len(), 1);
         assert_eq!(draft.rows(Some(&editor), units).unwrap()[0].len(), 1);
+        draft.ordered = false;
+        assert_eq!(draft.rows(Some(&editor), units).unwrap(), rows);
+        draft.scale_feeds = false;
+        assert_eq!(
+            draft.input_keys(&editor),
+            [Input::Unit(2, Field::MolarFlow)]
+        );
+        assert_eq!(
+            draft.rows(Some(&editor), units).unwrap()[0],
+            vec![Some(5.0)]
+        );
     }
 
     use std::sync::{atomic::AtomicBool, mpsc};

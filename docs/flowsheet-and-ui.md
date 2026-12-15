@@ -468,9 +468,10 @@ serial mode. The study **Concurrent workers** setting controls how many
 independent study points can run at once.
 
 For throughput sensitivity, select **Independent points**, **Linear grid**
-and a feed's **Molar flow**. With two to four positive material feeds, check
-**Scale all feeds proportionally** to keep their initial ratios. The selected
-feed sets the plot axis. Leaving the box clear changes only the selected feed.
+and a feed's **Molar flow**. With two to four positive material feeds,
+**Scale all feeds proportionally** is on by default. The selected feed sets
+the plot axis and all feeds keep their initial ratios. Clear the box to vary
+only the selected feed.
 **Case rows** also qualify when all feed rates change by the same factor.
 
 For eligible flowsheets, the first point is solved normally. Later points

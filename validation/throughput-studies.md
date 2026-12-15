@@ -1,6 +1,6 @@
 # Analytical throughput sensitivity
 
-In **Sensitivity and case studies**, select **Independent points** and vary the molar flow of a feed. For a multi-feed linear grid, select **Scale all feeds proportionally**. The first feed shown in the grid supplies the horizontal axis. All input rates are captured in SI, including the other feeds. Explicit case rows also qualify. The existing limit is four study inputs.
+In **Sensitivity and case studies**, select **Independent points** and vary the molar flow of a feed. For a linear grid with two to four positive material feeds, **Scale all feeds proportionally** is on by default. Clear it to vary only the selected feed. The first feed shown in the grid supplies the horizontal axis. All input rates are captured in SI, including the other feeds. Explicit case rows also qualify. The existing limit is four study inputs.
 
 ## What is calculated
 
