@@ -85,6 +85,60 @@ and of the temperature dependence of dissolution heat remains open.
 [Primary paper and abstract](https://doi.org/10.1016/0021-9614(78)90029-0) ·
 [Original abstract mirror](https://auth.eurekamag.com/research/089/026/089026785.php)
 
+### CCS neutral CO₂* dilute solution heat screen (#286)
+
+Koschel, Coxam, Rodier and Majer (2006), §3.1.2 and Table 4 on printed
+p. 116, give binary-water dilute solution heats from the initial
+composition dependence of the measured flow-mixing heats. The reference
+is real pure CO₂ at the measurement temperature and total pressure. The
+heats and the authors' reported uncertainties below are per mole of
+dissolved CO₂. Table 4 also reports derived hydration values on the
+ideal-gas reference at 0.1 MPa, using separate residual enthalpy models.
+[Original article and Table 4](https://doi.org/10.1016/j.fluid.2006.06.006) ·
+[Article copy](https://www.academia.edu/117681427/Enthalpy_and_solubility_data_of_CO2_in_water_and_NaCl_aq_at_conditions_of_interest_for_geological_sequestration)
+
+NIST ThermoML dataset 1 reproduces the eight Table 3 saturation
+compositions and pressures, including 19.47 MPa at 373.1 K. Dataset 2
+archives 143 finite-feed mixing heats from Tables 1–2. Its final binary
+isobar is 19.50 MPa at 373.1 K, as printed in Table 2. For example, the
+323.1 K, 2.06 MPa, overall `x_CO2 = 0.0032` entry is −0.0474 kJ per mole
+of mixed feed in the archive and −47.4 J/mol after restoring the sign in
+Table 1. The archive's compiler uncertainties apply to those archived
+properties. The comparisons below use the original Table 4 pressures
+and uncertainties for the derived dilute heats.
+[NIST ThermoML record](https://trc.nist.gov/ThermoML/10.1016/j.fluid.2006.06.006.html) ·
+[Archived JSON](https://trc.nist.gov/ThermoML/10.1016/j.fluid.2006.06.006.json)
+
+For each retained row, evaluate `NeutralCo2Standard::evaluate(T, p)` and
+`eos_cg_co2_rich_root(T, p, 0.0, RootSelection::MinimumGibbs)` with total
+pressure in Pa. The Rust prediction uses
+`(liquid.transfer_enthalpy_j_mol - root.state.residual_enthalpy) / 1000`.
+The liquid term is relative to ideal CO₂ at the same temperature and
+1 bar. Subtracting the dry, pure-CO₂ EOS-CG enthalpy departure puts the
+prediction on Table 4's real-CO₂ reference. All heat columns are in
+kJ/mol CO₂. Signed error is prediction minus the Table 4 heat.
+
+| T (K) | p (MPa) | Table 4 heat ± reported uncertainty | Rust liquid transfer | Rust pure CO₂ departure | Predicted heat | Signed error |
+|---:|---:|---:|---:|---:|---:|---:|
+| 323.1 | 2.06 | −14.8 ± 0.7 | −15.182 | −0.753 | −14.429 | +0.371 |
+| 323.1 | 5.10 | −13.1 ± 0.3 | −15.130 | −2.124 | −13.006 | +0.094 |
+| 323.1 | 10.53 | −7.5 ± 0.3 | −15.036 | −7.101 | −7.935 | −0.435 |
+| 323.1 | 14.20 | −5.6 ± 0.2 | −14.971 | −9.259 | −5.712 | −0.112 |
+| 323.1 | 20.20 | −4.7 ± 0.2 | — | — | Outside screening range | — |
+| 373.1 | 5.05 | −6.3 ± 0.4 | −7.874 | −1.393 | −6.481 | −0.181 |
+| 373.1 | 10.08 | −4.6 ± 0.2 | −7.844 | −3.054 | −4.789 | −0.189 |
+| 373.1 | 19.47 | −1.8 ± 0.1 | −7.779 | −6.321 | −1.458 | +0.342 |
+
+Both Rust paths reject 20.20 MPa under the inclusive 2–20 MPa screening
+bounds. Five of seven retained heats are within the reported uncertainties,
+with a mean absolute error of 0.247 kJ/mol. The candidate releases too much
+heat at 323.1 K and 10.53 MPa and too little at 373.1 K and 19.47 MPa.
+These frozen-coefficient holdouts screen the combined dilute liquid and pure
+CO₂ models. The [Decimal fixture](../fixtures/neutral-co2-standard-reference-v1.json)
+checks reproduction of the volume fit and pressure integral. Direct
+finite-feed calorimetry and independent dilute volume qualification remain
+open.
+
 ## NaCl source and calibration record
 
 | Purpose | Selection and provenance | Redistribution |

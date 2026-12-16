@@ -6,8 +6,8 @@ use flowsheet_core::units::simple_logical::CutterDestination;
 use flowsheet_core::{Flowsheet, UnitId, UnitSpec};
 use flowsheet_project::{PackageChoice, PackageSelection, PreparedPackage, Provenance};
 use property_packages::{
-    AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage,
-    KclBrinePackage, NrtlPackage,
+    AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgKnockoutPackage,
+    EosCgPackage, GergPackage, KclBrinePackage, NrtlPackage, ReactiveMeaPackage,
 };
 use thermo_data::{ComponentDatabase, LiquidDatabase};
 use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
@@ -335,6 +335,10 @@ pub(crate) fn units_dropdown(ui: &mut Ui, units: &mut DisplayUnits) {
 }
 
 fn model_scope(ui: &mut Ui, package: &PackageSelection) {
+    if package.variant == PackageChoice::Refrigerant {
+        ui.label(property_packages::RefrigerantPackage::SCOPE);
+        return;
+    }
     if package.variant == PackageChoice::Amine {
         let [lo, hi] = AminePackage::TEMPERATURE_RANGE_K;
         let [min_loading, max_loading] = AminePackage::LOADING_RANGE;
@@ -353,6 +357,11 @@ fn model_scope(ui: &mut Ui, package: &PackageSelection) {
             EosCgPackage::TEMPERATURE_RANGE_K,
             EosCgPackage::PRESSURE_RANGE_PA,
             "Gas branch only. Independent references cover CO₂/normal H₂. Some mixtures can lack a gas root or return a metastable state. Phase equilibrium and transport are unavailable.",
+        ),
+        PackageChoice::EosCg2021Water => (
+            EosCgKnockoutPackage::TEMPERATURE_RANGE_K,
+            EosCgKnockoutPackage::PRESSURE_RANGE_PA,
+            "Binary CO₂-rich vapor and dilute fresh-water liquid. Molecular equilibrium only. Transport is unavailable.",
         ),
         PackageChoice::Gerg2008 => (
             GergPackage::TEMPERATURE_RANGE_K,
@@ -373,6 +382,11 @@ fn model_scope(ui: &mut Ui, package: &PackageSelection) {
             KclBrinePackage::TEMPERATURE_RANGE_K,
             KclBrinePackage::PRESSURE_RANGE_PA,
             "Single liquid with 4.5–5.0 mol KCl/kg water. Supersaturated feed is treated as metastable.",
+        ),
+        PackageChoice::ReactiveMea => (
+            ReactiveMeaPackage::TEMPERATURE_RANGE_K,
+            ReactiveMeaPackage::PRESSURE_RANGE_PA,
+            "MEA flash at 303.15–403.15 K. Liquid requires 20–40 wt% unloaded MEA and 0–0.60 mol CO₂/mol MEA.",
         ),
         _ => {
             let [t_lo, t_hi] = CUBIC_TEMPERATURE_RANGE_K;

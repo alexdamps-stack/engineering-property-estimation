@@ -16,8 +16,9 @@ use thermo_solvers::PhFlashOptions;
 use thermo_types::{ComponentId, Composition, CompositionBasis, DataMetadata, NormalizationPolicy};
 
 use crate::{
-    AminePackage, CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage,
-    KclBrinePackage, NrtlPackage,
+    AminePackage, CostaldLiquidDensity, CubicPackage, EosCgKnockoutPackage, EosCgPackage,
+    FlowsheetPackage, GergPackage, KclBrinePackage, NrtlPackage, ReactiveMeaPackage,
+    RefrigerantPackage,
 };
 
 /// Property model available to the Engineering Tools applications.
@@ -35,6 +36,8 @@ pub enum PackageChoice {
     Gerg2008,
     #[serde(rename = "EOS-CG-2021")]
     EosCg2021,
+    #[serde(rename = "EOS-CG-2021-Water")]
+    EosCg2021Water,
     #[serde(rename = "NRTL-IG")]
     NrtlIdealGas,
     #[serde(rename = "Aqueous-Henry-IG")]
@@ -44,19 +47,27 @@ pub enum PackageChoice {
     /// Experimental aqueous MEA equilibrium CO₂ partial-pressure estimate.
     #[serde(rename = "Amine")]
     Amine,
+    /// Reactive aqueous MEA with ideal vapor at pilot operating pressures.
+    #[serde(rename = "Reactive-MEA")]
+    ReactiveMea,
+    #[serde(rename = "Pure-Refrigerant")]
+    Refrigerant,
 }
 
 impl PackageChoice {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::PengRobinsonBostonMathias,
         Self::PengRobinson,
         Self::SoaveRedlichKwong,
         Self::Gerg2008,
         Self::EosCg2021,
+        Self::EosCg2021Water,
         Self::NrtlIdealGas,
         Self::AqueousHenryIdealGas,
         Self::KclBrine,
         Self::Amine,
+        Self::ReactiveMea,
+        Self::Refrigerant,
     ];
 
     pub fn label(self) -> &'static str {
@@ -66,10 +77,13 @@ impl PackageChoice {
             Self::SoaveRedlichKwong => "SRK",
             Self::Gerg2008 => "GERG-2008",
             Self::EosCg2021 => "EOS-CG-2021",
+            Self::EosCg2021Water => EosCgKnockoutPackage::LABEL,
             Self::NrtlIdealGas => "NRTL-IG",
             Self::AqueousHenryIdealGas => "Aqueous-Henry-IG",
             Self::KclBrine => KclBrinePackage::LABEL,
             Self::Amine => AminePackage::LABEL,
+            Self::ReactiveMea => ReactiveMeaPackage::LABEL,
+            Self::Refrigerant => RefrigerantPackage::LABEL,
         }
     }
 
@@ -77,10 +91,13 @@ impl PackageChoice {
         match self {
             Self::Gerg2008 => GergPackage::TEMPERATURE_RANGE_K,
             Self::EosCg2021 => EosCgPackage::TEMPERATURE_RANGE_K,
+            Self::EosCg2021Water => EosCgKnockoutPackage::TEMPERATURE_RANGE_K,
             Self::NrtlIdealGas => NrtlPackage::TEMPERATURE_RANGE_K,
             Self::AqueousHenryIdealGas => HENRY_TEMPERATURE_RANGE_K,
             Self::KclBrine => KclBrinePackage::TEMPERATURE_RANGE_K,
             Self::Amine => AminePackage::TEMPERATURE_RANGE_K,
+            Self::ReactiveMea => ReactiveMeaPackage::TEMPERATURE_RANGE_K,
+            Self::Refrigerant => RefrigerantPackage::TEMPERATURE_RANGE_K,
             _ => CUBIC_TEMPERATURE_RANGE_K,
         }
     }
@@ -92,10 +109,13 @@ impl PackageChoice {
             Self::SoaveRedlichKwong => Some(CubicVariant::SoaveRedlichKwong),
             Self::Gerg2008
             | Self::EosCg2021
+            | Self::EosCg2021Water
+            | Self::Refrigerant
             | Self::NrtlIdealGas
             | Self::AqueousHenryIdealGas
             | Self::KclBrine
-            | Self::Amine => None,
+            | Self::Amine
+            | Self::ReactiveMea => None,
         }
     }
 
@@ -120,11 +140,16 @@ pub fn available_components() -> Result<Vec<String>, PackageBuildError> {
 pub fn available_components_for(variant: PackageChoice) -> Result<Vec<String>, PackageBuildError> {
     match variant {
         PackageChoice::Gerg2008 => Ok(GergPackage::COMPONENTS.map(String::from).to_vec()),
+        PackageChoice::Refrigerant => Ok(RefrigerantPackage::COMPONENTS.map(String::from).to_vec()),
         PackageChoice::EosCg2021 => Ok(EosCgPackage::COMPONENTS.map(String::from).to_vec()),
+        PackageChoice::EosCg2021Water => {
+            Ok(EosCgKnockoutPackage::COMPONENTS.map(String::from).to_vec())
+        }
         PackageChoice::NrtlIdealGas => Ok(NrtlPackage::COMPONENTS.map(String::from).to_vec()),
         PackageChoice::AqueousHenryIdealGas => NrtlPackage::aqueous_henry_components()
             .map_err(|error| PackageBuildError(error.to_string())),
         PackageChoice::Amine => Ok(AminePackage::COMPONENTS.map(String::from).to_vec()),
+        PackageChoice::ReactiveMea => Ok(ReactiveMeaPackage::COMPONENTS.map(String::from).to_vec()),
         PackageChoice::KclBrine => Ok(KclBrinePackage::COMPONENTS.map(String::from).to_vec()),
         _ => available_components(),
     }
@@ -231,6 +256,28 @@ impl PackageInput<'_> {
                 "PH search interval must be ordered and within {t_lo}..{t_hi} K"
             )));
         }
+        if self.variant == PackageChoice::ReactiveMea {
+            if !self.kij.is_empty() || !self.interaction_source.is_empty() {
+                return Err(PackageBuildError(
+                    "Reactive MEA uses embedded electrolyte parameters. Clear the cubic matrix and source."
+                        .into(),
+                ));
+            }
+            let amine = ReactiveMeaPackage::new(self.components.to_vec(), [lo, hi])
+                .map_err(|error| package(&error))?;
+            let model = ReactiveMeaPackage::model_metadata();
+            let data = ReactiveMeaPackage::data_metadata();
+            return Ok((
+                Arc::new(amine),
+                PackageMetadata {
+                    model: model.identifier,
+                    model_version: model.implementation_version,
+                    data: data.identifier,
+                    data_version: data.version,
+                    caloric_reference: Some(ReactiveMeaPackage::REFERENCE.into()),
+                },
+            ));
+        }
         if self.variant == PackageChoice::KclBrine {
             if !self.kij.is_empty() || !self.interaction_source.is_empty() {
                 return Err(PackageBuildError(
@@ -271,6 +318,30 @@ impl PackageInput<'_> {
                     "{} uses embedded interactions. Clear the cubic matrix and source.",
                     self.variant.label()
                 )));
+            }
+            if self.variant == PackageChoice::Refrigerant {
+                let model =
+                    RefrigerantPackage::new(self.components, [lo, hi]).map_err(|e| package(&e))?;
+                let provenance = PackageMetadata {
+                    model: RefrigerantPackage::LABEL.into(),
+                    model_version: RefrigerantPackage::VERSION.into(),
+                    data: model.data().identifier,
+                    data_version: RefrigerantPackage::DATA_VERSION.into(),
+                    caloric_reference: Some(model.reference().identifier),
+                };
+                return Ok((Arc::new(model), provenance));
+            }
+            if self.variant == PackageChoice::EosCg2021Water {
+                let model = EosCgKnockoutPackage::new(self.components.to_vec(), [lo, hi])
+                    .map_err(|e| package(&e))?;
+                let provenance = PackageMetadata {
+                    model: EosCgKnockoutPackage::LABEL.into(),
+                    model_version: EosCgKnockoutPackage::VERSION.into(),
+                    data: EosCgKnockoutPackage::DATA.into(),
+                    data_version: EosCgKnockoutPackage::DATA_VERSION.into(),
+                    caloric_reference: Some(EosCgKnockoutPackage::REFERENCE.into()),
+                };
+                return Ok((Arc::new(model), provenance));
             }
             if self.variant == PackageChoice::EosCg2021 {
                 let model = EosCgPackage::new(self.components.to_vec(), [lo, hi])

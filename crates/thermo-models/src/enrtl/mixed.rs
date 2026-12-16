@@ -54,10 +54,21 @@ pub struct MixedEnrtlModel {
     anions: Vec<usize>,
     charges: Vec<f64>,
     solvents: Vec<(usize, EnrtlSolventProperties)>,
+    chen_song_water: Option<EnrtlSolventProperties>,
 }
 
 impl MixedEnrtlModel {
     pub fn new(parameters: MixedEnrtlParameters) -> Result<Self, Error> {
+        Self::build(parameters, false)
+    }
+
+    /// Chen–Song ion-centered cells with water-only PDH and no Born term.
+    /// Interactions use one common alpha and zero pair–pair energies.
+    pub fn chen_song_water_pdh(parameters: MixedEnrtlParameters) -> Result<Self, Error> {
+        Self::build(parameters, true)
+    }
+
+    fn build(parameters: MixedEnrtlParameters, chen_song: bool) -> Result<Self, Error> {
         use EnrtlSpeciesRole::{HenrySolute, Ion, Solvent};
         if parameters.species.is_empty() {
             return Err(InputError::EmptyComposition.into());
@@ -138,10 +149,34 @@ impl MixedEnrtlModel {
             ));
         }
         if !cations.is_empty() {
-            validate_electrostatics(&parameters, &solvents)?;
+            validate_electrostatics(&parameters, &solvents, chen_song)?;
         }
         let interactions =
             validate_interactions(&parameters.interactions, &molecules, &cations, &anions)?;
+        let chen_song_water = if chen_song {
+            let alpha = parameters.interactions.first().map(|row| row.alpha);
+            if parameters.interactions.iter().any(|row| {
+                Some(row.alpha) != alpha
+                    || (matches!(row.from, EnrtlSite::IonPair { .. })
+                        && matches!(row.to, EnrtlSite::IonPair { .. })
+                        && (row.a != 0.0 || row.b_kelvin != 0.0))
+            }) {
+                return Err(Error::UnsupportedCapability(
+                    "Chen–Song water-PDH requires uniform alpha and zero pair–pair energies".into(),
+                ));
+            }
+            Some(
+                solvents
+                    .iter()
+                    .find(|(index, _)| *index == parameters.water_index)
+                    .ok_or_else(|| {
+                        Error::MissingParameter("Chen–Song PDH water properties".into())
+                    })?
+                    .1,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             parameters,
             interactions,
@@ -149,6 +184,7 @@ impl MixedEnrtlModel {
             anions,
             charges,
             solvents,
+            chen_song_water,
         })
     }
 
@@ -162,6 +198,15 @@ impl MixedEnrtlModel {
     }
 
     pub fn metadata(&self) -> ModelMetadata {
+        if self.chen_song_water.is_some() {
+            return ModelMetadata {
+                identifier: "mixed-enrtl-chen-song-water-pdh".into(),
+                implementation_version: "1.0.0".into(),
+                formulation:
+                    "Chen–Song local composition with conditioned ion cells and pure-water PDH"
+                        .into(),
+            };
+        }
         ModelMetadata {
             identifier: "mixed-enrtl-akula-2023-potential-derivatives".into(),
             implementation_version: "1.0.0".into(),
@@ -299,6 +344,11 @@ impl MixedEnrtlModel {
         let mut excess = ZERO;
         let water = self.parameters.water_index;
         for (j, &weight) in weights.iter().enumerate().filter(|(j, _)| active(*j)) {
+            if ionic && self.chen_song_water.is_some() && self.charges[j] != 0.0 {
+                excess =
+                    excess + weight * self.conditioned_ion_cell(j, t, &weights, &cations, &anions);
+                continue;
+            }
             let mut numerator = ZERO;
             let mut denominator = ZERO;
             for (i, &neighbor) in weights.iter().enumerate().filter(|(i, _)| active(*i)) {
@@ -320,6 +370,62 @@ impl MixedEnrtlModel {
             excess = excess + self.electrostatic_potential(t, n, total);
         }
         excess
+    }
+
+    fn conditioned_ion_cell(
+        &self,
+        ion: usize,
+        temperature: Jet,
+        weights: &[Jet],
+        cations: &[(usize, Jet)],
+        anions: &[(usize, Jet)],
+    ) -> Jet {
+        use EnrtlSite::{IonPair, Molecule};
+        let positive = self.charges[ion] > 0.0;
+        let opposite = if positive { anions } else { cations };
+        let opposite_total = opposite
+            .iter()
+            .fold(ZERO, |sum, &(index, _)| sum + weights[index]);
+        let mut cell = ZERO;
+        for &(partner, share) in opposite {
+            let pair = if positive {
+                IonPair {
+                    cation: ion,
+                    anion: partner,
+                }
+            } else {
+                IonPair {
+                    cation: partner,
+                    anion: ion,
+                }
+            };
+            let mut numerator = ZERO;
+            let mut denominator = opposite_total;
+            let mut reference = ZERO;
+            for (molecule, &amount) in weights
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| self.charges[*index] == 0.0)
+            {
+                let (_, average_tau) =
+                    self.local_interaction(ion, molecule, temperature, cations, anions);
+                let (_, from_pair, _) =
+                    self.binary_interaction((pair, Molecule(molecule)), temperature);
+                let (_, toward_pair, alpha) =
+                    self.binary_interaction((Molecule(molecule), pair), temperature);
+                let tau = average_tau - from_pair + toward_pair;
+                let weighted_neighbor = amount * (tau * -alpha).exp();
+                numerator = numerator + weighted_neighbor * tau;
+                denominator = denominator + weighted_neighbor;
+                if molecule == self.water_index() {
+                    reference = tau;
+                }
+            }
+            cell = cell + share * (numerator / denominator - reference);
+        }
+        let (g_iw, tau_iw) =
+            self.local_interaction(ion, self.water_index(), temperature, cations, anions);
+        cell - g_iw * tau_iw
     }
 
     fn local_interaction(
@@ -403,8 +509,19 @@ impl MixedEnrtlModel {
                 water_dielectric = dielectric;
             }
         }
-        let epsilon = dielectric_mass_sum / solvent_mass;
-        let molar_density = solvent_moles / solvent_volume;
+        let (epsilon, molar_density) = if let Some(water) = self.chen_song_water {
+            let [a, b, c] = water.density_kg_per_m3;
+            (
+                water_dielectric,
+                ((t * a + Jet::constant(b)) * t + Jet::constant(c))
+                    * water.molar_mass_kg_per_mol.recip(),
+            )
+        } else {
+            (
+                dielectric_mass_sum / solvent_mass,
+                solvent_moles / solvent_volume,
+            )
+        };
         let charge_squared = n
             .iter()
             .zip(&self.charges)
@@ -435,6 +552,7 @@ fn charge_fractions(pool: &[usize], weights: &[Jet], ionic: bool) -> Vec<(usize,
 fn validate_electrostatics(
     parameters: &MixedEnrtlParameters,
     solvents: &[(usize, EnrtlSolventProperties)],
+    chen_song: bool,
 ) -> Result<(), Error> {
     let Some(EnrtlElectrostatics {
         closest_approach,
@@ -442,20 +560,25 @@ fn validate_electrostatics(
     }) = parameters.electrostatics
     else {
         return Err(Error::MissingParameter(
-            "mixed eNRTL PDH and Born parameters".into(),
+            "mixed eNRTL electrostatic parameters".into(),
         ));
     };
     if !closest_approach.is_finite()
         || closest_approach <= 0.0
         || !born_prefactor_k.is_finite()
-        || born_prefactor_k <= 0.0
+        || if chen_song {
+            born_prefactor_k != 0.0
+        } else {
+            born_prefactor_k <= 0.0
+        }
     {
         return Err(Error::MissingParameter(
-            "mixed eNRTL PDH or Born parameter".into(),
+            "mixed eNRTL electrostatic parameter outside the formulation domain".into(),
         ));
     }
     for (i, species) in parameters.species.iter().enumerate() {
         if matches!(species.role, EnrtlSpeciesRole::Solvent(_))
+            && (!chen_song || i == parameters.water_index)
             && !solvents.iter().any(|&(index, _)| i == index)
         {
             return Err(Error::MissingParameter(format!(

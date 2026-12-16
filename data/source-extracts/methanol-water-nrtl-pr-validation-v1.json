@@ -1,0 +1,29 @@
+{
+  "component_order": ["methanol", "water"],
+  "role": "External validation only. No PR or NRTL parameters were fitted to these rows for this milestone. The complete historical ChemSep calibration rows are unavailable.",
+  "bubble_pressure": {
+    "source": "Sentenac, Bur, Rauzy and Berro, J. Chem. Eng. Data 43 (1998) 592–600, Table 2, 363.15 K column",
+    "doi": "10.1021/je970297p",
+    "reported_pressure_uncertainty_Pa": 10000,
+    "units": "Absolute MPa in the source, converted to Pa. Mole fraction of methanol.",
+    "rows": [
+      {"T": 363.15, "x": 0.1061, "p": 117000},
+      {"T": 363.15, "x": 0.2872, "p": 153000},
+      {"T": 363.15, "x": 0.4980, "p": 181000},
+      {"T": 363.15, "x": 0.6876, "p": 219000},
+      {"T": 363.15, "x": 0.9061, "p": 238000}
+    ]
+  },
+  "tie_lines": {
+    "source": "Kurihara, Nakamichi and Kojima, J. Chem. Eng. Data 38 (1993) 446–449, Table II, methanol + water",
+    "doi": "10.1021/je00011a031",
+    "units": "Absolute 101.3 kPa in the source, converted to Pa. T in K, x and y are liquid and vapor methanol mole fractions.",
+    "basis": "Four rows spanning the mid-composition range. Set the constructed feed z to (x + y)/2, giving experimental tie-line lever-rule beta of 0.5. No direct beta measurement.",
+    "rows": [
+      {"T": 358.38, "p": 101300, "x": 0.133, "y": 0.492},
+      {"T": 352.45, "p": 101300, "x": 0.260, "y": 0.647},
+      {"T": 346.38, "p": 101300, "x": 0.501, "y": 0.787},
+      {"T": 342.41, "p": 101300, "x": 0.717, "y": 0.882}
+    ]
+  }
+}

@@ -1,5 +1,10 @@
 # Component and interaction data
 
+The [methane/propane matrices](source-extracts/methane-propane-kij-v1.json)
+provide opt-in PR, PR-BM and SRK binary project inputs fitted to a shared
+experimental isotherm. The fixed feed basis, calibration window and
+held-out recovery errors are in [cubic property coverage](../docs/cubic-property-coverage.md#experimentally-anchored-methanepropane-separation).
+
 ## Molecular components for the reacting terminals
 
 The [terminal component extract](source-extracts/components-terminal.provisional.json)

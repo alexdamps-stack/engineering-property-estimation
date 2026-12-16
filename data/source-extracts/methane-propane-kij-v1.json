@@ -1,0 +1,86 @@
+{
+    "calibration_rows": [
+        6,
+        7,
+        8,
+        15,
+        16,
+        17,
+        18,
+        19
+    ],
+    "calibration_pressure_Pa": [
+        891000,
+        6402000
+    ],
+    "models": {
+        "SRK": {
+            "calibration_log_fugacity_rms": 0.02831509547124347,
+            "zero_kij_calibration_log_fugacity_rms": 0.031217280737304506,
+            "kij": [
+                [
+                    0,
+                    -0.00881068
+                ],
+                [
+                    -0.00881068,
+                    0.0
+                ]
+            ]
+        },
+        "PR": {
+            "calibration_log_fugacity_rms": 0.011376837224281774,
+            "zero_kij_calibration_log_fugacity_rms": 0.0121775539488886,
+            "kij": [
+                [
+                    0,
+                    0.00273384
+                ],
+                [
+                    0.00273384,
+                    0.0
+                ]
+            ]
+        },
+        "PR-BM": {
+            "calibration_log_fugacity_rms": 0.01251080497702354,
+            "zero_kij_calibration_log_fugacity_rms": 0.012874177518714263,
+            "kij": [
+                [
+                    0,
+                    -0.00192339
+                ],
+                [
+                    -0.00192339,
+                    0.0
+                ]
+            ]
+        }
+    },
+    "fit_kij_bounds": [
+        -0.1,
+        0.1
+    ],
+    "calibration_temperature_K": [
+        243.61,
+        243.64
+    ],
+    "julia_version": "1.11.7",
+    "basis": "Constant symmetric kij, a12=(1-kij)*sqrt(a1*a2), no covolume interaction or translation. Full matrix in component order.",
+    "input_sha256": {
+        "validation/julia/Manifest.toml": "74244a901d7585cf0b6f243c906d546c40dcca3018503062a8716bd1deed16b0",
+        "data/source-extracts/components.provisional.json": "072cc688e5b7bd782df43da63426cb542247c3064ba9a7f65d50308b9472b147",
+        "data/source-extracts/methane-propane-vle-v1.json": "c5d56e53cf338fdde5f37ad653cfce13d480bf48c4628cd580c0639da59aeb62",
+        "validation/julia/generate.jl": "ac1f892ef781773cb008d345651ddbe01986c53d6b0b3f27051dbfa2926241f3",
+        "validation/julia/fit_methane_propane_kij.jl": "679bee8b30d3421c6b56a6e45fa4de5e7bdbdbf77d9dde66b0cc1b924576218b",
+        "validation/julia/generate_srk.jl": "34ef09f9d975f17e12a073d0fba1a3fa95ae5d0aabe5b85075ffc22e408aa812"
+    },
+    "components": [
+        "methane",
+        "propane"
+    ],
+    "schema": "methane-propane-kij-v1",
+    "clapeyron_version": "0.6.30",
+    "fit_objective": "Unweighted RMS of log(y_i*phi_i^V/(x_i*phi_i^L)) at measured T,p,x,y; two components per tie line",
+    "interaction_source": "May et al. (2015) methane/propane VLE, fitted with Clapeyron 0.6.30; opt-in isotherm fit v1"
+}

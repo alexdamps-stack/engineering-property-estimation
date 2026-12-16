@@ -177,6 +177,73 @@ pub fn cut_tbp_curve(
         .collect()
 }
 
+/// An assay fraction with finite atmospheric-equivalent boiling limits and
+/// measured cut properties on a mass basis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeasuredAssayCut {
+    /// Lower and upper cut temperatures, K.
+    pub boiling_range_k: [f64; 2],
+    /// Positive mass percent on the same assay basis as the other cuts.
+    pub mass_yield_percent: f64,
+    /// Specific gravity at 60 °F/60 °F.
+    pub specific_gravity: f64,
+    /// Measured molar mass, kg/mol, when available.
+    pub molar_mass_kg_per_mol: Option<f64>,
+}
+
+/// Characterises adjacent, light-to-heavy assay cuts on their published
+/// boundaries. Uses the midpoint for Tb and each measured specific gravity
+/// and optional molar mass for the existing cubic correlations. Standard
+/// liquid volume shares are proportional to mass yield / SG and are
+/// normalised over the supplied interval. Identifiers are `{prefix}{n}`
+/// with n from 1. Both boundaries must be supplied for every cut.
+pub fn characterise_assay_cuts(
+    measured: &[MeasuredAssayCut],
+    prefix: &str,
+) -> Result<Vec<AssayCut>, CalculationError> {
+    if measured.is_empty() {
+        return Err(CalculationError::MissingParameter("assay cuts".into()));
+    }
+
+    let mut cuts = Vec::with_capacity(measured.len());
+    for (i, cut) in measured.iter().enumerate() {
+        let [lo, hi] = cut.boiling_range_k;
+        if !(lo.is_finite() && hi.is_finite() && cut.mass_yield_percent.is_finite()) {
+            return Err(InputError::NonFinite("assay cut boundary or yield").into());
+        }
+        if !(0.0 < lo && lo < hi && 0.0 < cut.mass_yield_percent && cut.mass_yield_percent <= 100.0)
+        {
+            return Err(CalculationError::OutsideValidityDomain(
+                "assay cuts require positive, ordered boundaries and yields in (0, 100] mass %"
+                    .into(),
+            ));
+        }
+        if i > 0 && measured[i - 1].boiling_range_k[1] != lo {
+            return Err(CalculationError::UnsupportedCapability(
+                "assay cuts must be adjacent and in light-to-heavy order".into(),
+            ));
+        }
+        let mut input = PseudoComponentInput::new(
+            format!("{prefix}{}", i + 1),
+            lo.midpoint(hi),
+            cut.specific_gravity,
+        );
+        input.molar_mass_kg_per_mol = cut.molar_mass_kg_per_mol;
+        input.characterise()?;
+        cuts.push(AssayCut {
+            input,
+            liquid_volume_fraction: cut.mass_yield_percent / cut.specific_gravity,
+            boiling_range_k: cut.boiling_range_k,
+        });
+    }
+
+    let total_volume: f64 = cuts.iter().map(|cut| cut.liquid_volume_fraction).sum();
+    for cut in &mut cuts {
+        cut.liquid_volume_fraction /= total_volume;
+    }
+    Ok(cuts)
+}
+
 /// Mole fractions of cuts from their liquid volume fractions:
 /// nᵢ ∝ Vᵢ·SGᵢ/Mᵢ, with each Mᵢ from the cut's characterisation.
 pub fn cut_mole_fractions(cuts: &[AssayCut]) -> Result<Vec<f64>, CalculationError> {
@@ -222,6 +289,49 @@ mod tests {
         assert!((x.iter().sum::<f64>() - 1.0).abs() < 1e-14);
         // Equal volumes: the lighter cuts have more moles.
         assert!(x.windows(2).all(|w| w[0] > w[1]));
+    }
+
+    #[test]
+    fn measured_assay_refuses_missing_or_unsupported_inputs() {
+        let valid = MeasuredAssayCut {
+            boiling_range_k: [400.0, 440.0],
+            mass_yield_percent: 8.0,
+            specific_gravity: 0.8,
+            molar_mass_kg_per_mol: None,
+        };
+        let cuts = characterise_assay_cuts(&[valid], "pseudo:assay-").unwrap();
+        assert_eq!(cuts[0].input.molar_mass_kg_per_mol, None);
+        assert_eq!(cuts[0].liquid_volume_fraction, 1.0);
+        assert!(matches!(
+            characterise_assay_cuts(&[], "pseudo:assay-"),
+            Err(CalculationError::MissingParameter(_))
+        ));
+        let mut invalid = valid;
+        invalid.boiling_range_k = [441.0, 480.0];
+        assert!(matches!(
+            characterise_assay_cuts(&[valid, invalid], "pseudo:assay-"),
+            Err(CalculationError::UnsupportedCapability(_))
+        ));
+        for invalid in [
+            MeasuredAssayCut {
+                boiling_range_k: [400.0, f64::INFINITY],
+                ..valid
+            },
+            MeasuredAssayCut {
+                mass_yield_percent: 0.0,
+                ..valid
+            },
+            MeasuredAssayCut {
+                specific_gravity: 1.01,
+                ..valid
+            },
+            MeasuredAssayCut {
+                molar_mass_kg_per_mol: Some(0.01),
+                ..valid
+            },
+        ] {
+            assert!(characterise_assay_cuts(&[invalid], "pseudo:assay-").is_err());
+        }
     }
 
     #[test]

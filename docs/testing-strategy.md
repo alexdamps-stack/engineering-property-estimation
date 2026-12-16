@@ -147,6 +147,9 @@ Set property tolerances before implementation using reference quality and condit
 
 | Quantity | Model / reference | `atol` (unit) | `rtol` | State domain | Rationale |
 |---|---|---|---|---|---|
+| Saturation pressure, phase density ≥ 1 kg/m³, latent heat, h, s, Cp, Cv and sound speed as applicable | [Pure-Refrigerant](refrigerants-status.md) / HEOS 8.1.0 | 0 | 1e-7 | 12 saturation and 10 homogeneous states | Same reduced states with source gas constants |
+| Phase density below 1 kg/m³ | Same | 1e-7 kg/m³ | 0 | Dilute ammonia vapor | Unit floor on the property comparison |
+| Temperatures, pressures, valve quality, power, duty and COP | Same fluids / HEOS 8.1.0 | 0 | 5e-6 | One R744 and one R717 flowsheet | Fixed absolute pressures retain the ammonia gas constant difference |
 | Mass density ρ | PR-exact and PR-exact-BM / teqp 0.23.2 | 1e-7 kg/m³ | 2e-9 | 30 homogeneous states/model, including 18 regular grid states | Double precision, matched constants and regular roots |
 | Compressibility factor Z | same separate model fixtures | 2e-10 | 2e-9 | same, every admissible root | Independent NumPy roots plus teqp pressure refinement |
 | ln φ_i | same | 2e-9 | 2e-9 | mechanically stable roots in same fixture | Independent residual Helmholtz derivatives |

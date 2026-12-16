@@ -1,0 +1,117 @@
+{
+  "source": "Männistö, Pokki, Fournis and Alopaeus, J. Chem. Thermodyn. 110 (2017), 127–136",
+  "doi": "10.1016/j.jct.2017.02.016",
+  "thermoml_sha256": "aea2211ff4452ce8200ef04c911cac80b610cc694010bb97330c7dc560e4b283",
+  "component_order": [
+    "furfural",
+    "water",
+    "solvent"
+  ],
+  "basis": "Phase mass fractions. Phase 1 is solvent-rich and phase 2 is water-rich. Water is reconstructed by mass closure. Each contact feed combines equal masses of the measured phases.",
+  "cases": [
+    {
+      "thermoml_block": 10,
+      "thermoml_row": 8,
+      "solvent": "2-methyltetrahydrofuran",
+      "temperature_k": 299.4,
+      "solvent_molar_mass_g_mol": 86.1323,
+      "extract_mass_fractions": [
+        0.3283,
+        0.066,
+        0.6057
+      ],
+      "raffinate_mass_fractions": [
+        0.0335,
+        0.8866,
+        0.0799
+      ]
+    },
+    {
+      "thermoml_block": 10,
+      "thermoml_row": 19,
+      "solvent": "2-methyltetrahydrofuran",
+      "temperature_k": 322.1,
+      "solvent_molar_mass_g_mol": 86.1323,
+      "extract_mass_fractions": [
+        0.3184,
+        0.0668,
+        0.6148
+      ],
+      "raffinate_mass_fractions": [
+        0.0332,
+        0.9139,
+        0.0529
+      ]
+    },
+    {
+      "thermoml_block": 10,
+      "thermoml_row": 30,
+      "solvent": "2-methyltetrahydrofuran",
+      "temperature_k": 341.2,
+      "solvent_molar_mass_g_mol": 86.1323,
+      "extract_mass_fractions": [
+        0.3138,
+        0.0681,
+        0.6181
+      ],
+      "raffinate_mass_fractions": [
+        0.0366,
+        0.9195,
+        0.0439
+      ]
+    },
+    {
+      "thermoml_block": 11,
+      "thermoml_row": 8,
+      "solvent": "cyclopentyl-methyl-ether",
+      "temperature_k": 298.1,
+      "solvent_molar_mass_g_mol": 100.15888,
+      "extract_mass_fractions": [
+        0.3519,
+        0.0166,
+        0.6315
+      ],
+      "raffinate_mass_fractions": [
+        0.0372,
+        0.9531,
+        0.0097
+      ]
+    },
+    {
+      "thermoml_block": 11,
+      "thermoml_row": 19,
+      "solvent": "cyclopentyl-methyl-ether",
+      "temperature_k": 323.1,
+      "solvent_molar_mass_g_mol": 100.15888,
+      "extract_mass_fractions": [
+        0.3487,
+        0.0202,
+        0.6311
+      ],
+      "raffinate_mass_fractions": [
+        0.0395,
+        0.9535,
+        0.007
+      ]
+    },
+    {
+      "thermoml_block": 11,
+      "thermoml_row": 30,
+      "solvent": "cyclopentyl-methyl-ether",
+      "temperature_k": 343.1,
+      "solvent_molar_mass_g_mol": 100.15888,
+      "extract_mass_fractions": [
+        0.3493,
+        0.0195,
+        0.6312
+      ],
+      "raffinate_mass_fractions": [
+        0.0448,
+        0.9484,
+        0.0068
+      ]
+    }
+  ],
+  "solute_molar_mass_g_mol": 96.08406,
+  "water_molar_mass_g_mol": 18.01528
+}

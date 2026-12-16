@@ -152,3 +152,86 @@ validation of finite-feed duty and extension to salts or MEA remain open.
 [Experimental comparison](../validation/electrolytes/README.md#comparison-with-measured-co₂-uptake-and-dissolution-heat) ·
 [PHREEQC equilibrium constants](https://water.usgs.gov/water-resources/software/PHREEQC/documentation/phreeqc3-html/phreeqc3-50.htm) ·
 [CO₂ dissolution calorimetry](https://doi.org/10.1016/0021-9614(78)90029-0)
+
+## CCS flowsheet benchmark
+
+Start with the compression and condensate-knockout section of the high-purity
+food-grade case in Ebbe Hauge Jensen's 2025 DTU PhD thesis, Paper 2. Compare
+two-stage compression power, gas flow and water content after each separator.
+Table A.1 reports 3.186 MW of compression power. Table A.2 reports 50,344 and
+50,117 kg/h of gas at the first and second separator outlets, with 15,757
+and 5,034 molar ppm water, respectively. Use the published feed, equipment
+settings and stage conditions as inputs and keep the reported outputs as
+comparison targets. Run the existing property packages first and prioritize
+changes by their effect on these outputs and the flowsheet balances.
+[PhD thesis](https://orbit.dtu.dk/en/publications/cost-reductions-in-cosub2sub-capture-through-systems-and-technolo/) ·
+[Paper 2 and appendix tables](https://doi.org/10.1016/j.ijggc.2025.104309)
+
+The native [EOS-CG-2021-Water knockout](eos-cg-water-status.md) now runs
+the binary fresh-water drums through the package TP interface and keeps
+compression on the prescribed homogeneous gas branch. Its status record
+compares the Jensen process-model outputs and measured binary water
+content separately.
+
+## High-pressure aqueous model candidate
+
+Start with fresh water and CO₂. Use 323.1 K and 373.1 K and approximately
+2–20 MPa as the first conditions to qualify. The two isotherms anchor the
+caloric comparisons. Use additional equilibrium data at intermediate
+temperatures before claiming the full range. The existing atmospheric states
+supply speciation and phase-transition regression cases. At 323.1 K and
+10.53 MPa, the reported aqueous saturation mole fraction of 0.0200 corresponds
+to 1.13 mol CO₂/kg water. That exceeds the current 1 mol/kg catalog limit.
+Qualify the higher loadings with the new aqueous model before raising the
+guard. [Koschel et al., ThermoML archive](https://trc.nist.gov/ThermoML/10.1016/j.fluid.2006.06.006.html)
+
+Qualify the CO₂-rich phase density roots, fugacities and enthalpy of the
+native EOS-CG-2021 kernel against an independent implementation for moist
+CO₂. Couple that phase to an aqueous Gibbs model with separate water and
+neutral CO₂ standards, aqueous activities and carbonate reactions. Derive
+the pressure correction from partial molar volumes and the caloric terms
+from derivatives of the same potential. Align both phase references before
+PH inversion. Match the Henry standard to the neutral CO₂ species before
+adding dissociation. Use phase stability and apparent inventories to select
+and balance the phases. [EOS-CG-2021](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=936541) ·
+[Spycher and Pruess phase partitioning](https://doi.org/10.1007/s11242-009-9425-y)
+
+Use IF97 Region 1 at the actual total pressure for the pure-water liquid
+standard. For dissolved CO₂, a screening calculation using the McBride-Wright
+partial molar volume correlation gives a pressure contribution of about
+700 J/mol from 101325 Pa to 20 MPa at 323.1 K. Omitting that term increases the
+predicted neutral CO₂ molality by about 30% at fixed CO₂ fugacity and activity
+coefficient. Confirm the pressure integral with independent volume data,
+especially below the compressed-liquid fit pressures, and use
+charge-balanced reaction volumes for the ionic standards.
+[IAPWS IF97](https://iapws.org/technical-guidance/release/IF97-Rev) ·
+[McBride-Wright et al.](https://trc.nist.gov/ThermoML/10.1021/je5009125.html)
+
+Compare aqueous CO₂ uptake and CO₂-rich water content independently, using
+observations outside the chosen parameter fits. Compare the calculated
+isothermal mixing duty on the feed-state basis of the measured calorimetry.
+Check phase appearance, TP-to-PH recovery and a flowsheet save/reload with
+closed apparent component and energy balances. [Mutual solubility measurements](https://doi.org/10.1016/j.fluid.2004.10.013) ·
+[High-pressure water content measurements](https://www.sciencedirect.com/science/article/pii/S0378381212002117) ·
+[Calorimetry data](https://trc.nist.gov/ThermoML/10.1016/j.fluid.2006.06.006.html)
+
+The neutral screening candidate was compared with seven Koschel dilute
+solution heats using the pure CO₂ EOS-CG enthalpy departure to match the
+experimental inlet reference. Five fell within the reported uncertainties,
+with a mean absolute error of 0.247 kJ/mol CO₂. Direct mixing heats across
+finite feed compositions remain a separate check.
+[Dilute solution heat comparison](../validation/electrolytes/README.md#ccs-neutral-co₂-dilute-solution-heat-screen-286)
+
+Extend the storage model to NaCl brine after the fresh-water flash, starting
+with the 1 and 3 mol/kg salinities in the calorimetry data. Qualify an
+electrolyte activity model with water activity, salting out and excess
+enthalpy for the same species and concentration basis. Qualify the cooler
+transport region against wet CO₂ and CO₂-rich liquid data, including phase
+appearance across the subcritical region. Add transport-stream impurities,
+hydrate and mineral equilibria as separately qualified capabilities.
+
+The [fresh-water storage screen](../validation/eos-cg/storage-screen.md)
+compares both phases at 323.15, 348.15 and 373.15 K and the finite-feed
+Koschel mixing heats at 323.1 and 373.1 K. The CO₂-rich water bias and the
+aqueous loadings above the current carbonate limit leave storage TP/PH
+outside the package envelope.

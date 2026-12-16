@@ -3,7 +3,10 @@
 use std::sync::{Arc, OnceLock};
 
 pub use property_packages::PackageChoice;
-use property_packages::{AminePackage, FlowsheetPackage, KclBrinePackage, PackageInput};
+use property_packages::{
+    AminePackage, EosCgKnockoutPackage, FlowsheetPackage, KclBrinePackage, PackageInput,
+    ReactiveMeaPackage, RefrigerantPackage,
+};
 use serde::{Deserialize, Serialize};
 use thermo_data::{COMPONENT_DATASET_ID, PseudoComponentInput};
 use thermo_models::{CUBIC_TEMPERATURE_RANGE_K, CubicVariant};
@@ -137,6 +140,21 @@ impl PackageSelection {
         }
         if variant == PackageChoice::Amine && !self.has_amine_roster() {
             return Some(AminePackage::ROSTER_REQUIREMENT.into());
+        }
+        if variant == PackageChoice::Refrigerant
+            && !RefrigerantPackage::accepts_roster(&self.components)
+        {
+            return Some(RefrigerantPackage::ROSTER_REQUIREMENT.into());
+        }
+        if variant == PackageChoice::EosCg2021Water
+            && !EosCgKnockoutPackage::accepts_roster(&self.components)
+        {
+            return Some(EosCgKnockoutPackage::ROSTER_REQUIREMENT.into());
+        }
+        if variant == PackageChoice::ReactiveMea
+            && !ReactiveMeaPackage::accepts_roster(&self.components)
+        {
+            return Some(ReactiveMeaPackage::ROSTER_REQUIREMENT.into());
         }
         if variant == PackageChoice::KclBrine && !KclBrinePackage::accepts_roster(&self.components)
         {

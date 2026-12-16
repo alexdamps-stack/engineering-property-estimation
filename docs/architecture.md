@@ -9,6 +9,10 @@ The workspace (`crates/*`) contains the shared calculation libraries, the
   embedded component data and native homogeneous calculations: PR/PR-BM
   ([A1–A3 status](a1-a3-status.md)), GERG-2008 ([A6](a6-status.md)) and the
   NRTL excess model with a gamma–phi package ([A7](a7-status.md)).
+  The bounded [NRTL-PR milestone](nrtl-pr-status.md) pairs the methanol/water
+  liquid with native PR vapor and exposes bubble-pressure and TP solvers.
+  The [COSMO-SAC screen](cosmo-sac-status.md) evaluates liquid activity
+  coefficients on a frozen set of PySCF profiles.
   The aqueous catalog and [binary eNRTL model](enrtl-status.md) cover
   homogeneous water with fully dissociated NaCl.
   `thermo-data` also characterises petroleum pseudo-components from assay
@@ -26,10 +30,17 @@ The workspace (`crates/*`) contains the shared calculation libraries, the
   aqueous activity law.
 - `property-packages` supplies the immutable flowsheet packages behind the
   `FlowsheetPackage` interface: cubic (PR, PR-BM, SRK), NRTL-IG, GERG-2008,
-  EOS-CG-2021 and [Aqueous-Henry-IG](aqueous-henry-status.md) for molecular gas
+  EOS-CG-2021, [EOS-CG-2021-Water](eos-cg-water-status.md) for binary
+  fresh-water knockouts and [Aqueous-Henry-IG](aqueous-henry-status.md) for molecular gas
   solubility in dilute water. [KCl-Brine](kcl-brine-status.md) evaluates
   component-resolved aqueous KCl streams on a bounded homogeneous TP/PH
   branch with a caloric reference shared by dry KCl.
+  [Reactive MEA — Experimental](aqueous-amine-status.md#reactive-mea-flowsheet-selection)
+  supplies bounded single- and two-phase states using electrolyte NRTL
+  for the liquid and ideal-gas properties for the vapor.
+  [Pure-Refrigerant](refrigerants-status.md) uses the pure Helmholtz
+  terms for R744 or R717 with each fluid's original gas constant and
+  caloric datum for saturation and TP, PH and PS calculations.
   Cubic and NRTL-IG also provide the three-phase `vlle_tp`/`vlle_ph`
   operations; the others return `UnsupportedCapability`. The cubic packages also accept characterised petroleum
   pseudo-components (#229). Each retains model, interaction, data and caloric-reference

@@ -2,7 +2,9 @@
 
 The independent Julia comparison is part of the standard PR/PR-BM correctness
 checks. It supplements the existing teqp/Cantera references, thermodynamic
-identities and solver robustness tests.
+identities and solver robustness tests. It also regenerates and checks the
+separate SRK-1972 fixture. The matching conventions and checked pure and
+mixture states are recorded in [cubic property coverage](../docs/cubic-property-coverage.md#srk-numerical-verification).
 
 ## Run and CI behavior
 

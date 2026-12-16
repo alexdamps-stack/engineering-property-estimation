@@ -4,6 +4,10 @@ Status: November 24, 2026; desktop package switching updated November 29, 2026 (
 [property-model requirements](property-model-requirements.md) for a
 pseudo-component capability of the cubic packages (PR, PR-BM, SRK).
 
+The [Big Hill Sweet assay benchmark](petroleum-assay-priority-5.md) covers
+direct characterization from measured cut mass yields, specific gravities
+and molar masses, and exercises the resulting feed in a petroleum column.
+
 ## What is implemented
 
 | Layer | Content |

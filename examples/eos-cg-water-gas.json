@@ -1,0 +1,10 @@
+{
+  "id": "jensen-hp-fg-prescribed-compressor-feed",
+  "model": "EOS-CG-2021-Water",
+  "calculation": "homogeneous",
+  "root": "vapor",
+  "components": ["carbon-dioxide", "water"],
+  "mole_fractions": [0.971307, 0.028693],
+  "temperature_K": 303.15,
+  "pressure_Pa": 150000
+}

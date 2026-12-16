@@ -1,6 +1,6 @@
 //! Finite NRTL tangent-plane trials of a liquid (liquid–liquid split check).
 
-use thermo_models::ActivityModel;
+use thermo_models::{ActivityModel, NrtlModel};
 use thermo_types::{CalculationError as Error, Temperature};
 
 use super::{ActivityOptions, LiquidStability, LiquidStabilityTrial, active};
@@ -14,8 +14,16 @@ pub fn liquid_stability(
     x: &[f64],
     options: ActivityOptions,
 ) -> Result<LiquidStability, Error> {
+    nrtl_liquid_stability(model.nrtl(), temperature, x, options)
+}
+
+pub(super) fn nrtl_liquid_stability(
+    nrtl: &NrtlModel,
+    temperature: Temperature,
+    x: &[f64],
+    options: ActivityOptions,
+) -> Result<LiquidStability, Error> {
     options.validate()?;
-    let nrtl = model.nrtl();
     let ex = nrtl.excess_at(temperature, x)?;
     let act = active(x);
     let n = x.len();

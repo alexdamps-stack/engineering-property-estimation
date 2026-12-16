@@ -17,7 +17,7 @@ The numerical bounds are 298.15 K, 100,000 Pa liquid pressure, positive water an
 
 The reference-point chemistry uses the molal infinite-dilution standard in water for ions, CO₂ and MEA, with pure liquid water as solvent standard. The dataset uses the Sadegh extended UNIQUAC standard-state values, including fitted MEA values, independently of the model's mole-fraction coordinates. It converts the tabulated kJ/mol to J/mol and derives `ln K = −ΔG°/(RT)` for product-positive stoichiometry. Reaction enthalpy uses the corresponding `ΣνH°`. The molecular phase-transfer data use `ln(f_liquid/p°) = ln(a_liquid) + (G°_liquid − G°_gas)/(RT)`. For CO₂ the scale multiplies molality-standard activity, and only the molecular aqueous CO₂ activity enters this expression. The transfer enthalpy is `H°_liquid − H°_gas`. These quantities share the source's standard-state reference at one point. The package still needs temperature-dependent standards, excess and sensible enthalpy, phase transfer over T and p, and a vapor fugacity model. The checked-in species formulas follow the balanced source reactions and the NIST MEA formula. An independent reproduction using the accompanying Reaktoro files should resolve the MEA, MEAH⁺ and carbamate hydrogen counts in that YAML against these formulas before using its output as a fixture. [Sadegh thesis, §§3.5–3.6 and 5.2, Tables 5-7 and 5-13](https://www.cere.dtu.dk/-/media/centre/cere/publications/phd-thesis/2013/negar_sadegh_2013.pdf#page=93) · [Smith et al. on the molal reference and exact activity conversion](https://doi.org/10.1002/cjce.70438) · [Pinned supplementary YAML for external reproduction](https://github.com/Smith-Research-Group/Gibbs_Energy_Minimization_Thermodynamics-SI/blob/556652c71acb2a293e44c65137b7e0e1ce2a5784/eUNIQUAC.Sadegh.yaml) · [NIST Chemistry WebBook for MEA](https://webbook.nist.gov/cgi/cbook.cgi?ID=141-43-5&Units=SI)
 
-The schema records the activity formulation, separate versioned interaction, volatility, vapor and caloric assets, and an optional qualified package envelope. The shipped extract marks all four phase assets and the qualified envelope as absent. Requests for the assets return `MissingParameter`, bounds violations return `OutsideValidityDomain`, and unsupported feed or molecular transfer requests return `UnsupportedCapability`. The activity provider is mandatory. The project package registry has no aqueous amine choice while TP and PH are pending.
+The schema records the activity formulation, separate versioned interaction, volatility, vapor and caloric assets, and an optional qualified package envelope. The shipped Sadegh extract marks all four phase assets and the qualified envelope as absent. Requests for the assets return `MissingParameter`, bounds violations return `OutsideValidityDomain`, and unsupported feed or molecular transfer requests return `UnsupportedCapability`. The activity provider is mandatory. The project registry offers the [experimental pressure screen](mea-pressure-estimate.md) and the separate [reduced reactive MEA package](#reactive-mea-flowsheet-selection).
 
 ## Evidence and gaps
 
@@ -37,7 +37,211 @@ Comparison status depends on the parameterization. Reserve independent runs by l
 
 ## Remaining numerical and integration gates
 
+### First MEA process benchmark
+
+Use the measured Mongstad CHP case C3-4 for the first 30 wt% loaded MEA
+comparison. The loaded lean solvent is reported as 31 wt% MEA on a CO₂-free
+basis. The gas supply is 59,430 Sm³/h at 29.8 °C and 0.01 barg, reported on a
+15 °C and 101.3 kPa standard-volume basis. Its CO₂ content is 3.7 mol% dry,
+or about 3.56 mol% wet after accounting for the reported water. The measured
+lean feed is 57,434 kg/h at 37.0 °C. For a separate stripper replay, use the
+60,775 kg/h rich feed at 110.7 °C and the 0.91 barg stripper top pressure.
+Assuming 101.3 kPa ambient gives approximately 102.3 kPa absolute at the gas
+supply and 192.3 kPa absolute at the stripper top. Test-day ambient pressure
+is unavailable in the published case.
+[Faramarzi et al., Appendix C, Table 12](https://gassnova.no/app/uploads/sites/5/2022/04/03-TCM-Verified-Baseline-Results.pdf#page=43)
+
+| Published KPI | C3-4 target |
+|---|---:|
+| CO₂ capture from product flow | 83.4% |
+| CO₂ removal by gas balance | 83.7% |
+| Lean and rich CO₂ loading | 0.20 and 0.48 mol/mol MEA |
+| Reboiler duty | 3,323.06 kW |
+| Specific reboiler duty on product CO₂ | 3.62 GJ/t |
+
+Using the printed gas rates gives 99.67% carbon closure between the measured
+product and gas-side removal. The rounded liquid flow, composition and
+loadings imply 3,476 kg/h solvent-side uptake, 4.76% above the gas-side
+3,318 kg/h removal. An independent IF97 estimate from the reported steam
+and condensate conditions gives 3,321.74 kW. These reconstructed values
+check the feed and measurement bases. Keep the published discrepancies
+when assessing model predictions. With duty prescribed, compare the
+calculated stripper loading and product. For an independent duty comparison,
+specify the desired regeneration and condenser boundary instead.
+[Faramarzi et al., §§5–6 and Appendix C](https://gassnova.no/app/uploads/sites/5/2022/04/03-TCM-Verified-Baseline-Results.pdf#page=38)
+
+Jensen's PhD thesis Paper 1 uses 35 wt% MEA with biogas and specifies 98%
+capture. It supplies a subsequent flowsheet comparison at a different feed
+basis. C3-4 is the initial measured target for the 30 wt% package. The packed
+equipment comparison also depends on mass transfer and heat integration.
+[Jensen, Paper 1 Table 1](https://backend.orbit.dtu.dk/ws/portalfiles/portal/340739254/1-s2.0-S2772656823000581-main.pdf#page=4)
+
+Run the reduced eNRTL stage comparison with
+`cargo run --release --locked -p thermo-solvers --example mongstad_mea_stage`.
+The 37 °C isothermal absorber stage gives 82.25% gas-side CO₂ removal and
+0.4639 mol/mol rich loading, compared with 83.7% and 0.48 mol/mol measured.
+This uses 31 wt% unloaded MEA and treats N₂ and O₂ as insoluble.
+An independent stripper energy balance uses measured product CO₂, water
+content, reflux and stream temperatures as inputs. With the liquid
+inventories closed on that basis it calculates 0.2104 mol/mol lean loading
+and 3.131 MW heat input, 5.8% below the measured 3.323 MW. This comparison
+checks the enthalpy model with fixed separation. It includes the reflux
+and overhead sensible and latent heats and assumes negligible MEA carryover.
+For the resulting lean liquid, the calculated volatile fugacities sum to
+193.85 kPa at the sump temperature and 222.89 kPa at the reported reboiler
+solution temperature. The two measured temperatures represent different
+process locations. The source supplies a 192.3 kPa estimated absolute
+overhead pressure.
+At 121 °C and the published top pressure, a single equilibrium flash of
+the rich feed gives 0.2385 mol/mol liquid loading and 2,983 kg/h vapor CO₂.
+Its calculated heat input from the inlet equilibrium state is 7.29 MW.
+Specifying the measured 3.323 MW heat input instead gives 117.87 °C,
+0.2907 mol/mol liquid loading and 2,328 kg/h vapor CO₂.
+That flash lacks the packed stripper's countercurrent vapor and reflux,
+which limits comparison with the measured 3.32 MW reboiler duty. A
+two-stage trial at the measured column temperatures and common top
+pressure failed to close its vapor recycle. The stage test checks component
+closure and the TP-to-PH round trip. Akula's
+doctoral dissertation uses the same measured case in Tables 47–48.
+[Native stage model](mixed-enrtl-status.md#reduced-mea-capture-screening-model) ·
+[Akula dissertation](https://researchrepository.wvu.edu/etd/11370/)
+
+### Temperature-specified shortcut across two pilot plants
+
+Run `cargo run --release --locked -p thermo-solvers --example mea_pilot_shortcut`.
+The comparison uses Mongstad C3-4 and the 30 wt% MEA campaign at Lysekil from
+Biermann's PhD thesis, Paper II. Lysekil A-004f is the base-case run with both
+measured loadings. C-001a is a lower solvent circulation run from the
+capture-rate series. The latter reports capture and duty but omits loadings.
+Use the individual run's measured loaded MEA mass fraction. In Lysekil it
+varies during the nominal 30 wt% campaign. The reported Lysekil duty is
+corrected for heat losses. The Lysekil gas volume is interpreted at 0 °C
+and 101.325 kPa, consistent with the design-run flow conversion in Paper
+II, Table 6, and the reported CO₂ product rate and capture on the two
+runs. Ambient pressure is assumed to be 101.325 kPa for the
+Lysekil gauge conversions.
+[Biermann thesis, §6.1.2 and Paper II](https://research.chalmers.se/publication/531680/file/531680_Fulltext.pdf) ·
+[Paper II, §2.3](https://doi.org/10.1021/acs.iecr.2c02205) ·
+[Supporting information, Tables S.3–S.4](https://acs.figshare.com/articles/journal_contribution/21133109)
+
+The shortcut estimates lean loading at the stripper pressure from the
+bubble condition at the measured hot lean temperature. It uses the sump
+outlet stream at Mongstad and the reboiler reading at Lysekil. Two
+countercurrent equilibrium stages use either the measured lean inlet and
+rich outlet liquid temperatures or the means of the measured temperatures
+in the upper and lower halves of the packing (`--packing-temperatures`).
+Liquid and vapor transfers are iterated until the streams agree.
+The combined absorber component balance must close to relative `1e-8`.
+The regenerator releases the CO₂ removed in the absorber. It uses the
+rich liquid's water activity at the measured overhead temperature to
+estimate stripping steam, then condenses
+part of that steam at the measured condenser outlet temperature. The
+enthalpy balance predicts reboiler duty. The regenerator uses negligible
+MEA in the overhead. Water and MEA can be added to reconcile the
+regenerator outlet with the specified lean circulation. The temperature
+boundaries include the effect of the plant's heat recovery, with the
+measured rich stripper feed temperature as an input. The absorber
+represents the noncondensable carrier gas with insoluble nitrogen.
+
+The calculation uses the same reduced eNRTL parameters in both plants.
+Capture, lean and rich loadings, reflux and duty are outputs. The
+temperature-specified runs give the following comparisons.
+
+| Pilot case | CO₂ capture, calculated / measured | Reboiler duty, calculated / measured (kW) | Specific duty, calculated / measured (MJ/kg CO₂) |
+|---|---:|---:|---:|
+| Mongstad C3-4 | 98.28% / 83.7% | 3236.55 / 3323.06 | 3.009 / 3.62 |
+| Lysekil A-004f | 90.23% / 88.6% | 122.70 / 119.60 | 3.751 / 3.76 |
+| Lysekil C-001a | 66.05% / 61.1% | 85.60 / 81.90 | 3.364 / 3.41 |
+
+With the inlet and outlet temperatures, the Lysekil heat-load estimates
+are within 5% of both measurements. Mongstad's specific duty differs by
+17% because of the capture error even though its reboiler load is close.
+The predicted lean and rich loadings are 0.1924 and 0.5044 at Mongstad,
+compared with 0.20 and 0.48. They are 0.1899 and 0.5236 at Lysekil A-004f,
+compared with 0.17 and 0.51. The maximum relative absorber component
+residual across the three runs is `1.5e-9`.
+
+Using mean packing temperatures changes the three capture estimates to
+95.82%, 77.20% and 57.77%, respectively. This improves the low-circulation
+Lysekil comparison and underpredicts the Lysekil base case by 11.4
+percentage points. The sensitivity is principally in absorber capture.
+The regenerator balance can be used with either a specified reflux or
+an estimate from the overhead water fugacity. Interpreting the capture
+number as a packed-column prediction requires a separate gas–liquid
+transfer model and absorber validation. Biermann and coauthors assessed
+packing and transfer assumptions against measured temperature profiles
+in their rate-based Aspen model because the pilot packing specification
+was confidential. [Paper II, §3.2.2](https://doi.org/10.1021/acs.iecr.2c02205)
+
+For a separate Mongstad operating-point comparison, use one absorber
+stage at 37.0 °C and the measured reflux of 1,227 kg/h. With lean loading
+still estimated by the bubble condition, the predicted capture is 84.36%
+and the predicted reboiler load is 3,176.96 kW, or 3.441 MJ/kg CO₂. This
+equipment simplification was selected after comparing the stage variants
+and has been checked at C3-4. The Lysekil results use the same liquid
+thermodynamics with two stages and calculated reflux. These comparisons
+support using the equilibrium and caloric model for benchmark studies
+with explicit equipment assumptions.
+
+The operating-point benchmark accuracy is accepted for these studies.
+Across the three selected comparisons, the largest reboiler duty
+deviation is 4.52% relative and the largest capture deviation is 4.95
+percentage points. These are observed deviations for the specified
+equipment assumptions. Capture at the lower-circulation Lysekil point
+differs by 8.1% relative. The benchmark acceptance applies to known
+operating points with these inputs and equipment assumptions.
+
+### Broader package qualification
+
 1. Choose a matched liquid/vapor formulation and license-clear versioned dataset. A faithful Zhang reproduction requires mixed-solvent multielectrolyte eNRTL, its standard-state conversion and full interactions, and PC-SAFT vapor. An alternative source candidate is Akula et al. with modified symmetric eNRTL, simplified chemistry, a separate Henry mixing rule and analytical excess enthalpy. Its values and fitting set belong together. Match the method, parameterization and standard states before comparing or implementing mixing and reaction calorics. [Akula et al. and supporting appendices A–E](https://doi.org/10.1002/aic.17935)
 2. Verify activity derivatives, Gibbs–Duhem, enthalpy from the same potential, neutral gas and solvent standard states across phase transfer, and a full apparent-to-true inventory map. Extend TP with phase stability and a shared closed-reactive liquid solver inside the flash. Extend PH over the qualified T interval and a common phase enthalpy reference. Finish non-amine checks and held-out MEA VLE, calorimetry and speciation with tolerances fixed before comparison.
 3. Qualify stage and flowsheet/component closure to relative `1e-8` and scaled energy closure to `2e-9`. Confirm TP-to-PH consistency and project round trips before exposing the new package in the CLI and desktop selectors. [Property model requirements](property-model-requirements.md)
 4. Run hosted `Rust CI` on Windows and Ubuntu, with formatting, workspace Clippy/tests and documentation. Run its `Independent Clapeyron numerical check` with Julia 1.11.7. That standard check runs existing reference suites and invokes Rust test builds. It does not provide an MEA experimental benchmark. [CI workflow](../.github/workflows/ci.yml) · [Clapeyron workflow](../.github/workflows/clapeyron.yml)
+
+### Reactive MEA flowsheet selection
+
+Select **Reactive MEA — Experimental** for a project with water,
+monoethanolamine, carbon dioxide, nitrogen and oxygen. The project saves
+this choice as `Reactive-MEA` and stores apparent mole fractions in the
+project's component order. The existing `Amine` selection identifies the
+original standalone partial-pressure screen.
+
+The package uses electrolyte NRTL and chemical speciation in the liquid
+and an ideal gas for the vapor. Nitrogen and oxygen stay in the vapor.
+Both phases use the same caloric datum and are coupled by molecular
+fugacities and apparent component balances in a flash. Aspen Plus uses
+the same phase separation of responsibilities in its ELECNRTL
+method, with Redlich–Kwong for the vapor phase.
+[Aspen Plus electrolyte modeling guide](https://sites.chemengr.ucsb.edu/~ceweb/courses/che184b/aspenplus/GettingStartedElectrolytes.pdf#page=29)
+
+A pressure term in the liquid Gibbs energy supplies the liquid density
+and its consistent contributions to fugacity and calorics.
+[Liquid density fit and verification](../data/source-extracts/reactive-mea-volume-v1.md)
+
+The package operates at 7–210 kPa absolute. Homogeneous vapor properties
+span 283.15–403.15 K. Flash states with MEA use 303.15–403.15 K. The liquid
+is restricted to 20–40 wt% unloaded MEA and 0–0.60 mol CO₂ per mol MEA.
+These composition limits apply to the liquid phase. Amine-free water
+condensation, PS flash, saturation-point calculations and transport
+properties are outside the package scope.
+
+Open the [lean solvent valve example](../examples/reactive-mea-valve.flowsheet.json)
+in the simulator and solve it with F5. It exercises feed TP and outlet PH
+on the apparent solvent basis. The [homogeneous liquid](../examples/reactive-mea-liquid.json)
+and [wet-flue-gas flash](../examples/reactive-mea-flue-gas-tp.json) also run
+through `thermo-cli`. Use `root: liquid` or `root: vapor` for a homogeneous
+evaluation at a specified phase composition. A homogeneous evaluation
+does not establish phase stability. TP and PH select the phases together.
+
+The flowsheet registration tests save, reload and solve the lean-solvent
+valve case with component and energy closure. At the measured Mongstad
+C3-4 absorber feed and operating point, the package's equilibrium stage
+removes 82.85% of the gas-side CO₂, versus 83.7% measured. The plant KPI
+comparisons above use measured temperatures and solvent circulation.
+The independent Moioli check of the underlying reduced chemistry met its
+CO₂ pressure budget on 8 of 19 points. At 398.25 K and 192.3 kPa, closed
+flashes of the pilot rich and lean feeds exceed the liquid concentration
+limit through evaporation. The specified lean liquid remains available
+through homogeneous evaluation.
+Packed-column capture prediction from geometry remains a separate
+capability under [#288](https://github.com/alexdamps-stack/engineering-property-estimation/issues/288).

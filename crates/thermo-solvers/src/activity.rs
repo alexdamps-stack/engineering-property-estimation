@@ -11,11 +11,13 @@
 //! This module holds the shared options, result types and helpers.
 
 mod flash;
+mod nrtl_pr;
 mod ph;
 mod saturation;
 mod stability;
 
 pub use flash::activity_tp_flash;
+pub use nrtl_pr::{NrtlPrTpFlash, nrtl_pr_bubble_pressure, nrtl_pr_tp_flash};
 pub use ph::{
     activity_ph_flash, activity_ph_flash_from, activity_ps_flash, activity_ps_flash_from,
 };

@@ -4,9 +4,12 @@ use thermo_data::enrtl::mixed::{
 };
 use thermo_models::MixedEnrtlModel;
 use thermo_solvers::speciation::{
-    MeaEquilibriumConstants, REDUCED_MEA_SPECIES_IDS, ReducedMeaEnrtl,
+    MeaEquilibriumConstants, MeaLiquidStandards, MeaVolatilityStandard, REDUCED_MEA_SPECIES_IDS,
+    ReducedMeaEnrtl,
 };
-use thermo_types::{CalculationError, ComponentId, DataMetadata, Pressure, Temperature};
+use thermo_types::{
+    CalculationError, ComponentId, DataMetadata, MOLAR_GAS_CONSTANT, Pressure, Temperature,
+};
 
 const ORDER: [usize; 6] = [3, 5, 1, 4, 0, 2];
 const WATER_MOLAR_MASS: f64 = 0.01802;
@@ -113,6 +116,76 @@ fn near(actual: f64, expected: f64, tolerance: f64) {
         (actual - expected).abs() <= tolerance,
         "actual={actual:.15e}, expected={expected:.15e}, tolerance={tolerance:.1e}"
     );
+}
+
+#[test]
+fn liquid_fugacity_and_enthalpy_follow_the_equilibrated_gibbs_energy() {
+    let model = test_model();
+    let adapter = ReducedMeaEnrtl::new(&model).unwrap();
+    let feed = [8.0, 1.0, 0.4];
+    let equilibrium = constants_for_moles(&model, [7.95, 0.55, 0.15, 0.25, 0.20, 0.05]);
+    let t = equilibrium.temperature.value();
+    let p = equilibrium.pressure.value();
+    let standards = MeaLiquidStandards {
+        volatility_data: equilibrium.reaction_data.clone(),
+        equilibrium,
+        d_ln_k_dt: [-0.015, -0.02],
+        volatility: [(1.2e4_f64, 0.045), (250.0, 0.065), (3.0e8, 0.014)].map(
+            |(fugacity, slope)| MeaVolatilityStandard {
+                ln_standard_fugacity_pa: fugacity.ln(),
+                d_ln_standard_fugacity_dt: slope,
+            },
+        ),
+    };
+    let at_offset = |dt| {
+        let mut shifted = standards.clone();
+        shifted.equilibrium.temperature = Temperature::new(t + dt).unwrap();
+        for (k, slope) in shifted
+            .equilibrium
+            .native_ln_k
+            .iter_mut()
+            .zip(shifted.d_ln_k_dt)
+        {
+            *k += slope * dt;
+        }
+        for standard in &mut shifted.volatility {
+            standard.ln_standard_fugacity_pa += standard.d_ln_standard_fugacity_dt * dt;
+        }
+        adapter
+            .liquid_phase(feed, &shifted)
+            .unwrap()
+            .gibbs_departure_j_mol_apparent
+            / (t + dt)
+    };
+    let phase = adapter.liquid_phase(feed, &standards).unwrap();
+    let step = 0.001;
+    let differentiated_enthalpy = -t.powi(2) * (at_offset(step) - at_offset(-step)) / (2.0 * step);
+    near(
+        phase.enthalpy_departure_j_mol_apparent,
+        differentiated_enthalpy,
+        2e-5,
+    );
+    let extensive_departure = |component: usize, delta| {
+        let mut perturbed = feed;
+        perturbed[component] += delta;
+        adapter
+            .liquid_phase(perturbed, &standards)
+            .unwrap()
+            .gibbs_departure_j_mol_apparent
+            * perturbed.iter().sum::<f64>()
+    };
+    for (index, &amount) in feed.iter().enumerate() {
+        let step = 1e-5;
+        let derivative =
+            (extensive_departure(index, step) - extensive_departure(index, -step)) / (2.0 * step);
+        let ideal_fugacity = p * amount / feed.iter().sum::<f64>();
+        let calculated =
+            MOLAR_GAS_CONSTANT * t * (phase.ln_fugacity_pa[index].unwrap() - ideal_fugacity.ln());
+        near(calculated, derivative, 1e-4);
+    }
+    let unloaded = adapter.liquid_phase([8.0, 1.0, 0.0], &standards).unwrap();
+    assert_eq!(unloaded.ln_fugacity_pa[2], None);
+    assert!(unloaded.enthalpy_departure_j_mol_apparent.is_finite());
 }
 
 #[test]

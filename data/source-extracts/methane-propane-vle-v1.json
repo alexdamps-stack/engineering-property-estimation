@@ -1,0 +1,232 @@
+{
+  "schema": "methane-propane-vle-source-v1",
+  "citation": "May et al., J. Chem. Eng. Data 60 (2015) 3606-3620, DOI 10.1021/acs.jced.5b00610",
+  "archive": "ThermoML/Data Archive, DOI 10.18434/mds2-2422, National Institute of Standards and Technology",
+  "source_url": "https://trc.nist.gov/ThermoML/10.1021/acs.jced.5b00610.json",
+  "source_sha256": "77630e90db70bb6aabfdfa520f61f14cee5076ece0265754140a25f771659662",
+  "source_license": "https://www.nist.gov/open/license",
+  "extraction": "PureOrMixtureData 3 and 4 joined by matching row, T and liquid methane mole fraction. Pressure kPa converted to Pa. Property uncertainties are expanded (95% confidence); no full tie-line covariance supplied.",
+  "components": [
+    "methane",
+    "propane"
+  ],
+  "calibration_rows": [
+    6,
+    7,
+    8,
+    15,
+    16,
+    17,
+    18,
+    19
+  ],
+  "rows": [
+    {
+      "row": 1,
+      "temperature_K": 283.38,
+      "pressure_Pa": 7630000,
+      "liquid_methane_mole_fraction": 0.4586,
+      "vapor_propane_mole_fraction": 0.2045,
+      "pressure_expanded_uncertainty_Pa": 54000,
+      "vapor_propane_expanded_uncertainty": 0.0046
+    },
+    {
+      "row": 2,
+      "temperature_K": 273.48,
+      "pressure_Pa": 7102000,
+      "liquid_methane_mole_fraction": 0.4589,
+      "vapor_propane_mole_fraction": 0.1614,
+      "pressure_expanded_uncertainty_Pa": 53000,
+      "vapor_propane_expanded_uncertainty": 0.0045
+    },
+    {
+      "row": 3,
+      "temperature_K": 263.51,
+      "pressure_Pa": 6597000,
+      "liquid_methane_mole_fraction": 0.4623,
+      "vapor_propane_mole_fraction": 0.1197,
+      "pressure_expanded_uncertainty_Pa": 48000,
+      "vapor_propane_expanded_uncertainty": 0.0055
+    },
+    {
+      "row": 4,
+      "temperature_K": 263.56,
+      "pressure_Pa": 6560000,
+      "liquid_methane_mole_fraction": 0.4601,
+      "vapor_propane_mole_fraction": 0.1174,
+      "pressure_expanded_uncertainty_Pa": 51000,
+      "vapor_propane_expanded_uncertainty": 0.0076
+    },
+    {
+      "row": 5,
+      "temperature_K": 253.59,
+      "pressure_Pa": 6100000,
+      "liquid_methane_mole_fraction": 0.4708,
+      "vapor_propane_mole_fraction": 0.0947,
+      "pressure_expanded_uncertainty_Pa": 53000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 6,
+      "temperature_K": 243.61,
+      "pressure_Pa": 5611000,
+      "liquid_methane_mole_fraction": 0.4857,
+      "vapor_propane_mole_fraction": 0.0715,
+      "pressure_expanded_uncertainty_Pa": 58000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 7,
+      "temperature_K": 243.64,
+      "pressure_Pa": 5635000,
+      "liquid_methane_mole_fraction": 0.4907,
+      "vapor_propane_mole_fraction": 0.0719,
+      "pressure_expanded_uncertainty_Pa": 48000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 8,
+      "temperature_K": 243.62,
+      "pressure_Pa": 5544000,
+      "liquid_methane_mole_fraction": 0.4832,
+      "vapor_propane_mole_fraction": 0.0715,
+      "pressure_expanded_uncertainty_Pa": 65000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 9,
+      "temperature_K": 233.67,
+      "pressure_Pa": 5119000,
+      "liquid_methane_mole_fraction": 0.5077,
+      "vapor_propane_mole_fraction": 0.0518,
+      "pressure_expanded_uncertainty_Pa": 52000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 10,
+      "temperature_K": 233.61,
+      "pressure_Pa": 5077000,
+      "liquid_methane_mole_fraction": 0.5037,
+      "vapor_propane_mole_fraction": 0.052,
+      "pressure_expanded_uncertainty_Pa": 62000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 11,
+      "temperature_K": 223.54,
+      "pressure_Pa": 4622000,
+      "liquid_methane_mole_fraction": 0.5333,
+      "vapor_propane_mole_fraction": 0.0368,
+      "pressure_expanded_uncertainty_Pa": 50000,
+      "vapor_propane_expanded_uncertainty": 0.004
+    },
+    {
+      "row": 12,
+      "temperature_K": 223.36,
+      "pressure_Pa": 4628000,
+      "liquid_methane_mole_fraction": 0.5331,
+      "vapor_propane_mole_fraction": 0.0366,
+      "pressure_expanded_uncertainty_Pa": 55000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 13,
+      "temperature_K": 213.38,
+      "pressure_Pa": 4108000,
+      "liquid_methane_mole_fraction": 0.5614,
+      "vapor_propane_mole_fraction": 0.0245,
+      "pressure_expanded_uncertainty_Pa": 50000,
+      "vapor_propane_expanded_uncertainty": 0.004
+    },
+    {
+      "row": 14,
+      "temperature_K": 203.4,
+      "pressure_Pa": 3576000,
+      "liquid_methane_mole_fraction": 0.5952,
+      "vapor_propane_mole_fraction": 0.0162,
+      "pressure_expanded_uncertainty_Pa": 44000,
+      "vapor_propane_expanded_uncertainty": 0.0049
+    },
+    {
+      "row": 15,
+      "temperature_K": 243.62,
+      "pressure_Pa": 891000,
+      "liquid_methane_mole_fraction": 0.071,
+      "vapor_propane_mole_fraction": 0.2076,
+      "pressure_expanded_uncertainty_Pa": 4166000,
+      "vapor_propane_expanded_uncertainty": 0.2076
+    },
+    {
+      "row": 16,
+      "temperature_K": 243.62,
+      "pressure_Pa": 3909000,
+      "liquid_methane_mole_fraction": 0.3442,
+      "vapor_propane_mole_fraction": 0.0743,
+      "pressure_expanded_uncertainty_Pa": 46000,
+      "vapor_propane_expanded_uncertainty": 0.0042
+    },
+    {
+      "row": 17,
+      "temperature_K": 243.63,
+      "pressure_Pa": 5500000,
+      "liquid_methane_mole_fraction": 0.4788,
+      "vapor_propane_mole_fraction": 0.0704,
+      "pressure_expanded_uncertainty_Pa": 46000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 18,
+      "temperature_K": 243.61,
+      "pressure_Pa": 5544000,
+      "liquid_methane_mole_fraction": 0.4764,
+      "vapor_propane_mole_fraction": 0.0734,
+      "pressure_expanded_uncertainty_Pa": 72000,
+      "vapor_propane_expanded_uncertainty": 0.0056
+    },
+    {
+      "row": 19,
+      "temperature_K": 243.62,
+      "pressure_Pa": 6402000,
+      "liquid_methane_mole_fraction": 0.5565,
+      "vapor_propane_mole_fraction": 0.0726,
+      "pressure_expanded_uncertainty_Pa": 51000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 20,
+      "temperature_K": 243.63,
+      "pressure_Pa": 6989000,
+      "liquid_methane_mole_fraction": 0.6082,
+      "vapor_propane_mole_fraction": 0.0768,
+      "pressure_expanded_uncertainty_Pa": 61000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 21,
+      "temperature_K": 243.62,
+      "pressure_Pa": 7530000,
+      "liquid_methane_mole_fraction": 0.6572,
+      "vapor_propane_mole_fraction": 0.0779,
+      "pressure_expanded_uncertainty_Pa": 56000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 22,
+      "temperature_K": 243.62,
+      "pressure_Pa": 7943000,
+      "liquid_methane_mole_fraction": 0.6961,
+      "vapor_propane_mole_fraction": 0.0855,
+      "pressure_expanded_uncertainty_Pa": 58000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    },
+    {
+      "row": 23,
+      "temperature_K": 243.62,
+      "pressure_Pa": 8320000,
+      "liquid_methane_mole_fraction": 0.7381,
+      "vapor_propane_mole_fraction": 0.093,
+      "pressure_expanded_uncertainty_Pa": 60000,
+      "vapor_propane_expanded_uncertainty": 0.0041
+    }
+  ]
+}

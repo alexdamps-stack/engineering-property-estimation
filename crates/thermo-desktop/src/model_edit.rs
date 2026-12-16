@@ -300,6 +300,7 @@ impl ModelChange {
 pub(crate) fn embedded_interactions(choice: PackageChoice) -> Option<&'static str> {
     match choice {
         PackageChoice::Gerg2008 => Some("Embedded NIST AGA8 GERG2008 2.01 data"),
+        PackageChoice::Refrigerant => Some("Span–Wagner CO₂ or Gao et al. NH₃ pure-fluid data"),
         PackageChoice::EosCg2021 => {
             Some("Embedded EOS-CG-2021 pure-fluid and binary coefficients (Neumann et al., 2023)")
         }
@@ -310,6 +311,8 @@ pub(crate) fn embedded_interactions(choice: PackageChoice) -> Option<&'static st
         PackageChoice::Amine => {
             Some("CCSI Aspen Plus numerical rows and approximate AspenTech HYSYS curve reads")
         }
+        PackageChoice::ReactiveMea => Some("Reduced electrolyte NRTL chemistry and ideal vapor"),
+        PackageChoice::EosCg2021Water => Some("EOS-CG-2021 CO₂/H₂O and dilute aqueous standards"),
         PackageChoice::KclBrine => Some("Embedded KCl/water solubility, calorimetry and density"),
         _ => None,
     }

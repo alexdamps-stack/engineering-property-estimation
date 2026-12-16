@@ -2,7 +2,9 @@ use thermo_data::aqueous::AqueousSystem;
 use thermo_data::aqueous::reactive_co2_water::{
     PRESSURE_PA, TEMPERATURE_RANGE_K, assemble_co2_water_at, reaction_enthalpy_j_per_mol,
 };
-use thermo_data::{ComponentDatabase, LiquidDatabase, REFERENCE_TEMPERATURE};
+use thermo_data::{
+    ComponentDatabase, IdealGasProperties, LiquidDatabase, REFERENCE_TEMPERATURE, VaporPressure,
+};
 use thermo_types::{CalculationError, InputError, MOLAR_GAS_CONSTANT as R, Pressure, Temperature};
 
 use super::{
@@ -11,6 +13,9 @@ use super::{
     vapor_only, with_liquid,
 };
 use crate::speciation::{AqueousActivities, AqueousSpeciation, speciate_aqueous};
+
+mod phase_properties;
+pub use phase_properties::{ReactiveCo2WaterPhaseProperties, ReactiveCo2WaterPhaseStates};
 
 const CO2_SOLUBILITY_SLOPE_K: f64 = 2300.0;
 const ENTHALPY_TOLERANCE_J_PER_MOL: f64 = 1e-8;
@@ -177,17 +182,30 @@ fn thermal_pressure(pressure_pa: f64) -> Result<Pressure, CalculationError> {
 }
 
 struct LiquidTransfer {
-    water_saturation_pa: f64,
+    water_saturation: VaporPressure,
     co2_solubility_mol_per_kg_pa: f64,
 }
 
 impl LiquidTransfer {
+    fn at(temperature: Temperature) -> Result<Self, CalculationError> {
+        let water_saturation = LiquidDatabase::embedded()?
+            .pure("water")?
+            .vapor_pressure(temperature)?;
+        Ok(Self {
+            water_saturation,
+            co2_solubility_mol_per_kg_pa: CO2_HENRY_MOL_PER_KG_PA
+                * (CO2_SOLUBILITY_SLOPE_K
+                    * (1.0 / temperature.value() - 1.0 / REFERENCE_TEMPERATURE))
+                    .exp(),
+        })
+    }
+
     fn partial_pressures(
         &self,
         state: &AqueousSpeciation<'_>,
     ) -> Result<[f64; 2], CalculationError> {
         Ok([
-            self.water_saturation_pa * state.ln_activities[state.system.water_index()].exp(),
+            self.water_saturation.pressure * state.ln_activities[state.system.water_index()].exp(),
             ln_activity(state, CO2_SPECIES)?.exp() / self.co2_solubility_mol_per_kg_pa,
         ])
     }
@@ -215,7 +233,7 @@ impl LiquidTransfer {
                 "reactive CO₂–water saturation exceeds the liquid molality limit".into(),
             ));
         }
-        let mut lower_water_pressure = self.water_saturation_pa
+        let mut lower_water_pressure = self.water_saturation.pressure
             * speciate_thermal(&pure, temperature, pressure)?.ln_activities[pure.water_index()]
                 .exp();
         let mut lower_residual = lower_water_pressure - pressure.value();
@@ -324,9 +342,12 @@ fn speciate_thermal(
 
 fn liquid_enthalpy_j(
     state: &AqueousSpeciation<'_>,
-    water_h: f64,
-    co2_h: f64,
+    transfer: &LiquidTransfer,
+    [water_ig, co2_ig]: [IdealGasProperties; 2],
 ) -> Result<f64, CalculationError> {
+    let t = state.temperature.value();
+    let water_h = water_ig.enthalpy - R * t * t * transfer.water_saturation.d_ln_pressure_dt;
+    let co2_h = co2_ig.enthalpy - R * CO2_SOLUBILITY_SLOPE_K;
     let reaction_h = |id| reaction_enthalpy_j_per_mol(id, state.temperature);
     // With h(H⁺) = 0, the catalog reactions give:
     // H₂O → H⁺ + OH⁻
@@ -360,6 +381,14 @@ fn liquid_enthalpy_j(
         .sum()
 }
 
+fn ideal_gas(temperature: Temperature) -> Result<[IdealGasProperties; 2], CalculationError> {
+    let components = ComponentDatabase::embedded()?;
+    Ok([
+        components.get("water")?.ideal_gas(temperature)?,
+        components.get("carbon-dioxide")?.ideal_gas(temperature)?,
+    ])
+}
+
 fn thermal_tp(
     temperature: Temperature,
     pressure: Pressure,
@@ -373,22 +402,10 @@ fn thermal_tp(
         )));
     }
 
-    let water_saturation = LiquidDatabase::embedded()?
-        .pure("water")?
-        .vapor_pressure(temperature)?;
-    let transfer = LiquidTransfer {
-        water_saturation_pa: water_saturation.pressure,
-        co2_solubility_mol_per_kg_pa: CO2_HENRY_MOL_PER_KG_PA
-            * (CO2_SOLUBILITY_SLOPE_K * (1.0 / t - 1.0 / REFERENCE_TEMPERATURE)).exp(),
-    };
-    let components = ComponentDatabase::embedded()?;
-    let water_ig = components.get("water")?.ideal_gas(temperature)?.enthalpy;
-    let co2_ig = components
-        .get("carbon-dioxide")?
-        .ideal_gas(temperature)?
-        .enthalpy;
+    let transfer = LiquidTransfer::at(temperature)?;
+    let [water_ig, co2_ig] = ideal_gas(temperature)?;
     let (phase, liquid, vapor) = phase_amounts(feed, &transfer, temperature, pressure)?;
-    let vapor_j = vapor.water_mol * water_ig + vapor.carbon_dioxide_mol * co2_ig;
+    let vapor_j = vapor.water_mol * water_ig.enthalpy + vapor.carbon_dioxide_mol * co2_ig.enthalpy;
     let (equilibrium, liquid_j, max_phase_equilibrium_residual_pa) = if liquid.water_mol > 0.0 {
         let system = assemble_co2_water_at(
             temperature,
@@ -397,9 +414,7 @@ fn thermal_tp(
             liquid.carbon_dioxide_mol,
         )?;
         let state = speciate_thermal(&system, temperature, pressure)?;
-        let water_h = water_ig - R * t * t * water_saturation.d_ln_pressure_dt;
-        let co2_h = co2_ig - R * CO2_SOLUBILITY_SLOPE_K;
-        let liquid_j = liquid_enthalpy_j(&state, water_h, co2_h)?;
+        let liquid_j = liquid_enthalpy_j(&state, &transfer, [water_ig, co2_ig])?;
         let imbalance = if phase == ReactiveCo2WaterPhase::VaporLiquid {
             let [p_water, p_co2] = transfer.partial_pressures(&state)?;
             let vapor_total = vapor.water_mol + vapor.carbon_dioxide_mol;
@@ -448,17 +463,7 @@ mod tests {
     }
 
     fn transfer(t: f64) -> LiquidTransfer {
-        LiquidTransfer {
-            water_saturation_pa: LiquidDatabase::embedded()
-                .unwrap()
-                .pure("water")
-                .unwrap()
-                .vapor_pressure(Temperature::new(t).unwrap())
-                .unwrap()
-                .pressure,
-            co2_solubility_mol_per_kg_pa: CO2_HENRY_MOL_PER_KG_PA
-                * (CO2_SOLUBILITY_SLOPE_K * (1.0 / t - 1.0 / REFERENCE_TEMPERATURE)).exp(),
-        }
+        LiquidTransfer::at(Temperature::new(t).unwrap()).unwrap()
     }
 
     fn assert_close(actual: f64, expected: f64, tolerance: f64) {
@@ -528,7 +533,7 @@ mod tests {
             let transfer = transfer(t);
             let vapor_total = eq.vapor.water_mol + eq.vapor.carbon_dioxide_mol;
             assert_close(
-                transfer.water_saturation_pa * water_activity.exp(),
+                transfer.water_saturation.pressure * water_activity.exp(),
                 PRESSURE_PA * eq.vapor.water_mol / vapor_total,
                 1e-8,
             );
@@ -578,7 +583,7 @@ mod tests {
             .liquid_species
             .iter()
             .map(|species| match species.id.as_str() {
-                WATER_SPECIES => species.ln_activity.exp() * transfer.water_saturation_pa,
+                WATER_SPECIES => species.ln_activity.exp() * transfer.water_saturation.pressure,
                 CO2_SPECIES => species.molality.unwrap() / transfer.co2_solubility_mol_per_kg_pa,
                 _ => 0.0,
             })

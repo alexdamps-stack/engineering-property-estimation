@@ -1,0 +1,21 @@
+{
+  "source": "Mahmoudi and Lotfollahi, J. Chem. Thermodyn. 42 (2010), 466–471",
+  "doi": "10.1016/j.jct.2009.10.010",
+  "thermoml_sha256": "dc4402d1f4266f59b8c750c7f5ff1fcdeccc2e40af8e3039c47997c39512ce3a",
+  "component_order": ["benzene", "n-hexane", "solvent"],
+  "basis": "Selected measured tie lines at 101.3 kPa. The endpoint entries are mass fractions and hexane is reconstructed by closure. The feed is constructed with equal phase masses.",
+  "cases": [
+    {"solvent": "sulfolane", "temperature_k": 308.15, "solvent_molar_mass_g_mol": 120.17,
+     "extract_benzene": 0.2776, "extract_solvent": 0.6923, "raffinate_benzene": 0.4351, "raffinate_solvent": 0.0981},
+    {"solvent": "sulfolane", "temperature_k": 313.15, "solvent_molar_mass_g_mol": 120.17,
+     "extract_benzene": 0.2256, "extract_solvent": 0.7503, "raffinate_benzene": 0.3842, "raffinate_solvent": 0.0715},
+    {"solvent": "sulfolane", "temperature_k": 318.15, "solvent_molar_mass_g_mol": 120.17,
+     "extract_benzene": 0.1923, "extract_solvent": 0.7819, "raffinate_benzene": 0.3854, "raffinate_solvent": 0.0598},
+    {"solvent": "n-formylmorpholine", "temperature_k": 303.15, "solvent_molar_mass_g_mol": 115.13,
+     "extract_benzene": 0.2547, "extract_solvent": 0.6725, "raffinate_benzene": 0.3327, "raffinate_solvent": 0.1206},
+    {"solvent": "n-formylmorpholine", "temperature_k": 303.15, "solvent_molar_mass_g_mol": 115.13,
+     "extract_benzene": 0.2396, "extract_solvent": 0.6916, "raffinate_benzene": 0.3207, "raffinate_solvent": 0.1072},
+    {"solvent": "n-formylmorpholine", "temperature_k": 308.15, "solvent_molar_mass_g_mol": 115.13,
+     "extract_benzene": 0.2375, "extract_solvent": 0.6894, "raffinate_benzene": 0.3281, "raffinate_solvent": 0.1174}
+  ]
+}

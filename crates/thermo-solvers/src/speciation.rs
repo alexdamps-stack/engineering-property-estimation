@@ -6,10 +6,13 @@ use thermo_models::EnrtlModel;
 use thermo_types::{CalculationError, InputError, Pressure, Temperature};
 
 mod amine;
+mod mea_capture;
 mod reduced_mea;
 use amine::AmineNetwork;
+pub use mea_capture::{MeaCaptureScreen, MeaCaptureStage};
 pub use reduced_mea::{
-    MeaEquilibriumConstants, MeaReducedLiquid, REDUCED_MEA_SPECIES_IDS, ReducedMeaEnrtl,
+    MeaEquilibriumConstants, MeaLiquidPhase, MeaLiquidStandards, MeaReducedLiquid,
+    MeaVolatilityStandard, REDUCED_MEA_SPECIES_IDS, ReducedMeaEnrtl,
 };
 
 const RESIDUAL_TOLERANCE: f64 = 1e-10;

@@ -5,8 +5,13 @@ mod common;
 use serde_json::Value;
 use thermo_data::ComponentDatabase;
 use thermo_models::{CubicModel, CubicVariant, HomogeneousState, RootSelection};
-use thermo_solvers::{PhFlashOptions, ph_flash_from};
-use thermo_types::{ComponentId, Composition, CompositionBasis, NormalizationPolicy, Pressure};
+use thermo_solvers::{
+    CubicSaturationKind, FlashOptions, FlashPhase, PhFlashOptions, SaturationOptions, ph_flash,
+    ph_flash_from, ps_flash, saturation_pressure, tp_flash,
+};
+use thermo_types::{
+    ComponentId, Composition, CompositionBasis, NormalizationPolicy, Pressure, Temperature,
+};
 
 fn fixture() -> Value {
     let input = match std::env::var_os("THERMO_CLAPEYRON_REFERENCE") {
@@ -56,6 +61,7 @@ fn model(case: &Value, fractions: &str) -> CubicModel {
     let variant = match case["variant"].as_str().unwrap() {
         "PR" => CubicVariant::PengRobinson,
         "PR-BM" => CubicVariant::PengRobinsonBostonMathias,
+        "SRK" => CubicVariant::SoaveRedlichKwong,
         other => panic!("unknown Julia fixture variant {other}"),
     };
     CubicModel::new(
@@ -71,6 +77,115 @@ fn model(case: &Value, fractions: &str) -> CubicModel {
         "explicit matched Clapeyron fixture interactions",
     )
     .unwrap()
+}
+
+#[test]
+fn srk_matches_independent_clapeyron() {
+    let input = match std::env::var_os("THERMO_SRK_REFERENCE") {
+        Some(path) => std::fs::read_to_string(path).expect("read live SRK candidate"),
+        None => include_str!("../../../validation/fixtures/srk-clapeyron-v1.json").into(),
+    };
+    let f: Value = serde_json::from_str(&input).expect("valid SRK JSON");
+    assert_eq!(f["schema"], "srk-clapeyron-reference-v1");
+    assert_eq!(f["clapeyron_version"], "0.6.30");
+    assert_eq!(f["julia_version"], "1.11.7");
+    common::assert_input_hashes("srk-clapeyron-v1.json", &f);
+    common::assert_input_sha256(
+        "srk-clapeyron-v1.json",
+        "validation/julia/generate_srk.jl",
+        f["generator_sha256"].as_str().unwrap(),
+    );
+    common::assert_input_sha256(
+        "srk-clapeyron-v1.json",
+        "validation/julia/Manifest.toml",
+        f["manifest_sha256"].as_str().unwrap(),
+    );
+    let homogeneous = f["homogeneous"].as_array().unwrap();
+    assert_eq!(homogeneous.len(), 5);
+    for case in homogeneous {
+        let id = case["id"].as_str().unwrap();
+        let t = Temperature::new(case["T"].as_f64().unwrap()).unwrap();
+        let p = Pressure::new(case["p"].as_f64().unwrap()).unwrap();
+        let root = match case["root"].as_str().unwrap() {
+            "liquid" => RootSelection::SmallestVolume,
+            "vapour" => RootSelection::LargestVolume,
+            other => panic!("unknown SRK reference root {other}"),
+        };
+        let state = model(case, "x").evaluate(t, p, root).unwrap();
+        compare_state(&f, &state, &case["state"], id);
+        println!(
+            "{id}: |d rho|={:e} kg/m3, |dh|={:e} J/mol, |d cp|={:e} J/(mol K)",
+            (state.mass_density - case["state"]["mass_density"].as_f64().unwrap()).abs(),
+            (state.enthalpy - case["state"]["h"].as_f64().unwrap()).abs(),
+            (state.cp - case["state"]["cp"].as_f64().unwrap()).abs(),
+        );
+    }
+
+    let tp_cases = f["tp"].as_array().unwrap();
+    let pure = f["pure_saturation"].as_array().unwrap();
+    assert_eq!(tp_cases.len(), 4);
+    assert_eq!(pure.len(), 1);
+    for case in tp_cases.iter().chain(pure) {
+        let id = case["id"].as_str().unwrap();
+        let m = model(case, "z");
+        let t = Temperature::new(case["T"].as_f64().unwrap()).unwrap();
+        let p = Pressure::new(case["p"].as_f64().unwrap()).unwrap();
+        let expected = case["phases"].as_array().unwrap();
+        if case["vapor_fraction"].is_null() {
+            let tp = tp_flash(&m, t, p, FlashOptions::default()).unwrap();
+            assert!(tp.max_ln_fugacity_residual <= 1e-10);
+            assert!(tp.max_component_balance_residual <= 1e-10);
+            compare_srk_phases(&f, &tp.phases, expected, &format!("{id} TP"));
+        } else {
+            let sat = saturation_pressure(
+                &m,
+                t,
+                CubicSaturationKind::Bubble,
+                SaturationOptions::default(),
+            )
+            .unwrap();
+            close(&f, "pressure", sat.pressure_pa, p.value(), id);
+            println!(
+                "{id}: |dp_sat|={:e} Pa",
+                (sat.pressure_pa - p.value()).abs()
+            );
+        }
+        let h = case["targets"]["h"].as_f64().unwrap();
+        let s = case["targets"]["s"].as_f64().unwrap();
+        let ph = ph_flash(&m, p, h, PhFlashOptions::default()).unwrap();
+        let ps = ps_flash(&m, p, s, PhFlashOptions::default()).unwrap();
+        assert!(ph.scaled_energy_residual.abs() <= 1e-10);
+        assert!(ps.scaled_entropy_residual.abs() <= 1e-10);
+        for (solve, temperature, phases) in [
+            ("PH", ph.temperature_k, &ph.phases),
+            ("PS", ps.temperature_k, &ps.phases),
+        ] {
+            let context = format!("{id} {solve}");
+            close(&f, "temperature", temperature, t.value(), &context);
+            compare_srk_phases(&f, phases, expected, &context);
+            println!("{context}: |dT|={:e} K", (temperature - t.value()).abs());
+        }
+    }
+}
+
+fn compare_srk_phases(f: &Value, actual: &[FlashPhase], expected: &[Value], context: &str) {
+    assert_eq!(actual.len(), expected.len(), "{context}: phase count");
+    for (phase, reference) in actual.iter().zip(expected) {
+        let fraction = reference["fraction"].as_f64().unwrap();
+        close(f, "fraction", phase.phase_fraction, fraction, context);
+        let composition = numbers(&reference["composition"]);
+        assert_eq!(phase.composition.len(), composition.len(), "{context}");
+        for (a, b) in phase.composition.iter().zip(composition) {
+            close(f, "composition", *a, b, context);
+        }
+        compare_state(f, &phase.state, &reference["state"], context);
+        if actual.len() == 2 {
+            println!(
+                "{context}: |d fraction|={:e}",
+                (phase.phase_fraction - fraction).abs()
+            );
+        }
+    }
 }
 
 fn close(f: &Value, key: &str, actual: f64, expected: f64, context: &str) {

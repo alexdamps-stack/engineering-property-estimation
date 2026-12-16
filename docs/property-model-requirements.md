@@ -78,6 +78,12 @@ unavailable for this package. [Amine scope and verification](mea-pressure-estima
 [KCl-Brine](kcl-brine-status.md) supplies TP and PH on a bounded binary
 liquid branch and a separate solid–liquid solubility operation.
 
+[Reactive MEA — Experimental](aqueous-amine-status.md#reactive-mea-flowsheet-selection)
+is a separate package for bounded MEA capture conditions. It provides
+homogeneous reactive liquid and ideal vapor calculations, TP and PH for
+its declared states, and a shared sensible enthalpy reference. The
+pressure-screen selection above retains its original serialized identity.
+
 ### 2.2 Returned states
 
 `EquilibriumState` and each `EquilibriumPhase` must carry:
@@ -123,6 +129,19 @@ the unit and the operation.
 vapor and dilute water, fugacities and K-values, and bounded bubble and dew
 calculations. Reactive formation operations, three-phase flash, independent
 engineering liquid density and pseudo-component characterisation are unsupported.
+
+| [Pure-Refrigerant](refrigerants-status.md) operation | Capability |
+|---|---|
+| TP, PH and PS | Pure R744 or R717, 220–500 K in the documented pressure bands. At coexistence use PH or PS for quality. |
+| Homogeneous phase, ln φ and K | Stable roots including explicit saturated endpoints. K = 1 at coexistence only. |
+| Bubble/dew pressure and temperature | 220–303.15 K for CO₂ and 220–363.15 K for ammonia |
+| Three-phase flash, formation properties, transport, independent liquid density and pseudo-components | Unavailable |
+
+| [EOS-CG-2021-Water](eos-cg-water-status.md) operation | Capability |
+|---|---|
+| TP and PH | Binary CO₂–fresh-water knockout at 308.15–318.15 K and 0.49–2.001 MPa absolute |
+| Homogeneous phase, ln φ and K-values | Bounded CO₂-rich vapor and dilute water with explicit branch selection |
+| PS, saturation searches, three-phase flash, formation properties, transport, independent liquid density and pseudo-components | Unavailable |
 
 | KCl-Brine operation | Capability |
 |---|---|

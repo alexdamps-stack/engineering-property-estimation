@@ -7,11 +7,17 @@ pub use thermo_models::aqueous_glycol::{AqueousGlycol, GlycolKind, GlycolState};
 mod eos_cg;
 pub mod utility_air;
 pub use eos_cg::EosCgPackage;
+mod eos_cg_knockout;
+pub use eos_cg_knockout::EosCgKnockoutPackage;
 mod kcl_brine;
 pub use kcl_brine::KclBrinePackage;
+mod reactive_mea;
+pub use reactive_mea::ReactiveMeaPackage;
 mod flowsheet;
 pub use flowsheet::{FlowsheetPackage, GergPackage, MultiphaseEquilibrium, NrtlPackage, PhaseRole};
+mod refrigerant;
 mod selection;
+pub use refrigerant::RefrigerantPackage;
 pub mod utility;
 pub use selection::{
     PackageBuildError, PackageChoice, PackageInput, PackageMetadata, available_components,

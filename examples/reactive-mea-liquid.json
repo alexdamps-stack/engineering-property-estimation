@@ -1,0 +1,10 @@
+{
+  "id": "reactive-mea-lean-solvent",
+  "model": "Reactive-MEA",
+  "calculation": "homogeneous",
+  "root": "liquid",
+  "components": ["water", "monoethanolamine", "carbon-dioxide", "nitrogen", "oxygen"],
+  "mole_fractions": [0.8682975920802282, 0.10975200659980983, 0.021950401319961965, 0, 0],
+  "temperature_K": 310.15,
+  "pressure_Pa": 102300
+}

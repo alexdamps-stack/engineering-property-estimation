@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 use thermo_types::{CalculationError as Error, MOLAR_GAS_CONSTANT as R};
 
+pub mod refrigerant;
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Jet {
     value: f64,
@@ -385,6 +387,7 @@ impl Residual {
 #[derive(Deserialize)]
 struct Component {
     critical_density: f64,
+    critical_pressure: f64,
     critical_temperature: f64,
     molar_mass: f64,
     source_gas_constant: f64,
@@ -629,17 +632,6 @@ impl EosCg2021 {
                     + Jet::constant(x.ln()))
                     * x;
         }
-        let alpha = ideal + ar;
-        let z = 1.0 + ar.d;
-        let stiffness = 1.0 + ar.d + ar.dd;
-        let coupling = z - ar.dt;
-        let cv = R * (alpha.t - alpha.tt);
-        if !(z > 0.0 && stiffness > 0.0 && cv > 0.0) {
-            return Err(Error::OutsideValidityDomain(
-                "EOS-CG-2021 homogeneous state is mechanically or calorically inadmissible".into(),
-            ));
-        }
-        let cp = cv + R * coupling * coupling / stiffness;
         let derivatives: Vec<_> = self
             .indices
             .iter()
@@ -654,22 +646,49 @@ impl EosCg2021 {
             .zip(&self.indices)
             .map(|(derivative, &index)| derivative * self.fractions[index].value)
             .sum();
-        let common = ar.value + ar.d - z.ln() - weighted_derivative;
+        let common = ar.value + ar.d - (1.0 + ar.d).ln() - weighted_derivative;
+        let fugacity = derivatives
+            .into_iter()
+            .map(|derivative| common + derivative)
+            .collect();
+        EosCg2021State::from_helmholtz(temperature, density, molar_mass, R, ideal, ar, fugacity)
+    }
+}
+
+impl EosCg2021State {
+    fn from_helmholtz(
+        temperature: f64,
+        density: f64,
+        molar_mass: f64,
+        gas_constant: f64,
+        ideal: Jet,
+        ar: Jet,
+        ln_fugacity_coefficients: Vec<f64>,
+    ) -> Result<Self, Error> {
+        let alpha = ideal + ar;
+        let z = 1.0 + ar.d;
+        let stiffness = 1.0 + ar.d + ar.dd;
+        let coupling = z - ar.dt;
+        let cv = gas_constant * (alpha.t - alpha.tt);
+        if !(z > 0.0 && stiffness > 0.0 && cv > 0.0) {
+            return Err(Error::OutsideValidityDomain(
+                "Helmholtz state is mechanically or calorically inadmissible".into(),
+            ));
+        }
+        let cp = cv + gas_constant * coupling * coupling / stiffness;
         let state = EosCg2021State {
-            pressure: density * R * temperature * z,
+            pressure: density * gas_constant * temperature * z,
             compressibility: z,
             alpha_residual: ar.value,
             mass_density: density * molar_mass,
-            enthalpy: R * temperature * (alpha.t + z),
-            residual_enthalpy: R * temperature * (ar.t + ar.d),
-            entropy: R * (alpha.t - alpha.value),
+            enthalpy: gas_constant * temperature * (alpha.t + z),
+            residual_enthalpy: gas_constant * temperature * (ar.t + ar.d),
+            entropy: gas_constant * (alpha.t - alpha.value),
             cv,
             cp,
-            speed_of_sound: (R * temperature * stiffness * cp / (molar_mass * cv)).sqrt(),
-            ln_fugacity_coefficients: derivatives
-                .into_iter()
-                .map(|derivative| common + derivative)
-                .collect(),
+            speed_of_sound: (gas_constant * temperature * stiffness * cp / (molar_mass * cv))
+                .sqrt(),
+            ln_fugacity_coefficients,
         };
         if [
             state.pressure,

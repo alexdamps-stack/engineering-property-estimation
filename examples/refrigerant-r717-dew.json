@@ -1,0 +1,12 @@
+{
+  "id": "r717-dew",
+  "model": "Pure-Refrigerant",
+  "components": [
+    "ammonia"
+  ],
+  "mole_fractions": [
+    1
+  ],
+  "calculation": "dew-temperature",
+  "pressure_Pa": 290000
+}

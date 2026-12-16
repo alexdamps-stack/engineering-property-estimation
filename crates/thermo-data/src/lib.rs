@@ -12,8 +12,10 @@ mod assay;
 pub use assay::*;
 pub mod aqueous;
 pub mod aqueous_glycol;
+pub mod cosmo_sac;
 mod henry;
 pub mod lemmon_air;
+pub mod refrigerant;
 pub mod rp1485;
 pub use henry::*;
 mod distillation_curves;
@@ -35,6 +37,12 @@ pub use terminal::{
     TerminalIdealGasReference,
 };
 pub mod mea_pressure_screen;
+pub mod neutral_co2_standard;
+
+/// CO₂ infinite-dilution partial molar volume adopted by Meyer and Harvey
+/// (2015), Eq. 24, DOI 10.1002/aic.14818, from near-ambient measurements.
+pub const EOS_CG_KNOCKOUT_CO2_VOLUME_M3_MOL: f64 = 34.2e-6;
+pub mod reactive_mea;
 pub use local_catalog::{
     CatalogConcentrationBasis, CatalogEquilibrium, CatalogKinetics, CatalogRateBasis,
     CatalogRateTerm, CatalogReactingPhase, CatalogReaction, LocalCatalog, LocalCatalogHealth,

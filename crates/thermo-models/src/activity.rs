@@ -10,6 +10,11 @@
 //! c_p,i^L = c_p,i^ig − R (2T L' + T² L''). Liquid h, s, g are pressure independent.
 //! Saturated-liquid density is a separately labelled correlation, combined by ideal
 //! (Amagat) mixing, and is not coupled into fugacities or caloric properties.
+mod nrtl_pr;
+pub use nrtl_pr::{
+    NRTL_PR_PRESSURE_RANGE_PA, NRTL_PR_TEMPERATURE_RANGE_K, NrtlPrIsotherm, NrtlPrModel,
+};
+
 use crate::nrtl::{ExcessState, NrtlModel, NrtlParameters};
 use thermo_data::{
     AqueousHenryDatabase, AqueousHenryRecord, Component, ComponentDatabase, LiquidDatabase,
@@ -61,13 +66,13 @@ pub struct ActivityPhaseState {
     pub temperature_k: f64,
     pub pressure_pa: f64,
     pub composition: Vec<f64>,
-    /// ln φ_i with f_i = z_i φ_i p: liquid ln(γ_i p_i^sat/p), vapor 0.
+    /// ln φ_i in the convention f_i = z_i φ_i p.
     pub ln_fugacity_coefficients: Vec<f64>,
     pub enthalpy: f64,
     pub entropy: f64,
     pub gibbs_energy: f64,
     pub cp: f64,
-    /// Vapor: RT/p. Liquid: Σ x_i/ρ_i^sat(T) from the density correlation (uncoupled).
+    /// Vapor: volume from the selected vapor model. Liquid: uncoupled Σ x_i/ρ_i^sat(T).
     pub molar_volume: f64,
     pub mass_density: f64,
     /// Liquid only.
@@ -503,6 +508,19 @@ impl ActivityModel {
         pressure: Pressure,
     ) -> Result<ActivityPhaseState, Error> {
         self.check_domain(temperature, pressure)?;
+        self.liquid_with_references(temperature, pressure, |i| {
+            let standard = self.standard_pressure(&self.standards[i], temperature)?;
+            let pure = self.liquid_reference(i, temperature, standard)?;
+            Ok((pure, pure.vapor_pressure.ln()))
+        })
+    }
+
+    fn liquid_with_references(
+        &self,
+        temperature: Temperature,
+        pressure: Pressure,
+        reference: impl Fn(usize) -> Result<(PureLiquidState, f64), Error>,
+    ) -> Result<ActivityPhaseState, Error> {
         let (t, p) = (temperature.value(), pressure.value());
         let x = &self.fractions;
         self.validate_liquid_fractions(x)?;
@@ -510,9 +528,8 @@ impl ActivityModel {
         let (mut h, mut s, mut cp, mut v, mut mass) = (0.0, 0.0, 0.0, 0.0, 0.0);
         let mut ln_phi = Vec::with_capacity(x.len());
         for (i, xi) in x.iter().enumerate() {
-            let standard = self.standard_pressure(&self.standards[i], temperature)?;
-            let pure = self.liquid_reference(i, temperature, standard)?;
-            ln_phi.push(ex.ln_activity_coefficients[i] + pure.vapor_pressure.ln() - p.ln());
+            let (pure, ln_standard_fugacity) = reference(i)?;
+            ln_phi.push(ex.ln_activity_coefficients[i] + ln_standard_fugacity - p.ln());
             h += xi * pure.enthalpy;
             s += xi * pure.entropy;
             cp += xi * pure.heat_capacity;

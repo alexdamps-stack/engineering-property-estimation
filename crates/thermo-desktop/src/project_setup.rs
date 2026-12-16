@@ -1,6 +1,8 @@
 use eframe::egui::{self, Id, Key, Modifiers, RichText, ScrollArea, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection};
-use property_packages::{AminePackage, KclBrinePackage};
+use property_packages::{
+    AminePackage, EosCgKnockoutPackage, KclBrinePackage, ReactiveMeaPackage, RefrigerantPackage,
+};
 
 use crate::app::DIALOG_INTERACTIONS;
 use crate::component_picker::{ComponentPicker, unsupported_reason};
@@ -91,6 +93,56 @@ impl ProjectSetup {
         ui: &mut Ui,
         entering: bool,
     ) -> (Option<(PackageSelection, Id)>, bool) {
+        let footer_gap = 8.0;
+        let footer_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y + footer_gap;
+        let body_height = (ui.available_height() - footer_height).max(0.0);
+        let can_create = ScrollArea::vertical()
+            .id_salt("project_model_settings")
+            .max_height(body_height)
+            .show(ui, |ui| self.model_settings(ui, entering))
+            .inner;
+        ui.add_space(footer_gap);
+        let mut create = None;
+        let cancel = ui
+            .horizontal(|ui| {
+                if ui.button("Back to components").clicked() {
+                    self.choosing_model = false;
+                    self.entering = true;
+                    self.error = None;
+                    ui.request_repaint();
+                }
+                let submit = ui.add_enabled(
+                    can_create,
+                    egui::Button::new(if self.replace_project {
+                        "Create"
+                    } else {
+                        "Apply package"
+                    }),
+                );
+                if submit.clicked()
+                    && let Some(model) = self.model
+                {
+                    let mut selection = PackageSelection::default_for(
+                        model,
+                        self.picker.selected.clone(),
+                        DIALOG_INTERACTIONS,
+                    );
+                    [
+                        selection.ph_minimum_temperature_k,
+                        selection.ph_maximum_temperature_k,
+                    ] = self.ph_interval;
+                    match selection.build() {
+                        Ok(_) => create = Some((selection, submit.id)),
+                        Err(error) => self.error = Some(error.to_string()),
+                    }
+                }
+                ui.button("Cancel").clicked()
+            })
+            .inner;
+        (create, cancel)
+    }
+
+    fn model_settings(&mut self, ui: &mut Ui, entering: bool) -> bool {
         ui.strong("Property model");
         let mut model = self.model;
         ui.horizontal_wrapped(|ui| {
@@ -147,18 +199,46 @@ impl ProjectSetup {
         if incomplete_amine_roster {
             ui.colored_label(Theme::for_ui(ui).error, AminePackage::ROSTER_REQUIREMENT);
         }
+        let incomplete_reactive_mea_roster = self.model == Some(PackageChoice::ReactiveMea)
+            && !ReactiveMeaPackage::accepts_roster(&self.picker.selected);
+        if incomplete_reactive_mea_roster {
+            ui.colored_label(
+                Theme::for_ui(ui).error,
+                ReactiveMeaPackage::ROSTER_REQUIREMENT,
+            );
+        }
         let incomplete_brine_roster = self.model == Some(PackageChoice::KclBrine)
             && !KclBrinePackage::accepts_roster(&self.picker.selected);
         if incomplete_brine_roster {
             ui.colored_label(Theme::for_ui(ui).error, KclBrinePackage::ROSTER_REQUIREMENT);
         }
+        let invalid_refrigerant = self.model == Some(PackageChoice::Refrigerant)
+            && !RefrigerantPackage::accepts_roster(&self.picker.selected);
+        if invalid_refrigerant {
+            ui.colored_label(
+                Theme::for_ui(ui).error,
+                RefrigerantPackage::ROSTER_REQUIREMENT,
+            );
+        }
+        let incomplete_knockout_roster = self.model == Some(PackageChoice::EosCg2021Water)
+            && !EosCgKnockoutPackage::accepts_roster(&self.picker.selected);
+        if incomplete_knockout_roster {
+            ui.colored_label(
+                Theme::for_ui(ui).error,
+                EosCgKnockoutPackage::ROSTER_REQUIREMENT,
+            );
+        }
         if let Some(model) = self.model {
             let interactions = match model {
+                PackageChoice::Refrigerant => RefrigerantPackage::SCOPE,
                 PackageChoice::Gerg2008 => {
                     "Embedded GERG-2008 interactions. Flash pressure range: 0.1–10 MPa."
                 }
                 PackageChoice::EosCg2021 => {
                     "Gas branch only, 330–350 K and 0.1–2 MPa. Independent references cover CO₂/normal H₂."
+                }
+                PackageChoice::EosCg2021Water => {
+                    "Binary CO₂–fresh-water TP and PH, 308.15–318.15 K and 0.49–2.001 MPa absolute."
                 }
                 PackageChoice::NrtlIdealGas => {
                     "Embedded methanol–water interactions. Ideal-gas vapor. Flash pressure range: 100–500,000 Pa."
@@ -167,6 +247,9 @@ impl ProjectSetup {
                     "Requires water. Molecular solubility in dilute water, 300–320 K and 1–120 kPa. No reaction chemistry."
                 }
                 PackageChoice::Amine => AminePackage::SOLVE_LIMITATION,
+                PackageChoice::ReactiveMea => {
+                    "Reactive electrolyte NRTL liquid and ideal vapor. Bounded TP and PH for aqueous MEA capture conditions."
+                }
                 PackageChoice::KclBrine => {
                     "Binary liquid TP and PH, 4.5–5.0 mol KCl/kg water and 95–105 kPa absolute. Crystal formation is a separate unit operation."
                 }
@@ -198,48 +281,13 @@ impl ProjectSetup {
             }
         }
         self.show_error(ui);
-        ui.add_space(8.0);
-        let mut create = None;
-        let cancel = ui
-            .horizontal(|ui| {
-                if ui.button("Back to components").clicked() {
-                    self.choosing_model = false;
-                    self.entering = true;
-                    self.error = None;
-                    ui.request_repaint();
-                }
-                let submit = ui.add_enabled(
-                    self.supported.is_some()
-                        && !has_unsupported
-                        && !incomplete_amine_roster
-                        && !incomplete_brine_roster,
-                    egui::Button::new(if self.replace_project {
-                        "Create"
-                    } else {
-                        "Apply package"
-                    }),
-                );
-                if submit.clicked()
-                    && let Some(model) = self.model
-                {
-                    let mut selection = PackageSelection::default_for(
-                        model,
-                        self.picker.selected.clone(),
-                        DIALOG_INTERACTIONS,
-                    );
-                    [
-                        selection.ph_minimum_temperature_k,
-                        selection.ph_maximum_temperature_k,
-                    ] = self.ph_interval;
-                    match selection.build() {
-                        Ok(_) => create = Some((selection, submit.id)),
-                        Err(error) => self.error = Some(error.to_string()),
-                    }
-                }
-                ui.button("Cancel").clicked()
-            })
-            .inner;
-        (create, cancel)
+        self.supported.is_some()
+            && !has_unsupported
+            && !incomplete_amine_roster
+            && !incomplete_reactive_mea_roster
+            && !incomplete_knockout_roster
+            && !invalid_refrigerant
+            && !incomplete_brine_roster
     }
 
     fn show_error(&self, ui: &mut Ui) {

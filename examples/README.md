@@ -7,6 +7,13 @@ Use **File > Open** in the simulator to select an example, then press **F5** to 
 - [Demonstration](demonstration.flowsheet.json) mixes two natural-gas feeds, cools
   and expands the mixture, and separates the vapor and liquid.
 - [Recycle](recycle.flowsheet.json) heats and splits a stream with a recycle loop.
+- [Transcritical CO₂](r744-refrigeration.flowsheet.json) and
+  [ammonia](r717-refrigeration.flowsheet.json) demonstrate the Pure-Refrigerant
+  package. Compare power, cooling duty and valve outlet vapor fraction with
+  [reference cycles and measured operating points](../docs/refrigerants-status.md).
+- [Reactive MEA valve](reactive-mea-valve.flowsheet.json) solves a lean solvent
+  feed and its isenthalpic pressure change with the experimental Reactive MEA
+  package.
 - [KCl crystallizer](kcl-brine-crystallizer.flowsheet.json) shows isothermal
   precipitation and geometric seed growth from already-cooled binary brine.
   The phase-transfer example sits outside the reacting stress-test suite.
@@ -28,6 +35,18 @@ See the [future fuels, terminals and pipelines examples](../projects/block-flow/
 for native balance documents and their worked-case references.
 
 ## CLI cases
+
+Run `cargo run -p thermo-cli --locked -- examples/refrigerant-r744-valve.json`
+for a [CO₂ throttle](refrigerant-r744-valve.json). The same package handles
+[isentropic compression](refrigerant-r744-compression.json), a
+[supercritical gas cooler outlet](refrigerant-r744-gas-cooler.json),
+[ammonia liquid](refrigerant-r717-liquid.json) and the
+[ammonia dew temperature](refrigerant-r717-dew.json).
+
+The [reactive MEA liquid](reactive-mea-liquid.json) and
+[wet flue gas flash](reactive-mea-flue-gas-tp.json) use the same experimental
+package as the desktop. Run `cargo run -p thermo-cli --locked -- examples/reactive-mea-flue-gas-tp.json`
+to calculate vapor and reactive liquid properties on one enthalpy reference.
 
 The [aqueous Henry flash](aqueous-henry-flue-gas-tp.json) demonstrates the
 `Aqueous-Henry-IG` package for physical partitioning of flue-gas components
@@ -140,3 +159,9 @@ First comparison for #253 and #254, against `506f77b4` on WSL2 (Ryzen 7 PRO
 The full A8 `demonstration` JSON was byte-identical between revisions.
 These measurements cover the A8 mixer, cooler, valve and separator train.
 Recycle and column timings and per-solve work counters are tracked in #251.
+
+## EOS-CG-2021-Water examples
+
+`eos-cg-water-tp.json` flashes the first Jensen knockout drum.
+`eos-cg-water-gas.json` evaluates its prescribed compressor feed on the
+homogeneous vapor branch. [Package scope and benchmark](../docs/eos-cg-water-status.md)

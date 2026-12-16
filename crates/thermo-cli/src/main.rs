@@ -1,6 +1,9 @@
 //! Reproducible cubic and native GERG properties, TP and PH calculations, and (A7)
 //! NRTL gamma-phi bubble/dew points and TP/PH flashes.
 mod activity;
+mod package_output;
+mod reactive_mea;
+mod refrigerant;
 mod saturation;
 
 use serde::Deserialize;
@@ -253,6 +256,12 @@ fn calculate_input(input: &str) -> Result<Value, Box<dyn std::error::Error>> {
     }
     if header["model"] == "GERG-2008" {
         calculate_gerg(serde_json::from_str(input)?)
+    } else if header["model"] == property_packages::RefrigerantPackage::LABEL {
+        refrigerant::calculate(input)
+    } else if header["model"] == "Reactive-MEA"
+        || header["model"] == property_packages::EosCgKnockoutPackage::LABEL
+    {
+        reactive_mea::calculate(serde_json::from_str(input)?)
     } else {
         calculate(serde_json::from_str(input)?)
     }
@@ -454,7 +463,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!(
             "Usage: thermo-cli [case.json]\nDefault: embedded dry natural-gas PR-BM homogeneous example.\nSchema/examples: examples/homogeneous-*.json, examples/tp-flash-*.json, examples/ph-flash-*.json, examples/gerg-*.json.\nCubic calculation: homogeneous (requires root), tp-flash (requires temperature_K) or ph-flash (requires enthalpy_J_per_mol; temperature is an output). Flashes support at most two phases.\nCubic saturation (A13, PR/PR-BM): bubble-pressure, dew-pressure (temperature_K; pressure is an output), bubble-temperature, dew-temperature (pressure_Pa; temperature is an output), bubble-envelope, dew-envelope (omit temperature_K and pressure_Pa; envelope_step_K default 5, envelope_maximum_points default 100). Optional saturation_temperature_bounds_K and saturation_pressure_bounds_Pa as [min, max]. See examples/a13-*.json.\nGERG-2008: homogeneous-trho requires temperature_K and molar_density_mol_per_m3; homogeneous-tp requires temperature_K, pressure_Pa and density_bracket_mol_per_m3. GERG tp-flash and ph-flash support the dry five-component fluid domain, 230..350 K and 0.1..10 MPa. PH uses native GERG enthalpy, optionally temperature_bracket_K.
 NRTL-IG (NRTL liquid, ideal-gas vapor; embedded methanol/water data, no kij): tp-flash, ph-flash, bubble-pressure, dew-pressure (temperature_K), bubble-temperature, dew-temperature. See examples/nrtl-*.json.
-Aqueous-Henry-IG (molecular solutes in dilute water): homogeneous, tp-flash, ph-flash, bubble/dew pressure or temperature. The aqueous-henry-coefficient lookup takes component and temperature_K. See examples/aqueous-henry-*.json."
+Aqueous-Henry-IG (molecular solutes in dilute water): homogeneous, tp-flash, ph-flash, bubble/dew pressure or temperature. The aqueous-henry-coefficient lookup takes component and temperature_K. See examples/aqueous-henry-*.json.
+Pure-Refrigerant (one of carbon-dioxide or ammonia): homogeneous, tp-flash, ph-flash, ps-flash, bubble/dew pressure or temperature. See examples/refrigerant-*.json.
+Reactive-MEA (experimental electrolyte NRTL liquid and ideal vapor): homogeneous with root liquid or vapor, tp-flash, and ph-flash. See examples/reactive-mea-*.json.
+EOS-CG-2021-Water (binary fresh-water knockout): homogeneous with root liquid or vapor, tp-flash, and ph-flash. See examples/eos-cg-water-*.json."
         );
         return Ok(());
     }

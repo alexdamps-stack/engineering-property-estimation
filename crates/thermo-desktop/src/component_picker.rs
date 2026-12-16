@@ -77,7 +77,12 @@ impl CatalogEntry {
             )
             .to_owned();
         let alias = source_name.unwrap_or_default();
-        let search = format!("{name} {formula} {id} {source} {alias}").to_lowercase();
+        let refrigerant = match id.as_str() {
+            "carbon-dioxide" => "r744 r-744 co₂",
+            "ammonia" => "r717 r-717 nh₃",
+            _ => "",
+        };
+        let search = format!("{name} {formula} {id} {source} {alias} {refrigerant}").to_lowercase();
         Self {
             id,
             name,
@@ -98,7 +103,16 @@ impl CatalogEntry {
 
 pub(crate) fn unsupported_reason(model: PackageChoice) -> String {
     match model {
+        PackageChoice::Refrigerant => {
+            property_packages::RefrigerantPackage::ROSTER_REQUIREMENT.into()
+        }
         PackageChoice::Amine => property_packages::AminePackage::ROSTER_REQUIREMENT.into(),
+        PackageChoice::EosCg2021Water => {
+            property_packages::EosCgKnockoutPackage::ROSTER_REQUIREMENT.into()
+        }
+        PackageChoice::ReactiveMea => {
+            property_packages::ReactiveMeaPackage::ROSTER_REQUIREMENT.into()
+        }
         PackageChoice::NrtlIdealGas => "NRTL-IG has mixture data for methanol and water.".into(),
         PackageChoice::AqueousHenryIdealGas => {
             "Aqueous-Henry-IG has no qualified solubility data for this component.".into()
@@ -252,6 +266,20 @@ impl ComponentPicker {
             true
         } else {
             false
+        }
+    }
+}
+
+#[test]
+fn refrigerant_designations_find_the_builtin_fluids() {
+    let picker = ComponentPicker::new(Vec::new()).unwrap();
+    for (id, names) in [
+        ("carbon-dioxide", ["r744", "r-744", "co₂"]),
+        ("ammonia", ["r717", "r-717", "nh₃"]),
+    ] {
+        let entry = picker.database.iter().find(|row| row.id == id).unwrap();
+        for name in names {
+            assert!(entry.search.contains(name));
         }
     }
 }

@@ -20,8 +20,8 @@ use crate::speciation::{AqueousActivities, AqueousSpeciation, speciate_aqueous};
 
 mod thermal;
 pub use thermal::{
-    ReactiveCo2WaterPhaseEnthalpies, ReactiveCo2WaterThermalState, reactive_co2_water_ph,
-    reactive_co2_water_thermal_tp,
+    ReactiveCo2WaterPhaseEnthalpies, ReactiveCo2WaterPhaseProperties, ReactiveCo2WaterPhaseStates,
+    ReactiveCo2WaterThermalState, reactive_co2_water_ph, reactive_co2_water_thermal_tp,
 };
 
 const TEMPERATURE_K: f64 = 298.15;

@@ -3,6 +3,7 @@
 //! These are homogeneous evaluators; stability and flash live in `thermo-solvers`.
 mod activity;
 pub mod aqueous_glycol;
+pub mod cosmo_sac;
 mod cubic;
 mod derivatives;
 mod dry_air;
@@ -18,6 +19,7 @@ pub use humid_air::{
 pub mod if97;
 pub mod kcl_water;
 pub mod mea_pressure_screen;
+pub mod neutral_co2_standard;
 mod nrtl;
 pub use activity::*;
 pub use cubic::*;
@@ -45,6 +47,8 @@ fn ideal_gas_caloric_reference() -> thermo_types::CaloricReference {
     }
 }
 mod eos_cg;
+pub use eos_cg::refrigerant;
+pub mod eos_cg_knockout;
 pub use eos_cg::{EosCg2021, EosCg2021State};
 mod liquid_density;
 pub use liquid_density::*;

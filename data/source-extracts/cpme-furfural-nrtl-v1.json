@@ -1,0 +1,263 @@
+{
+    "schema":  "cpme-furfural-nrtl-sample-v1",
+    "source":  "NRTL regression to 20 Männistö ternary training ties and 21 binary water-CPME ties using validation/cosmo/compare_extraction_models.py",
+    "training_doi":  "10.1016/j.jct.2017.02.016",
+    "training_sha256":  "aea2211ff4452ce8200ef04c911cac80b610cc694010bb97330c7dc560e4b283",
+    "holdout_doi":  "10.1021/acs.jced.8b00222",
+    "holdout_sha256":  "404170243945b9e30cd8b66af3b70cdb7b1e18198397e681c5895835b91e3b6d",
+    "component_order":  [
+                            "furfural",
+                            "water",
+                            "cyclopentyl-methyl-ether"
+                        ],
+    "molar_masses_g_mol":  [
+                               96.08406,
+                               18.01528,
+                               100.15888
+                           ],
+    "tau_temperature_k":  313.15,
+    "alpha":  0.3,
+    "tau_at_reference":  [
+                             [
+                                 0.0,
+                                 0.8610641653009803,
+                                 0.5132293547817816
+                             ],
+                             [
+                                 3.7109067204778374,
+                                 0.0,
+                                 5.468114212020979
+                             ],
+                             [
+                                 0.8299077564528833,
+                                 2.6905671907091784,
+                                 0.0
+                             ]
+                         ],
+    "cases":  [
+                  {
+                      "row":  9,
+                      "temperature_k":  303.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0169,
+                                                       0.9753,
+                                                       0.007800000000000029
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.1093,
+                                                     0.0093,
+                                                     0.8814
+                                                 ]
+                  },
+                  {
+                      "row":  10,
+                      "temperature_k":  303.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0251,
+                                                       0.9677,
+                                                       0.007199999999999984
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.1895,
+                                                     0.0123,
+                                                     0.7982
+                                                 ]
+                  },
+                  {
+                      "row":  11,
+                      "temperature_k":  303.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0305,
+                                                       0.9626,
+                                                       0.006900000000000017
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.2688,
+                                                     0.0146,
+                                                     0.7166
+                                                 ]
+                  },
+                  {
+                      "row":  12,
+                      "temperature_k":  303.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0365,
+                                                       0.9569,
+                                                       0.00660000000000005
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.3587,
+                                                     0.0181,
+                                                     0.6232
+                                                 ]
+                  },
+                  {
+                      "row":  13,
+                      "temperature_k":  303.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0405,
+                                                       0.9532,
+                                                       0.006299999999999972
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.4179,
+                                                     0.0203,
+                                                     0.5618000000000001
+                                                 ]
+                  },
+                  {
+                      "row":  14,
+                      "temperature_k":  303.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0433,
+                                                       0.9505,
+                                                       0.006199999999999983
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.4705,
+                                                     0.0236,
+                                                     0.5059
+                                                 ]
+                  },
+                  {
+                      "row":  15,
+                      "temperature_k":  303.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0472,
+                                                       0.9467,
+                                                       0.006099999999999994
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.5327,
+                                                     0.0262,
+                                                     0.44110000000000005
+                                                 ]
+                  },
+                  {
+                      "row":  16,
+                      "temperature_k":  303.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0521,
+                                                       0.9416,
+                                                       0.006299999999999972
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.6201,
+                                                     0.0306,
+                                                     0.34930000000000005
+                                                 ]
+                  },
+                  {
+                      "row":  17,
+                      "temperature_k":  313.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0177,
+                                                       0.9752,
+                                                       0.007099999999999995
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.1081,
+                                                     0.0103,
+                                                     0.8815999999999999
+                                                 ]
+                  },
+                  {
+                      "row":  18,
+                      "temperature_k":  313.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0256,
+                                                       0.9676,
+                                                       0.006800000000000028
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.1876,
+                                                     0.0135,
+                                                     0.7988999999999999
+                                                 ]
+                  },
+                  {
+                      "row":  19,
+                      "temperature_k":  313.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0311,
+                                                       0.9621,
+                                                       0.006800000000000028
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.2661,
+                                                     0.0161,
+                                                     0.7178
+                                                 ]
+                  },
+                  {
+                      "row":  20,
+                      "temperature_k":  313.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0372,
+                                                       0.9562,
+                                                       0.006599999999999939
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.3551,
+                                                     0.0199,
+                                                     0.625
+                                                 ]
+                  },
+                  {
+                      "row":  21,
+                      "temperature_k":  313.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0413,
+                                                       0.9523,
+                                                       0.006399999999999961
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.4137,
+                                                     0.0223,
+                                                     0.5640000000000001
+                                                 ]
+                  },
+                  {
+                      "row":  22,
+                      "temperature_k":  313.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0441,
+                                                       0.9495,
+                                                       0.006399999999999961
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.4658,
+                                                     0.0256,
+                                                     0.5085999999999999
+                                                 ]
+                  },
+                  {
+                      "row":  23,
+                      "temperature_k":  313.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0481,
+                                                       0.9458,
+                                                       0.006099999999999994
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.5235,
+                                                     0.0288,
+                                                     0.4477
+                                                 ]
+                  },
+                  {
+                      "row":  24,
+                      "temperature_k":  313.15,
+                      "raffinate_mass_fractions":  [
+                                                       0.0539,
+                                                       0.9408,
+                                                       0.005300000000000082
+                                                   ],
+                      "extract_mass_fractions":  [
+                                                     0.6123,
+                                                     0.0337,
+                                                     0.3540000000000001
+                                                 ]
+                  }
+              ]
+}

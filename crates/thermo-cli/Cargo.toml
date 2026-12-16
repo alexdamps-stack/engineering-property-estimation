@@ -10,6 +10,7 @@ description = "Command-line entry point for reproducible calculations."
 workspace = true
 
 [dependencies]
+property-packages = { path = "../property-packages" }
 thermo-types = { path = "../thermo-types" }
 thermo-data = { path = "../thermo-data" }
 thermo-models = { path = "../thermo-models" }

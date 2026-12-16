@@ -3,7 +3,10 @@
 use thermo_data::enrtl::mixed::EnrtlSpeciesRole::{HenrySolute, Ion, Solvent};
 use thermo_models::{MixedEnrtlModel, MixedEnrtlState};
 use thermo_types::Temperature;
-use thermo_types::{CalculationError as Error, DataMetadata, InputError, ModelMetadata, Pressure};
+use thermo_types::{
+    CalculationError as Error, DataMetadata, InputError, MOLAR_GAS_CONSTANT as R, ModelMetadata,
+    Pressure,
+};
 
 use super::{log_reaction_quotient, solve_activity_updates};
 
@@ -49,6 +52,41 @@ pub struct MeaEquilibriumConstants {
     pub native_ln_k: [f64; 2],
 }
 
+/// Molecular liquid transfer standard relative to the ideal gas at the same
+/// temperature. The solute uses the model's aqueous infinite-dilution standard.
+#[derive(Debug, Clone, Copy)]
+pub struct MeaVolatilityStandard {
+    /// ln(f° / 1 Pa), where f° is the fugacity at unit liquid activity.
+    pub ln_standard_fugacity_pa: f64,
+    /// Temperature derivative of ln(f° / 1 Pa) at fixed total pressure, K⁻¹.
+    pub d_ln_standard_fugacity_dt: f64,
+}
+
+/// State-specific standards for the two reactions and three volatile species.
+/// The caller supplies mutually consistent fugacity, equilibrium constant and
+/// temperature derivatives on the same eNRTL reference scales.
+#[derive(Debug, Clone)]
+pub struct MeaLiquidStandards {
+    pub equilibrium: MeaEquilibriumConstants,
+    /// Derivatives at fixed total pressure, in the same order as native_ln_k.
+    pub d_ln_k_dt: [f64; 2],
+    /// Order is water, MEA and molecular CO₂.
+    pub volatility: [MeaVolatilityStandard; 3],
+    pub volatility_data: DataMetadata,
+}
+
+/// Properties of a speciated liquid for phase transfer and energy balances.
+#[derive(Debug)]
+pub struct MeaLiquidPhase {
+    pub liquid: MeaReducedLiquid,
+    /// ln(fᵢ / 1 Pa) for apparent water, MEA and CO₂. None means zero fugacity.
+    pub ln_fugacity_pa: [Option<f64>; 3],
+    /// Relative to the ideal gas with the same apparent composition, T and P.
+    pub gibbs_departure_j_mol_apparent: f64,
+    /// Relative to the ideal gas with the same apparent composition and T.
+    pub enthalpy_departure_j_mol_apparent: f64,
+}
+
 /// A mass-action stationary state of the prescribed closed liquid.
 #[derive(Debug)]
 pub struct MeaReducedLiquid {
@@ -88,7 +126,7 @@ impl<'a> ReducedMeaEnrtl<'a> {
                 .position(|species| {
                     species.id.as_str() == *id
                         && match (species.role, role) {
-                            (Solvent(Some(_)), Solvent(_)) | (HenrySolute, HenrySolute) => true,
+                            (Solvent(_), Solvent(_)) | (HenrySolute, HenrySolute) => true,
                             (Ion(a), Ion(b)) => a == b,
                             _ => false,
                         }
@@ -212,6 +250,83 @@ impl<'a> ReducedMeaEnrtl<'a> {
             properties,
             mass_action_residuals: Some(residuals),
             activity_updates,
+        })
+    }
+
+    /// Evaluate the volatile chemical potentials and enthalpy of the closed
+    /// liquid. At reaction equilibrium the true molecular chemical potentials
+    /// equal the derivatives with respect to the corresponding feed amounts.
+    pub fn liquid_phase(
+        &self,
+        feed_moles: [f64; 3],
+        standards: &MeaLiquidStandards,
+    ) -> Result<MeaLiquidPhase, Error> {
+        let source = &standards.volatility_data;
+        if [&source.identifier, &source.version, &source.source]
+            .iter()
+            .any(|value| value.trim().is_empty())
+        {
+            return Err(Error::MissingParameter(
+                "reduced MEA volatility provenance".into(),
+            ));
+        }
+        if standards.d_ln_k_dt.iter().any(|value| !value.is_finite())
+            || standards.volatility.iter().any(|state| {
+                !state.ln_standard_fugacity_pa.is_finite()
+                    || !state.d_ln_standard_fugacity_dt.is_finite()
+            })
+        {
+            return Err(
+                InputError::NonFinite("MEA pressure standard or temperature derivative").into(),
+            );
+        }
+        let liquid = self.solve(feed_moles, &standards.equilibrium)?;
+        let t = standards.equilibrium.temperature.value();
+        let p = standards.equilibrium.pressure.value();
+        let apparent_total: f64 = feed_moles.iter().sum();
+        if !apparent_total.is_finite() {
+            return Err(InputError::NumericalRange.into());
+        }
+        let fractions = feed_moles.map(|amount| amount / apparent_total);
+        let ln_fugacity_pa = std::array::from_fn(|index| {
+            liquid.properties.ln_activities[index].map(|ln_activity| {
+                ln_activity + standards.volatility[index].ln_standard_fugacity_pa
+            })
+        });
+        let gibbs_departure_j_mol_apparent = R
+            * t
+            * fractions
+                .iter()
+                .zip(ln_fugacity_pa)
+                .filter_map(|(&fraction, ln_f)| {
+                    ln_f.map(|ln_f| fraction * (ln_f - fraction.ln() - p.ln()))
+                })
+                .sum::<f64>();
+        let transfer_slope: f64 = fractions
+            .iter()
+            .zip(standards.volatility)
+            .map(|(fraction, standard)| fraction * standard.d_ln_standard_fugacity_dt)
+            .sum();
+        let reaction_slope = (liquid.species_moles[CARBAMATE] * standards.d_ln_k_dt[0]
+            + liquid.species_moles[BICARBONATE] * standards.d_ln_k_dt[1])
+            / apparent_total;
+        let true_total: f64 = liquid.species_moles.iter().sum();
+        let enthalpy_departure_j_mol_apparent = R * t.powi(2) * (reaction_slope - transfer_slope)
+            + (true_total / apparent_total) * liquid.properties.molar_excess_enthalpy;
+        if !gibbs_departure_j_mol_apparent.is_finite()
+            || !enthalpy_departure_j_mol_apparent.is_finite()
+            || ln_fugacity_pa
+                .iter()
+                .flatten()
+                .any(|value| !value.is_finite())
+        {
+            return Err(InputError::NumericalRange.into());
+        }
+        Ok(MeaLiquidPhase {
+            liquid,
+            ln_fugacity_pa,
+            gibbs_departure_j_mol_apparent,
+            enthalpy_departure_j_mol_apparent,
         })
     }
 

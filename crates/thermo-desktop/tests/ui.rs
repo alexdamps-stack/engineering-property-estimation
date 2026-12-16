@@ -2112,6 +2112,45 @@ fn local_catalog_failures_keep_builtin_components_available() {
 }
 
 #[test]
+fn reactive_mea_is_a_separate_flowsheet_model() {
+    use egui::accesskit::Role;
+    use flowsheet_project::PackageChoice;
+    use property_packages::ReactiveMeaPackage;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
+    h.get_by_label("New").click();
+    h.run();
+    for id in ReactiveMeaPackage::COMPONENTS {
+        h.get_by_role_and_label(Role::TextInput, "Filter components")
+            .focus();
+        h.step();
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(id.into()));
+        h.step();
+        h.get_by_label(id).click();
+        h.run();
+    }
+    h.get_by_label("Choose property model").click();
+    h.run();
+    h.get_by_label(ReactiveMeaPackage::LABEL).click();
+    h.run();
+    h.get_by_label("PH search interval");
+    h.get_by_label("Create").click();
+    h.run();
+    let project = h.state().editor().to_project().unwrap();
+    assert_eq!(project.package.variant, PackageChoice::ReactiveMea);
+    assert!(ReactiveMeaPackage::accepts_roster(
+        &project.package.components
+    ));
+    project
+        .package
+        .build()
+        .unwrap()
+        .require_flowsheet_equilibrium()
+        .unwrap();
+}
+
+#[test]
 fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;

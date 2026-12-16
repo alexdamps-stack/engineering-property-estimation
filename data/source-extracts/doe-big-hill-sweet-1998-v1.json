@@ -1,0 +1,13 @@
+{
+  "source": "U.S. Department of Energy SPR Crude Oil Comprehensive Analysis, Big Hill Sweet, MLI 009, assayed 1998-05-04. 10 CFR 625 Appendix A Exhibit D (2000 edition), printed p. 238, PDF page 49.",
+  "source_url": "https://www.govinfo.gov/content/pkg/CFR-2000-title10-vol4/pdf/CFR-2000-title10-vol4-part625-appA.pdf#page=49",
+  "source_pdf_sha256": "f452843611fae4c2687359ad0ac1839585364bb009ff479de1f2b1dcff1c147b",
+  "reuse": "Numeric facts transcribed from the published U.S. federal regulation.",
+  "basis": "Cut yields as percent of whole assay, SG at 60/60 degF. Fractions 2 through 4 only. Use individual yield rows because printed cumulative values differ due to rounding.",
+  "whole_crude_uop_k": 11.88,
+  "cuts": [
+    { "range_f": [175, 250], "mass_percent": 8.6, "volume_percent": 9.8, "sg_60_60_f": 0.7815, "molar_mass_g_per_mol": 133 },
+    { "range_f": [250, 375], "mass_percent": 14.3, "volume_percent": 15.4, "sg_60_60_f": 0.8305, "molar_mass_g_per_mol": 183 },
+    { "range_f": [375, 530], "mass_percent": 15.2, "volume_percent": 15.5, "sg_60_60_f": 0.8623, "molar_mass_g_per_mol": 245 }
+  ]
+}

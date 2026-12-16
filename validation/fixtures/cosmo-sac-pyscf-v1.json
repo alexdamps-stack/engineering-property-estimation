@@ -1,0 +1,783 @@
+{
+  "reference": "usnistgov/COSMOSAC at 1b82456be38026719b16cad4076109bef3fcb309",
+  "versions": {
+    "cCOSMO": "1.0.3",
+    "numpy": "2.3.5",
+    "scipy": "1.16.3"
+  },
+  "sha256": {
+    "data/source-extracts/cosmo-sac-pyscf-v1/params.json": "b210b1687dec8ebe93aa60b6946ed2b3b6d57dbf542fb1d6ce2ae0edaa13a536",
+    "data/source-extracts/cosmo-extraction-v1.json": "724b46cfc9296375f5a099f275c11303745be5222395fa1e9f765557f95ffecd",
+    "data/source-extracts/cosmo-furfural-extraction-v1.json": "cd80f46246c99a79957c13085219034928c40cc049f34142bbd7a7ae8b95757b",
+    "data/source-extracts/cosmo-sac-pyscf-v1/138539.sigma": "5cadb81d3e9909b36edac5e95b5839733afab39c19a3f58a64603c2151b5405e",
+    "data/source-extracts/cosmo-sac-pyscf-v1/20417.sigma": "ee38bc5ddd8c784cec7a3d9d35a5f741f890b45d5296fae0ee052614a15fb57d",
+    "data/source-extracts/cosmo-sac-pyscf-v1/241.sigma": "62a99c675e7c2b49b5c3604760d7211e6eff806b31ee9e4bd3c235d53c4127f2",
+    "data/source-extracts/cosmo-sac-pyscf-v1/31347.sigma": "86c8f6ee3bf0fce8c9f00bdcb4c1bffbe002b4d060c0f20dc42c0c627efe50fa",
+    "data/source-extracts/cosmo-sac-pyscf-v1/7301.sigma": "53c946c832572c2c8317ced4b1e1d5098de72f3c790338359de887fcb3d9d04e",
+    "data/source-extracts/cosmo-sac-pyscf-v1/7362.sigma": "bf7683f2af8a06dff0dd9b829b64c00fc85f681809ec1657229a6f31f4af586b",
+    "data/source-extracts/cosmo-sac-pyscf-v1/8058.sigma": "2a2a0c944c0114bfa80176821c9441985737ee7ef56cd136e6b5886ce75362b8",
+    "data/source-extracts/cosmo-sac-pyscf-v1/887.sigma": "e97bc4690820bcbcfb04d54f2af36324cd528e33172caba604a9684e114453d7",
+    "data/source-extracts/cosmo-sac-pyscf-v1/962.sigma": "e15d615e23fc6ec5aad5c88e4fe8edfca6dc06de55c8b0a0114d55c163544ff4",
+    "validation/cosmo/generate_reference.py": "baad1d0f71aaa66971ee70d975785d98f36965de3810752db2adbebb7b224f96"
+  },
+  "tolerances": {
+    "ln_gamma": 1e-08,
+    "contact_mole_fraction": 2e-07,
+    "h_e_j_mol": 0.04
+  },
+  "activity": [
+    {
+      "ids": [
+        "methanol",
+        "water"
+      ],
+      "temperature_k": 323.15,
+      "x": [
+        0.2842,
+        0.7158
+      ],
+      "dsp": false,
+      "ln_gamma": [
+        0.3019670686102699,
+        0.0948055640688659
+      ],
+      "h_e_j_mol": -10.133817532094694
+    },
+    {
+      "ids": [
+        "methanol",
+        "water"
+      ],
+      "temperature_k": 323.15,
+      "x": [
+        0.2842,
+        0.7158
+      ],
+      "dsp": true,
+      "ln_gamma": [
+        0.31078140246103053,
+        0.09619505032329297
+      ],
+      "h_e_j_mol": -10.133817532094694
+    },
+    {
+      "ids": [
+        "methanol",
+        "water"
+      ],
+      "temperature_k": 346.38,
+      "x": [
+        0.501,
+        0.499
+      ],
+      "dsp": false,
+      "ln_gamma": [
+        0.11600884766328412,
+        0.21102356471941472
+      ],
+      "h_e_j_mol": 20.160273641943387
+    },
+    {
+      "ids": [
+        "methanol",
+        "water"
+      ],
+      "temperature_k": 346.38,
+      "x": [
+        0.501,
+        0.499
+      ],
+      "dsp": true,
+      "ln_gamma": [
+        0.12029243078732177,
+        0.21534155399542795
+      ],
+      "h_e_j_mol": 20.160273641943387
+    },
+    {
+      "ids": [
+        "methanol",
+        "water"
+      ],
+      "temperature_k": 363.15,
+      "x": [
+        0,
+        1
+      ],
+      "dsp": false,
+      "ln_gamma": [
+        0.943678392936362,
+        0.0
+      ],
+      "h_e_j_mol": 0.0
+    },
+    {
+      "ids": [
+        "methanol",
+        "water"
+      ],
+      "temperature_k": 363.15,
+      "x": [
+        0,
+        1
+      ],
+      "dsp": true,
+      "ln_gamma": [
+        0.9608814689241598,
+        0.0
+      ],
+      "h_e_j_mol": 0.0
+    },
+    {
+      "ids": [
+        "methanol",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 308.15,
+      "x": [
+        0.3,
+        0.7
+      ],
+      "dsp": false,
+      "ln_gamma": [
+        0.07305933412645588,
+        0.025945065223237744
+      ],
+      "h_e_j_mol": 291.09778766734684
+    },
+    {
+      "ids": [
+        "methanol",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 308.15,
+      "x": [
+        0.3,
+        0.7
+      ],
+      "dsp": true,
+      "ln_gamma": [
+        0.08665363190751088,
+        0.02844197706057438
+      ],
+      "h_e_j_mol": 291.09778766734684
+    },
+    {
+      "ids": [
+        "water",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 308.15,
+      "x": [
+        0.3,
+        0.7
+      ],
+      "dsp": false,
+      "ln_gamma": [
+        0.49639459576200406,
+        0.10571665729711374
+      ],
+      "h_e_j_mol": -158.74897609170813
+    },
+    {
+      "ids": [
+        "water",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 308.15,
+      "x": [
+        0.3,
+        0.7
+      ],
+      "dsp": true,
+      "ln_gamma": [
+        0.4529611451182125,
+        0.09773908472988672
+      ],
+      "h_e_j_mol": -158.74897609170813
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "sulfolane"
+      ],
+      "temperature_k": 308.15,
+      "x": [
+        0.33,
+        0.25,
+        0.42
+      ],
+      "dsp": false,
+      "ln_gamma": [
+        0.028397420998303807,
+        1.2314994152067005,
+        0.3127262766288241
+      ],
+      "h_e_j_mol": 1227.2467861200473
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 308.15,
+      "x": [
+        0.33,
+        0.25,
+        0.42
+      ],
+      "dsp": false,
+      "ln_gamma": [
+        -0.0232462605544425,
+        0.9433897567670353,
+        0.23175348623721007
+      ],
+      "h_e_j_mol": 1313.5695156072302
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 308.15,
+      "x": [
+        0.33,
+        0.25,
+        0.42
+      ],
+      "dsp": true,
+      "ln_gamma": [
+        0.042833407189885694,
+        0.9949428534945258,
+        0.3454074818112261
+      ],
+      "h_e_j_mol": 1313.569515607031
+    }
+  ],
+  "contact": [
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "sulfolane"
+      ],
+      "temperature_k": 308.15,
+      "z": [
+        0.42501718979836606,
+        0.2685978272039773,
+        0.3063849829976566
+      ],
+      "dsp": false,
+      "split": {
+        "raffinate": [
+          0.40969148738852745,
+          0.5141854090340341,
+          0.07612310357743844
+        ],
+        "extract": [
+          0.43072811685747503,
+          0.17708275474935234,
+          0.3921891283931727
+        ],
+        "extract_mole_fraction": 0.7285246161920134,
+        "gibbs_change_over_rt": -0.004408667645405595
+      }
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "sulfolane"
+      ],
+      "temperature_k": 313.15,
+      "z": [
+        0.36752798700308625,
+        0.31052089334332234,
+        0.32195111965359147
+      ],
+      "dsp": false,
+      "split": {
+        "raffinate": [
+          0.35321754051649634,
+          0.5784889619751991,
+          0.06829349750830473
+        ],
+        "extract": [
+          0.37491083194313357,
+          0.17227456389112938,
+          0.45281460416573716
+        ],
+        "extract_mole_fraction": 0.6596715180352084,
+        "gibbs_change_over_rt": -0.010244854888766586
+      }
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "sulfolane"
+      ],
+      "temperature_k": 318.15,
+      "z": [
+        0.3498907026893964,
+        0.318743126530818,
+        0.3313661707797856
+      ],
+      "dsp": false,
+      "split": {
+        "raffinate": [
+          0.3386237841232527,
+          0.5865456977627633,
+          0.07483051811398392
+        ],
+        "extract": [
+          0.3556893509216924,
+          0.18091547674689382,
+          0.4633951723314137
+        ],
+        "extract_mole_fraction": 0.6602135574643688,
+        "gibbs_change_over_rt": -0.009391220941286083
+      }
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 303.15,
+      "z": [
+        0.3481870101966436,
+        0.3328539347239046,
+        0.31895905507945177
+      ],
+      "dsp": false,
+      "split": null
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 303.15,
+      "z": [
+        0.3481870101966436,
+        0.3328539347239046,
+        0.31895905507945177
+      ],
+      "dsp": true,
+      "split": null
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 303.15,
+      "z": [
+        0.3328799698445733,
+        0.34513664599148114,
+        0.32198338416394545
+      ],
+      "dsp": false,
+      "split": null
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 303.15,
+      "z": [
+        0.3328799698445733,
+        0.34513664599148114,
+        0.32198338416394545
+      ],
+      "dsp": true,
+      "split": null
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 308.15,
+      "z": [
+        0.3362940376053124,
+        0.33824116649670616,
+        0.32546479589798155
+      ],
+      "dsp": false,
+      "split": null
+    },
+    {
+      "ids": [
+        "benzene",
+        "n-hexane",
+        "n-formylmorpholine"
+      ],
+      "temperature_k": 308.15,
+      "z": [
+        0.3362940376053124,
+        0.33824116649670616,
+        0.32546479589798155
+      ],
+      "dsp": true,
+      "split": null
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "2-methyltetrahydrofuran"
+      ],
+      "temperature_k": 299.4,
+      "z": [
+        0.058286365890166475,
+        0.8185012032107254,
+        0.12321243089910819
+      ],
+      "dsp": false,
+      "split": {
+        "raffinate": [
+          0.013774729325517411,
+          0.9804778871948787,
+          0.005747383479603965
+        ],
+        "extract": [
+          0.19514524235648156,
+          0.3204753229083086,
+          0.48437943473520984
+        ],
+        "extract_mole_fraction": 0.2454182646384746,
+        "gibbs_change_over_rt": -0.05007452144707335
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "2-methyltetrahydrofuran"
+      ],
+      "temperature_k": 299.4,
+      "z": [
+        0.058286365890166475,
+        0.8185012032107254,
+        0.12321243089910819
+      ],
+      "dsp": true,
+      "split": {
+        "raffinate": [
+          0.018340222774401133,
+          0.9707088844453904,
+          0.01095089278020832
+        ],
+        "extract": [
+          0.1252013330694283,
+          0.5635336093498423,
+          0.3112650575807295
+        ],
+        "extract_mole_fraction": 0.3738136634130055,
+        "gibbs_change_over_rt": -0.017458785622909895
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "2-methyltetrahydrofuran"
+      ],
+      "temperature_k": 322.1,
+      "z": [
+        0.05557148341354951,
+        0.8267032178671722,
+        0.11772529871927834
+      ],
+      "dsp": false,
+      "split": {
+        "raffinate": [
+          0.014650203827457721,
+          0.9782848095450509,
+          0.007064986627491325
+        ],
+        "extract": [
+          0.19261971203595624,
+          0.3190458610752589,
+          0.4883344268887849
+        ],
+        "extract_mole_fraction": 0.22993421737251107,
+        "gibbs_change_over_rt": -0.0447000716030074
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "2-methyltetrahydrofuran"
+      ],
+      "temperature_k": 322.1,
+      "z": [
+        0.05557148341354951,
+        0.8267032178671722,
+        0.11772529871927834
+      ],
+      "dsp": true,
+      "split": {
+        "raffinate": [
+          0.019440001170082148,
+          0.9666496913760013,
+          0.013910307453916585
+        ],
+        "extract": [
+          0.1205833318649932,
+          0.5748956981600352,
+          0.30452096997497163
+        ],
+        "extract_mole_fraction": 0.35723049651641825,
+        "gibbs_change_over_rt": -0.013973843549437814
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "2-methyltetrahydrofuran"
+      ],
+      "temperature_k": 341.2,
+      "z": [
+        0.055127030586552925,
+        0.8286896465594025,
+        0.11618332285404458
+      ],
+      "dsp": false,
+      "split": {
+        "raffinate": [
+          0.01582608263813479,
+          0.9755302839244577,
+          0.00864363343740755
+        ],
+        "extract": [
+          0.18858008589600098,
+          0.33006727934136026,
+          0.48135263476263873
+        ],
+        "extract_mole_fraction": 0.22749659751591664,
+        "gibbs_change_over_rt": -0.0386481234019886
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "2-methyltetrahydrofuran"
+      ],
+      "temperature_k": 341.2,
+      "z": [
+        0.055127030586552925,
+        0.8286896465594025,
+        0.11618332285404458
+      ],
+      "dsp": true,
+      "split": {
+        "raffinate": [
+          0.021093481157854088,
+          0.9613428948838321,
+          0.017563623958313856
+        ],
+        "extract": [
+          0.1147117606009663,
+          0.596445049106957,
+          0.2888431902920767
+        ],
+        "extract_mole_fraction": 0.3635353013444298,
+        "gibbs_change_over_rt": -0.010206680645501703
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "cyclopentyl-methyl-ether"
+      ],
+      "temperature_k": 298.1,
+      "z": [
+        0.06300107400486908,
+        0.8374028742353564,
+        0.0995960517597746
+      ],
+      "dsp": false,
+      "split": {
+        "raffinate": [
+          0.018754578746335678,
+          0.9800073963359451,
+          0.0012380249177191985
+        ],
+        "extract": [
+          0.2864717820312234,
+          0.1171665405919044,
+          0.5963616773768722
+        ],
+        "extract_mole_fraction": 0.1652732611712258,
+        "gibbs_change_over_rt": -0.1137488684288476
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "cyclopentyl-methyl-ether"
+      ],
+      "temperature_k": 298.1,
+      "z": [
+        0.06300107400486908,
+        0.8374028742353564,
+        0.0995960517597746
+      ],
+      "dsp": true,
+      "split": {
+        "raffinate": [
+          0.02335258240540383,
+          0.9739984696088667,
+          0.002648947985729606
+        ],
+        "extract": [
+          0.2132932338225352,
+          0.31962158616885805,
+          0.46708518000860677
+        ],
+        "extract_mole_fraction": 0.20874147426394066,
+        "gibbs_change_over_rt": -0.06464082610553556
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "cyclopentyl-methyl-ether"
+      ],
+      "temperature_k": 323.1,
+      "z": [
+        0.0626781571476081,
+        0.8384867171985464,
+        0.09883512565384539
+      ],
+      "dsp": false,
+      "split": {
+        "raffinate": [
+          0.0195332159132136,
+          0.9787471187599093,
+          0.0017196653268771412
+        ],
+        "extract": [
+          0.2796495957883818,
+          0.1331316920110012,
+          0.5872187122006169
+        ],
+        "extract_mole_fraction": 0.16586783675484063,
+        "gibbs_change_over_rt": -0.10047153357141358
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "cyclopentyl-methyl-ether"
+      ],
+      "temperature_k": 323.1,
+      "z": [
+        0.0626781571476081,
+        0.8384867171985464,
+        0.09883512565384539
+      ],
+      "dsp": true,
+      "split": {
+        "raffinate": [
+          0.02389315889477275,
+          0.9724487980222751,
+          0.0036580430829521496
+        ],
+        "extract": [
+          0.205447264995277,
+          0.34536701560818034,
+          0.44918571939654267
+        ],
+        "extract_mole_fraction": 0.21362776687278479,
+        "gibbs_change_over_rt": -0.05374213027723754
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "cyclopentyl-methyl-ether"
+      ],
+      "temperature_k": 343.1,
+      "z": [
+        0.06388999319756324,
+        0.8368877794307805,
+        0.09922222737165624
+      ],
+      "dsp": false,
+      "split": {
+        "raffinate": [
+          0.020728474336949493,
+          0.9769783792308431,
+          0.0022931464322074706
+        ],
+        "extract": [
+          0.2746983174071923,
+          0.15266105708709343,
+          0.5726406255057143
+        ],
+        "extract_mole_fraction": 0.1699474171375385,
+        "gibbs_change_over_rt": -0.08824920382998253
+      }
+    },
+    {
+      "ids": [
+        "furfural",
+        "water",
+        "cyclopentyl-methyl-ether"
+      ],
+      "temperature_k": 343.1,
+      "z": [
+        0.06388999319756324,
+        0.8368877794307805,
+        0.09922222737165624
+      ],
+      "dsp": true,
+      "split": {
+        "raffinate": [
+          0.02506592792101236,
+          0.9700687838860288,
+          0.004865288192958914
+        ],
+        "extract": [
+          0.1977780255117414,
+          0.37760196015546554,
+          0.42462001433279306
+        ],
+        "extract_mole_fraction": 0.2247906534523781,
+        "gibbs_change_over_rt": -0.04389672405895749
+      }
+    }
+  ],
+  "clapeyron_neutral_probe": {
+    "temperature_k": 308.15,
+    "x": [
+      0.4,
+      0.6
+    ],
+    "ln_gamma": [
+      0.17181235648527943,
+      0.060244326355313946
+    ]
+  }
+}
