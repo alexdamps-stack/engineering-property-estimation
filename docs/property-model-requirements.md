@@ -42,8 +42,8 @@ Package requirements for steam, water, glycol coolant, and dry and humid air are
    source unit's package until it reaches a boundary with a different package.
    Explicit stream cutters and automatic boundary transitions require a
    [declared compatibility contract](stream-cutter.md). The
-   current table permits PR ↔ PR-BM with identical ordered canonical component
-   IDs, caloric references, and interaction matrices and sources. Every new
+   table lists the qualified pairs and sets their requirements for canonical
+   component IDs, caloric references, and interaction data. Every new
    pair requires an independently validated transfer contract. The engine
    rejects other transitions as specification errors.
 

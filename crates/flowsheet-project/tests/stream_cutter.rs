@@ -270,7 +270,7 @@ fn empty_streams_and_legacy_scaffold_records() {
 }
 
 #[test]
-fn rejects_mixed_inlets_packages_and_component_order() {
+fn maps_component_order_and_rejects_mixed_inlet_packages() {
     let case = &references().cases[0];
     let Network {
         mut project,
@@ -286,7 +286,7 @@ fn rejects_mixed_inlets_packages_and_component_order() {
         .package
         .with_model(case.destination, "unused for PR / PR-BM");
     reversed.components.reverse();
-    let error = project
+    let calculation = project
         .flowsheet
         .solve_with_stream_cutters(
             package.package(),
@@ -294,9 +294,12 @@ fn rejects_mixed_inlets_packages_and_component_order() {
             &feeds,
             |_| ControlFlow::Continue(()),
         )
-        .unwrap_err();
-    assert_eq!(error.unit, Some(cutter));
-    assert!(error.message.contains("component identities and order"));
+        .unwrap();
+    let state = calculation.streams[&outlet].state.as_ref().unwrap();
+    assert_eq!(
+        state.mole_fractions,
+        [case.composition[1], case.composition[0]]
+    );
 
     let fs = &mut project.flowsheet;
     fs.disconnect(outlet).unwrap();

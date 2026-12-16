@@ -16,7 +16,9 @@ pub use eos_cg::EosCgPackage;
 mod kcl_brine;
 pub use kcl_brine::KclBrinePackage;
 mod flowsheet;
-pub use flowsheet::{FlowsheetPackage, GergPackage, MultiphaseEquilibrium, NrtlPackage, PhaseRole};
+pub use flowsheet::{
+    FlowsheetPackage, GergPackage, MultiphaseEquilibrium, NrtlPackage, PhaseRole, StreamCutterModel,
+};
 mod refrigerant;
 pub use refrigerant::RefrigerantPackage;
 mod selection;

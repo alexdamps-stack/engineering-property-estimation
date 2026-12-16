@@ -3,7 +3,7 @@
 # the current Rust engine against them. Never replaces committed expected values.
 # Covers PR/PR-BM (clapeyron-v1.json), the A7 NRTL/gamma-phi path (nrtl-v1.json),
 # A13 saturation (a13-v1.json), #227 extended saturation (a13-extended-v1.json)
-# and #224 VLLE/LLE (vlle-v1.json).
+# #224 VLLE/LLE (vlle-v1.json), and #754 stream-cutter package contracts.
 using Pkg, SHA
 
 VERSION == v"1.11.7" || error("Clapeyron standard check pins Julia 1.11.7; found $VERSION")
@@ -81,7 +81,8 @@ function assert_matches_committed(candidate, fixture_name)
     println("Fresh Clapeyron reference reproduces committed $fixture_name within its declared tolerances.")
 end
 
-function live(generator_name, fixture_name, candidate, test, variable; minimal_compilation, crate="thermo-solvers")
+function live(generator_name, fixture_name, candidate, test, variable;
+              minimal_compilation, crate="thermo-solvers", extra_flags=``)
     generator = joinpath(@__DIR__, generator_name)
     project = @__DIR__
     # The PR/PR-BM generator avoids minutes of specializing reference-only flash
@@ -89,7 +90,7 @@ function live(generator_name, fixture_name, candidate, test, variable; minimal_c
     # (over 15 min) than compiled (about 1 min), so it runs compiled. Algorithms
     # and AD remain Clapeyron's own implementation either way.
     flags = minimal_compilation ? `--compile=min` : ``
-    run(`$(Base.julia_cmd()) $flags --project=$project $generator --output $candidate`)
+    run(`$(Base.julia_cmd()) $flags $extra_flags --project=$project $generator --output $candidate`)
     assert_matches_committed(candidate, fixture_name)
     cd(ROOT) do
         # Environment inheritance preserves caller CARGO_TARGET_DIR/toolchain settings.
@@ -104,6 +105,7 @@ function main()
     verify_provenance("package-operations-v1.json", "generate_packages.jl")
     verify_provenance("vlle-v1.json", "generate_vlle.jl")
     verify_provenance("a13-extended-v1.json", "generate_a13_extended.jl")
+    verify_provenance("stream-cutter-pairs-v1.json", "generate_stream_cutter_pairs.jl")
     mktempdir() do dir
         live("generate.jl", "clapeyron-v1.json", joinpath(dir,"clapeyron-current.json"), "clapeyron", "THERMO_CLAPEYRON_REFERENCE"; minimal_compilation=true)
         live("generate_nrtl.jl", "nrtl-v1.json", joinpath(dir,"nrtl-current.json"), "nrtl_clapeyron", "THERMO_NRTL_REFERENCE"; minimal_compilation=false)
@@ -111,8 +113,10 @@ function main()
         live("generate_packages.jl", "package-operations-v1.json", joinpath(dir,"packages-current.json"), "package_references", "THERMO_PACKAGE_REFERENCE"; minimal_compilation=false, crate="flowsheet-core")
         live("generate_vlle.jl", "vlle-v1.json", joinpath(dir,"vlle-current.json"), "vlle_clapeyron", "THERMO_VLLE_REFERENCE"; minimal_compilation=false)
         live("generate_a13_extended.jl", "a13-extended-v1.json", joinpath(dir,"a13-extended-current.json"), "a13_extended_clapeyron", "THERMO_A13_EXTENDED_REFERENCE"; minimal_compilation=false, crate="property-packages")
+        # Skip LLVM optimization overhead for the additional cubic specializations.
+        live("generate_stream_cutter_pairs.jl", "stream-cutter-pairs-v1.json", joinpath(dir,"stream-cutter-pairs-current.json"), "stream_cutter_pairs", "THERMO_CUTTER_PAIRS_REFERENCE"; minimal_compilation=false, crate="flowsheet-project", extra_flags=`-O0`)
     end
-    println("Live Clapeyron standard check passed (PR/PR-BM, NRTL, A13 saturation, #226 package operations, #224 VLLE/LLE and #227 extended saturation); fresh references reproduce the committed fixtures, which were not modified.")
+    println("Live Clapeyron standard check passed. Fresh references reproduce the committed fixtures, which were not modified.")
 end
 
 main()

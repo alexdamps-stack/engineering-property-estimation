@@ -33,6 +33,9 @@ pub use module_assembly::ModuleAssemblySpec;
 pub(crate) use set::LinkPlan;
 pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use spreadsheet::*;
+pub(crate) use stream_cutter::audit_closure as audit_cutter_closure;
+pub(crate) use stream_cutter::calculate as calculate_stream_cutter;
+pub use stream_cutter::check_contract as check_package_compatibility;
 pub use stream_cutter::{
     CutterDestination, PackageAssignments, PackageId, PackageLibrary, PackageScope,
     PackageTransition, StreamCutterSpec,
@@ -309,7 +312,9 @@ pub(crate) fn calculate(
         SimpleLogicalSpec::UserUnit(UserUnitSpec::Calculator(_)) => {
             Ok(UnitOutput::new(vec![], 0.0, vec![]))
         }
-        SimpleLogicalSpec::StreamCutter(_) => stream_cutter::calculate(&inputs.material[0], ctx),
+        SimpleLogicalSpec::StreamCutter(_) => {
+            Err("stream cutter requires a package boundary".into())
+        }
         SimpleLogicalSpec::VirtualStream(s) => s.calculate(inputs.material, ctx.component_count()),
         // Its dependency and specification write are handled by the engine.
         SimpleLogicalSpec::Set(_) => Ok(UnitOutput::new(vec![], 0.0, vec![])),

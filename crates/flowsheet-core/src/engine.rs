@@ -784,6 +784,12 @@ impl Flowsheet {
             }
             self.check_reactor_package(u, package)
                 .map_err(|e| fail(u.id, e))?;
+            if let UnitSpec::SimpleLogical(units::SimpleLogicalSpec::ComponentSplitter(spec)) =
+                &u.spec
+            {
+                spec.check_components(&package.component_ids())
+                    .map_err(|e| fail(u.id, e))?;
+            }
             if u.spec.requires_carrier_composition() {
                 let c = feeds
                     .get(&u.id)
@@ -1003,10 +1009,29 @@ impl Flowsheet {
                 .resolve(spec)
                 .map_err(|issue| fail(id, format!("{} {}", issue.field, issue.problem)))?;
             let mut cancelled = false;
-            let output = calculate_unit(u.kind, spec, &inputs, &ctx, &reactions, &mut || {
-                cancelled = cancelled || progress(step).is_break();
-                cancelled
-            });
+            let (output, cutter_balance) = if u.kind == UnitKind::StreamCutter {
+                let stream = ports.material_inlets[0]
+                    .and_then(|stream| self.stream(stream))
+                    .ok_or_else(|| fail(id, "missing stream cutter inlet".into()))?;
+                let (outlet, balance) = units::simple_logical::calculate_stream_cutter(
+                    regions.for_stream(stream),
+                    &inlets[0],
+                    &ctx,
+                )
+                .map_err(|message| fail(id, message))?;
+                (
+                    Ok(UnitOutput::new(vec![outlet], 0.0, vec![])),
+                    Some(balance),
+                )
+            } else {
+                (
+                    calculate_unit(u.kind, spec, &inputs, &ctx, &reactions, &mut || {
+                        cancelled = cancelled || progress(step).is_break();
+                        cancelled
+                    }),
+                    None,
+                )
+            };
             if cancelled {
                 return Err(SolveError::cancelled());
             }
@@ -1091,7 +1116,9 @@ impl Flowsheet {
                 .map(|_| Chemistry::of(package))
                 .transpose()
                 .map_err(|e| fail(id, e.to_string()))?;
-            let balance = if u.kind.is_boundary() || SpreadsheetSpec::for_report(spec).is_some() {
+            let balance = if cutter_balance.is_some() {
+                cutter_balance
+            } else if u.kind.is_boundary() || SpreadsheetSpec::for_report(spec).is_some() {
                 None
             } else {
                 Some(

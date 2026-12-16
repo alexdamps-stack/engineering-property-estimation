@@ -5,12 +5,12 @@ use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::simple_logical::{
     AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec,
     CutterDestination, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, SetQuantity, SetSource,
-    SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetSpec, TankGeometry,
-    TankSizingSpec,
+    SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetSpec, StreamCutterSpec,
+    TankGeometry, TankSizingSpec,
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{DefaultSpecField, Flowsheet, PortMedium};
-use flowsheet_project::{PackageSelection, ProjectPackageLibrary};
+use flowsheet_project::{PackageId, PackageSelection, SubflowsheetTree};
 
 use super::{
     DefaultFields, choice, count_field, drawn_only_note, note_row, opt_field, spreadsheet,
@@ -18,13 +18,91 @@ use super::{
 };
 use crate::units::{Quantity, UnitDisplay};
 
+pub(in crate::panels) fn cutter_form(
+    ui: &mut Ui,
+    spec: &mut StreamCutterSpec,
+    ed: &crate::editor::Editor,
+    id: flowsheet_core::UnitId,
+) {
+    let Some(default) = ed.package.as_ref() else {
+        note_row(ui, "Select a project package first.");
+        return;
+    };
+    let assignments =
+        SubflowsheetTree::new(&ed.subflowsheets).package_assignments(default, &ed.package_library);
+    let inlet_id = ed.fs.preview_cutter_inlet(&assignments, id);
+    let alternate = default
+        .cutter_alternate_choice()
+        .filter(|_| default.pseudo_components.is_empty())
+        .map(|model| default.with_model(model, ""));
+    let inlet = if inlet_id == PackageId::LEGACY_ALTERNATE {
+        alternate.as_ref()
+    } else {
+        ed.package_selection(inlet_id)
+    };
+    let mut choices = vec![(
+        CutterDestination::Project,
+        format!("Project ({})", default.variant.descriptor().short_code),
+        default,
+    )];
+    if (ed.package_library.is_empty() || spec.destination == Some(CutterDestination::Alternate))
+        && let Some(alternate) = alternate.as_ref()
+    {
+        choices.push((
+            CutterDestination::Alternate,
+            format!("Alternate ({})", alternate.variant.descriptor().short_code),
+            alternate,
+        ));
+    }
+    choices.extend(ed.package_library.iter().map(|(&id, entry)| {
+        (
+            CutterDestination::Package(id),
+            entry.display_name().to_owned(),
+            &entry.selection,
+        )
+    }));
+    let text = match spec.destination {
+        Some(destination) => choices
+            .iter()
+            .find(|(id, _, _)| *id == destination)
+            .map_or("Package unavailable", |(_, name, _)| name.as_str()),
+        None => "Choose a destination",
+    };
+    let label = ui.label("Destination package");
+    ComboBox::from_id_salt("cutter_destination")
+        .selected_text(text)
+        .show_ui(ui, |ui| {
+            for (destination, name, selection) in &choices {
+                ui.selectable_value(&mut spec.destination, Some(*destination), name);
+                let status = match inlet {
+                    Some(_) if destination.package_id() == inlet_id => {
+                        "Already used by the inlet".into()
+                    }
+                    Some(inlet) => flowsheet_project::package_compatibility(inlet, selection)
+                        .map_or_else(
+                            |reason| format!("Incompatible · {reason}"),
+                            |()| "Compatible".into(),
+                        ),
+                    None => "Inlet package unavailable".into(),
+                };
+                ui.label(status);
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
+    note_row(
+        ui,
+        "Recalculates equilibrium at the inlet pressure and enthalpy.",
+    );
+}
+
 /// Form of a [`SimpleLogicalSpec`].
 pub(super) fn form(
     ui: &mut Ui,
     spec: &mut SimpleLogicalSpec,
     u: UnitDisplay,
     package: Option<&PackageSelection>,
-    library: &ProjectPackageLibrary,
     fs: &Flowsheet,
 ) {
     let kind = spec.kind();
@@ -144,55 +222,6 @@ pub(super) fn form(
                 ui,
                 "Each outlet copies the source state and scales its flow. Results show the net material and enthalpy added or removed.",
             );
-        }
-        SimpleLogicalSpec::StreamCutter(s) => {
-            if let Some(package) = package {
-                let mut choices = vec![(
-                    CutterDestination::Project,
-                    format!("Project ({})", package.variant.descriptor().short_code),
-                )];
-                // Preserve the implicit choice in a legacy drawing or while
-                // the cutter still refers to the reserved legacy entry.
-                if (library.is_empty() || s.destination == Some(CutterDestination::Alternate))
-                    && package.pseudo_components.is_empty()
-                    && let Some(alternate) = package.cutter_alternate_choice()
-                {
-                    choices.push((
-                        CutterDestination::Alternate,
-                        format!("Alternate ({})", alternate.descriptor().short_code),
-                    ));
-                }
-                choices.extend(library.iter().map(|(&id, entry)| {
-                    (
-                        CutterDestination::Package(id),
-                        entry.display_name().to_owned(),
-                    )
-                }));
-                let text = match s.destination {
-                    Some(destination) => choices
-                        .iter()
-                        .find(|(id, _)| *id == destination)
-                        .map_or("Package unavailable", |(_, name)| name.as_str()),
-                    None => "Choose a destination",
-                };
-                let label = ui.label("Destination package");
-                ComboBox::from_id_salt("cutter_destination")
-                    .selected_text(text)
-                    .show_ui(ui, |ui| {
-                        for (destination, name) in &choices {
-                            ui.selectable_value(&mut s.destination, Some(*destination), name);
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-                ui.end_row();
-                note_row(
-                    ui,
-                    "Recalculates equilibrium at the inlet pressure and enthalpy. Material outlets carry the destination package downstream.",
-                );
-            } else {
-                note_row(ui, "Requires PR or PR-BM with database components.");
-            }
         }
         SimpleLogicalSpec::Tank(s) => {
             vessel_thermal_fields(ui, &mut s.thermal, &mut s.pressure_drop_pa, u);

@@ -10620,7 +10620,7 @@ fn subflowsheet_package_inspector_edit_transitions_and_summary() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     use engineering_desktop_style::theme::ThemePreset;
-    use flowsheet_project::{LibraryPackage, PackageId, Subflowsheet};
+    use flowsheet_project::{LibraryPackage, PackageChoice, PackageId, Subflowsheet};
 
     let mut project =
         flowsheet_project::demonstration(flowsheet_project::CubicVariantChoice::PengRobinson);
@@ -10643,6 +10643,13 @@ fn subflowsheet_package_inspector_edit_transitions_and_summary() {
         LibraryPackage {
             name: Some("Cooling model".into()),
             selection: alternate,
+        },
+    );
+    project.package_library.insert(
+        PackageId(3),
+        LibraryPackage {
+            name: Some("Other Peng–Robinson package".into()),
+            selection: project.package.with_model(PackageChoice::PengRobinson, ""),
         },
     );
     project.subflowsheets.push(Subflowsheet {
@@ -10678,6 +10685,16 @@ fn subflowsheet_package_inspector_edit_transitions_and_summary() {
             Some(PackageId(2))
         );
         h.get_by_label("Boundary transitions");
+        h.query_by_label_contains("Compatibility with")
+            .unwrap()
+            .click_accesskit();
+        h.run();
+        h.get_by_label("Cooling model · Compatible");
+        h.get_by_label("Other Peng–Robinson package · Incompatible · missing stream cutter compatibility contract for these package models and component data");
+        h.query_by_label_contains("Compatibility with")
+            .unwrap()
+            .click_accesskit();
+        h.run();
         assert!(h.get_all_by_role(Role::Link).any(|link| {
             link.accesskit_node()
                 .data()
@@ -12614,14 +12631,14 @@ fn package_library_add_rename_assign_and_remove() {
     click(&mut h, Role::Tab, "Properties");
     select_property_section(&mut h, "Property package");
     click(&mut h, Role::DisclosureTriangle, "Package library");
-    let model = PackageChoice::PengRobinsonBostonMathias
-        .descriptor()
-        .display_name;
-    for _ in 0..2 {
+    for model in [
+        PackageChoice::PengRobinsonBostonMathias,
+        PackageChoice::SoaveRedlichKwong,
+    ] {
         dropdown_trigger(&h, "Add package").focus();
         h.run();
         key(&mut h, Key::Enter);
-        click(&mut h, Role::ListBoxOption, model);
+        click(&mut h, Role::ListBoxOption, model.descriptor().display_name);
     }
     h.get_by_role_and_label(Role::TextInput, "Package 2 name")
         .focus();
@@ -12637,6 +12654,8 @@ fn package_library_add_rename_assign_and_remove() {
     let cutter = unit_of_kind(&h, UnitKind::StreamCutter);
     h.get_by_label("Destination package").click();
     h.run();
+    h.get_by_label("Already used by the inlet");
+    assert_eq!(h.query_all_by_label("Compatible").count(), 2);
     h.get_by_label("Cold side").click();
     h.run();
     let ed = h.state().editor();
@@ -12653,6 +12672,7 @@ fn package_library_add_rename_assign_and_remove() {
     );
     click(&mut h, Role::Button, "Remove package 3");
     let project = h.state().editor().to_project().unwrap();
+    h.get_by_label("Compatible with project default");
     assert_eq!(project.package_library.len(), 1);
     assert_eq!(
         project.package_library[&PackageId(2)].display_name(),

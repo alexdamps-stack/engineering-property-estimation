@@ -774,10 +774,16 @@ fn package_library(ui: &mut Ui, ed: &mut Editor) {
                 .max()
                 .unwrap_or(PackageId::LEGACY_ALTERNATE);
             let id = PackageId(highest.0 + 1);
-            let selection = default.with_model(
+            let mut selection = default.with_model(
                 model,
                 "Explicit zero-kij approximation selected in Add package.",
             );
+            if default.variant.uses_kij() && model.uses_kij() {
+                selection.kij.clone_from(&default.kij);
+                selection
+                    .interaction_source
+                    .clone_from(&default.interaction_source);
+            }
             let checked = if id.0 > flowsheet_core::MAX_IDENTIFIER {
                 Err("Package IDs are exhausted.".into())
             } else {
@@ -796,6 +802,7 @@ fn package_library(ui: &mut Ui, ed: &mut Editor) {
                 Err(error) => ed.status = Some(error),
             }
         }
+        let default = ed.package.as_ref().expect("project has a package");
         let mut rename = None;
         let mut remove = None;
         for (&id, entry) in &ed.package_library {
@@ -825,6 +832,12 @@ fn package_library(ui: &mut Ui, ed: &mut Editor) {
                         remove = Some(id);
                     }
                 });
+                let status = flowsheet_project::package_compatibility(default, &entry.selection)
+                    .map_or_else(
+                        |reason| format!("Incompatible with project default · {reason}"),
+                        |()| "Compatible with project default".to_owned(),
+                    );
+                ui.label(status);
             });
         }
         if let Some((id, name, field)) = rename {

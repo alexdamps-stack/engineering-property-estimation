@@ -12,6 +12,12 @@ pub(super) fn show(ui: &mut Ui, ed: &mut Editor, index: usize, focus: bool) {
     ui.heading(window.title());
     let tag = window.tag;
     let before = window.package;
+    let tree = SubflowsheetTree::new(&ed.subflowsheets);
+    let inherited = tree
+        .parent(index)
+        .and_then(|parent| tree.package_scope(parent))
+        .and_then(|scope| scope.package)
+        .unwrap_or(PackageId::DEFAULT);
     let selected = ui
         .push_id(tag, |ui| {
             let options = std::iter::once((None, None))
@@ -61,6 +67,29 @@ pub(super) fn show(ui: &mut Ui, ed: &mut Editor, index: usize, focus: bool) {
             .and_then(|scope| scope.package)
             .unwrap_or(PackageId::DEFAULT);
         ui.label(format!("Inherited package: {}", ed.package_name(effective)));
+    }
+    if !ed.package_library.is_empty()
+        && let Some(source) = ed.package_selection(inherited)
+    {
+        let name = ed.package_name(inherited);
+        ui.collapsing(format!("Compatibility with {name}"), |ui| {
+            for package in
+                std::iter::once(PackageId::DEFAULT).chain(ed.package_library.keys().copied())
+            {
+                let Some(destination) = ed.package_selection(package) else {
+                    continue;
+                };
+                let status = if package == inherited {
+                    "Same package".into()
+                } else {
+                    flowsheet_project::package_compatibility(source, destination).map_or_else(
+                        |reason| format!("Incompatible · {reason}"),
+                        |()| "Compatible".into(),
+                    )
+                };
+                ui.label(format!("{} · {status}", ed.package_name(package)));
+            }
+        });
     }
     section_heading(ui, "Boundary transitions");
     let mut stream_to_select = None;

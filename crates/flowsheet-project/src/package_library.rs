@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use flowsheet_core::units::SimpleLogicalSpec;
-use flowsheet_core::units::simple_logical::CutterDestination;
+use flowsheet_core::units::simple_logical::{CutterDestination, check_package_compatibility};
 use flowsheet_core::{Calculation, Flowsheet, PackageLibrary, StreamId, UnitId, UnitSpec};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,17 @@ impl LibraryPackage {
 }
 
 pub type ProjectPackageLibrary = BTreeMap<PackageId, LibraryPackage>;
+
+/// Static boundary compatibility. Calculated streams also have to satisfy
+/// the contract's composition and thermodynamic domain.
+pub fn package_compatibility(
+    source: &PackageSelection,
+    destination: &PackageSelection,
+) -> Result<(), String> {
+    let source = source.prepare().map_err(|error| error.to_string())?;
+    let destination = destination.prepare().map_err(|error| error.to_string())?;
+    check_package_compatibility(source.package(), destination.package()).map_err(str::to_owned)
+}
 
 pub fn cutter_destination(spec: &UnitSpec) -> Option<CutterDestination> {
     match spec {

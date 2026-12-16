@@ -1,16 +1,17 @@
-//! An adiabatic, isobaric boundary between PR and PR-BM regions.
+//! Adiabatic, isobaric boundaries between qualified property package regions.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use property_packages::FlowsheetPackage;
-use thermo_models::CubicVariant::{self, PengRobinson, PengRobinsonBostonMathias};
-use thermo_types::{CalculationError, Phase};
 
-use super::{CalcContext, SimpleLogicalSpec, UnitOutput};
+use super::{CalcContext, SimpleLogicalSpec};
 use crate::{
     Flowsheet, MaterialStream, SolveError, StreamId, UnitId, UnitSpec,
-    engine::{balance, empty},
+    engine::Balance,
 };
+
+mod contract;
+use contract::CutterContract;
 
 /// Stable identifier within a flowsheet's package library.
 #[derive(
@@ -70,32 +71,111 @@ pub struct PackageTransition {
 
 pub type PackageLibrary<'a> = BTreeMap<PackageId, &'a dyn FlowsheetPackage>;
 
-// The contract is symmetric and requires identical canonical component order,
-// caloric references, and ordered interactions (including their source).
-const CUTTER_CONTRACTS: &[(CubicVariant, CubicVariant)] =
-    &[(PengRobinson, PengRobinsonBostonMathias)];
-
-fn check_contract(
+/// Compatibility of two prepared packages before any stream state is known.
+pub fn check_contract(
     source: &dyn FlowsheetPackage,
     target: &dyn FlowsheetPackage,
 ) -> Result<(), &'static str> {
-    let unsupported = "missing stream cutter compatibility contract (requires PR and PR-BM with canonical database components)";
-    let (a, ar) = source.stream_cutter_basis().ok_or(unsupported)?;
-    let (b, br) = target.stream_cutter_basis().ok_or(unsupported)?;
-    if !CUTTER_CONTRACTS.contains(&(a, b)) && !CUTTER_CONTRACTS.contains(&(b, a)) {
-        return Err(unsupported);
+    CutterContract::check(source, target).map(|_| ())
+}
+
+type MaterialLinks<'a> = BTreeMap<UnitId, Vec<&'a crate::Stream>>;
+
+fn material_links(fs: &Flowsheet) -> (MaterialLinks<'_>, MaterialLinks<'_>) {
+    let mut incoming = MaterialLinks::new();
+    let mut outgoing = MaterialLinks::new();
+    for stream in fs.material_streams() {
+        incoming.entry(stream.to.unit).or_default().push(stream);
+        outgoing.entry(stream.from.unit).or_default().push(stream);
     }
-    if ar != br {
-        return Err("incompatible caloric references at stream cutter");
+    (incoming, outgoing)
+}
+
+fn scope_package(assignments: &PackageAssignments, unit: UnitId) -> PackageId {
+    assignments
+        .scopes
+        .get(&unit)
+        .map_or(PackageId::DEFAULT, |s| s.package)
+}
+
+fn same_scope(assignments: &PackageAssignments, from: UnitId, to: UnitId) -> bool {
+    let tag = |unit| assignments.scopes.get(&unit).map(|s| s.tag);
+    tag(from) == tag(to)
+}
+
+fn unit_packages(
+    fs: &Flowsheet,
+    assignments: &PackageAssignments,
+    incoming: &MaterialLinks<'_>,
+    outgoing: &MaterialLinks<'_>,
+) -> BTreeMap<UnitId, PackageId> {
+    let base = |unit| scope_package(assignments, unit);
+    let mut units = BTreeMap::new();
+    let mut pending = VecDeque::new();
+    // Cutter outlets, sources and scope entries anchor propagation through
+    // material connections, including those on cycles. Unanchored paths
+    // use their scope's base package.
+    for unit in fs.units() {
+        let package = match &unit.spec {
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(spec)) => Some(
+                spec.destination
+                    .map_or_else(|| base(unit.id), CutterDestination::package_id),
+            ),
+            _ if incoming
+                .get(&unit.id)
+                .is_none_or(|inlets| inlets.iter().any(|s| !same_scope(assignments, s.from.unit, unit.id))) =>
+            {
+                Some(base(unit.id))
+            }
+            _ => None,
+        };
+        if let Some(package) = package {
+            units.insert(unit.id, package);
+            pending.push_back(unit.id);
+        }
     }
-    if source.component_ids() != target.component_ids() {
-        return Err("stream cutter packages require identical component identities and order");
+    while let Some(from) = pending.pop_front() {
+        let package = units[&from];
+        for stream in outgoing.get(&from).into_iter().flatten() {
+            let to = stream.to.unit;
+            if same_scope(assignments, from, to)
+                && let std::collections::btree_map::Entry::Vacant(slot) = units.entry(to)
+            {
+                slot.insert(package);
+                pending.push_back(to);
+            }
+        }
     }
-    let interactions = source.stream_cutter_interactions();
-    if interactions.is_none() || interactions != target.stream_cutter_interactions() {
-        return Err("stream cutter packages require identical interaction matrices and sources");
+    for unit in fs.units() {
+        units.entry(unit.id).or_insert_with(|| base(unit.id));
     }
-    Ok(())
+    units
+}
+
+impl Flowsheet {
+    /// Preview package choices in an incomplete drawing. The solver checks
+    /// whether the resulting boundaries and mixed inlets are valid.
+    pub fn preview_unit_packages(
+        &self,
+        assignments: &PackageAssignments,
+    ) -> BTreeMap<UnitId, PackageId> {
+        let (incoming, outgoing) = material_links(self);
+        unit_packages(self, assignments, &incoming, &outgoing)
+    }
+
+    /// Package arriving at the cutter inlet after any automatic boundary.
+    pub fn preview_cutter_inlet(
+        &self,
+        assignments: &PackageAssignments,
+        cutter: UnitId,
+    ) -> PackageId {
+        self.stream_at(crate::PortRef::new(cutter, 0))
+            .filter(|stream| same_scope(assignments, stream.from.unit, cutter))
+            .map_or_else(
+                || scope_package(assignments, cutter),
+                |stream| self.preview_unit_packages(assignments)[&stream.from.unit],
+            )
+    }
 }
 
 /// Solve-local package assignment. Only material connections carry a package.
@@ -123,8 +203,8 @@ impl<'a> PackageRegions<'a> {
         assignments: &PackageAssignments,
     ) -> Result<Self, SolveError> {
         let scope = |id| assignments.scopes.get(&id);
-        let same_scope = |from, to| scope(from).map(|s| s.tag) == scope(to).map(|s| s.tag);
-        let base = |id| scope(id).map_or(PackageId::DEFAULT, |s| s.package);
+        let same_scope = |from, to| same_scope(assignments, from, to);
+        let base = |id| scope_package(assignments, id);
         let fail = |id, label: &str, message: String| SolveError {
             unit: Some(id),
             message: format!("{label}: {message}"),
@@ -136,65 +216,19 @@ impl<'a> PackageRegions<'a> {
             library: library.clone(),
             ..Self::single(project)
         };
-        let mut material_in = BTreeMap::<_, Vec<_>>::new();
-        let mut material_out = BTreeMap::<_, Vec<_>>::new();
-        for stream in fs.material_streams() {
-            material_in.entry(stream.to.unit).or_default().push(stream);
-            material_out
-                .entry(stream.from.unit)
-                .or_default()
-                .push(stream);
-        }
-        let mut pending = VecDeque::new();
-        let mut cutters = BTreeSet::new();
-        // Cutter outlets, sources and scope entries fix the package independently
-        // of solve order. Propagate from these anchors along same-scope material
-        // edges, even through cycles. An unanchored path uses its scope base.
-        // The inlet checks below reject any conflicting assignment, so the
-        // result does not depend on which anchor reaches a join first.
+        let (material_in, material_out) = material_links(fs);
         for unit in fs.units() {
-            let id = unit.id;
-            let inlets = material_in.get(&id).map_or(&[][..], Vec::as_slice);
-            let initial = match &unit.spec {
-                UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(spec)) => {
-                    cutters.insert(id);
-                    Some(
-                        spec.destination
-                            .ok_or_else(|| {
-                                fail(id, &unit.name, "missing destination package".into())
-                            })?
-                            .package_id(),
-                    )
-                }
-                _ if inlets.is_empty() || inlets.iter().any(|s| !same_scope(s.from.unit, id)) => {
-                    Some(base(id))
-                }
-                _ => None,
-            };
-            if let Some(package) = initial {
-                regions.units.insert(id, package);
-                pending.push_back(id);
+            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(spec)) = &unit.spec
+                && spec.destination.is_none()
+            {
+                return Err(fail(
+                    unit.id,
+                    &unit.name,
+                    "missing destination package".into(),
+                ));
             }
         }
-        while let Some(from) = pending.pop_front() {
-            let package = regions.units[&from];
-            for stream in material_out.get(&from).into_iter().flatten() {
-                let to = stream.to.unit;
-                if same_scope(from, to)
-                    && let std::collections::btree_map::Entry::Vacant(slot) =
-                        regions.units.entry(to)
-                {
-                    slot.insert(package);
-                    pending.push_back(to);
-                }
-            }
-        }
-        for unit in fs.units() {
-            regions
-                .units
-                .entry(unit.id)
-                .or_insert_with(|| base(unit.id));
-        }
+        regions.units = unit_packages(fs, assignments, &material_in, &material_out);
         let name = |id| -> String {
             assignments.names.get(&id).cloned().unwrap_or_else(|| {
                 regions.package(id).map_or_else(
@@ -254,7 +288,7 @@ impl<'a> PackageRegions<'a> {
                         },
                     );
                 }
-                if !cutters.contains(&id) && incoming != outgoing {
+                if unit.kind != crate::UnitKind::StreamCutter && incoming != outgoing {
                     return Err(fail(
                         id,
                         &unit.name,
@@ -267,7 +301,7 @@ impl<'a> PackageRegions<'a> {
                     ));
                 }
             }
-            if cutters.contains(&id) {
+            if unit.kind == crate::UnitKind::StreamCutter {
                 if outgoing == incoming {
                     return Err(fail(
                         id,
@@ -322,20 +356,14 @@ impl<'a> PackageRegions<'a> {
         let Some(transition) = self.transitions.get(&id) else {
             return Ok(None);
         };
-        let package = self
+        let source = self
+            .package(transition.source)
+            .expect("validated transition");
+        let destination = self
             .package(transition.destination)
             .expect("validated transition");
-        let ctx = CalcContext::new(package, None);
-        let outlet = reflash(inlet, &ctx)?;
-        balance(
-            std::slice::from_ref(inlet),
-            std::slice::from_ref(&outlet),
-            0.0,
-            0.0,
-            None,
-            package.component_ids().len(),
-            None,
-        )?;
+        let ctx = CalcContext::new(destination, None);
+        let (outlet, _) = CutterContract::check(source, destination)?.transfer(inlet, &ctx)?;
         Ok(Some(outlet))
     }
 
@@ -357,58 +385,21 @@ impl<'a> PackageRegions<'a> {
     }
 }
 
-pub(super) fn calculate(inlet: &MaterialStream, ctx: &CalcContext) -> Result<UnitOutput, String> {
-    Ok(UnitOutput::new(vec![reflash(inlet, ctx)?], 0.0, vec![]))
+pub(crate) fn calculate(
+    source: &dyn FlowsheetPackage,
+    inlet: &MaterialStream,
+    ctx: &CalcContext,
+) -> Result<(MaterialStream, Balance), String> {
+    CutterContract::check(source, ctx.package())?.transfer(inlet, ctx)
 }
 
-fn reflash(inlet: &MaterialStream, ctx: &CalcContext) -> Result<MaterialStream, String> {
-    let package = ctx.package();
-    let (_, reference) = package.stream_cutter_basis().ok_or_else(|| {
-        CalculationError::UnsupportedCapability("stream cutter destination package".into())
-            .to_string()
-    })?;
-    if inlet.molar_flow_mol_s == 0.0 {
-        return Ok(empty());
-    }
-    let state = inlet
-        .state
-        .as_ref()
-        .ok_or("stream cutter inlet has flow but no state")?;
-    let check_reference = |state: &property_packages::EquilibriumState| {
-        if state.phases.is_empty()
-            || state
-                .phases
-                .iter()
-                .any(|p| p.state.caloric_reference != reference)
-        {
-            Err("stream cutter state has an incompatible caloric reference")
-        } else {
-            Ok(())
-        }
-    };
-    check_reference(state)?;
-    if state
-        .phases
-        .iter()
-        .filter(|p| p.phase == Phase::Liquid && p.phase_fraction > 0.0)
-        .count()
-        > 1
-    {
-        return Err("stream cutter does not support an inlet with multiple liquid phases".into());
-    }
-    let converted = ctx.ph(&state.mole_fractions, state.pressure_pa, state.enthalpy())?;
-    check_reference(&converted)?;
-    if converted.pressure_pa != state.pressure_pa {
-        return Err("stream cutter destination flash did not preserve inlet pressure".into());
-    }
-    let outlet = MaterialStream {
-        particles: Vec::new(),
-        molar_flow_mol_s: inlet.molar_flow_mol_s,
-        state: Some(converted),
-    };
-    check_mass_closure(inlet, &outlet)?;
-    // The engine checks component and energy balances for the two states.
-    Ok(outlet)
+pub(crate) fn audit_closure(
+    source: &dyn FlowsheetPackage,
+    destination: &dyn FlowsheetPackage,
+    inlet: &MaterialStream,
+    outlet: &MaterialStream,
+) -> Result<Balance, String> {
+    CutterContract::check(source, destination)?.audit_closure(inlet, outlet)
 }
 
 pub(crate) fn check_mass_closure(

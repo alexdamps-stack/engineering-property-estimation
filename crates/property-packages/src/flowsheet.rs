@@ -27,6 +27,13 @@ use crate::{
 mod multiphase;
 pub use multiphase::{MultiphaseEquilibrium, PhaseRole};
 
+/// Model formulations that can be named in a stream-cutter contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamCutterModel {
+    Cubic(CubicVariant),
+    NrtlIdealGas,
+}
+
 /// Equilibrium operations required by a sequential flowsheet.
 pub trait FlowsheetPackage: Debug + Send + Sync {
     /// Independent, pressure-invariant dry-solid caloric method. The constituent
@@ -114,6 +121,12 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
     /// refer to canonical embedded records, and TP/PH must use this reference.
     fn stream_cutter_basis(&self) -> Option<(CubicVariant, CaloricReference)> {
         None
+    }
+
+    /// Formulation and caloric reference available for boundary qualification.
+    fn stream_cutter_model(&self) -> Option<(StreamCutterModel, CaloricReference)> {
+        self.stream_cutter_basis()
+            .map(|(model, reference)| (StreamCutterModel::Cubic(model), reference))
     }
 
     /// Ordered interaction matrix and its source for a cutter compatibility check.
@@ -472,6 +485,22 @@ impl NrtlPackage {
 }
 
 impl FlowsheetPackage for NrtlPackage {
+    fn stream_cutter_model(&self) -> Option<(StreamCutterModel, CaloricReference)> {
+        (!self.model.is_aqueous_henry()
+            && self.model.vapor_model() == thermo_models::VaporModel::IdealGas
+            && self
+                .model
+                .components()
+                .iter()
+                .all(|c| !c.is_local_catalog() && !c.is_pseudo()))
+        .then(|| {
+            (
+                StreamCutterModel::NrtlIdealGas,
+                ActivityModel::caloric_reference(),
+            )
+        })
+    }
+
     fn stream_cutter_model_name(&self) -> &str {
         if self.model.is_aqueous_henry() {
             "Aqueous Henry (NRTL)"
@@ -882,8 +911,12 @@ impl FlowsheetPackage for CubicPackage {
     }
 
     fn stream_cutter_basis(&self) -> Option<(CubicVariant, CaloricReference)> {
-        (!self.model().components().iter().any(Component::is_pseudo))
-            .then(|| (self.model().variant(), CubicModel::caloric_reference()))
+        (!self
+            .model()
+            .components()
+            .iter()
+            .any(|c| c.is_pseudo() || c.is_local_catalog()))
+        .then(|| (self.model().variant(), CubicModel::caloric_reference()))
     }
 
     fn temperature_interval(&self) -> [f64; 2] {
