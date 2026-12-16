@@ -123,11 +123,22 @@ impl Editor {
         }
         let package_changed = self.package != inputs.package;
         self.package = inputs.package;
-        if self
+        let changed: std::collections::BTreeSet<_> = self
             .package_library
-            .keys()
-            .any(|id| !inputs.package_library.contains_key(id))
-        {
+            .iter()
+            .filter_map(|(id, old)| {
+                inputs
+                    .package_library
+                    .get(id)
+                    .is_none_or(|new| old.selection != new.selection)
+                    .then_some(*id)
+            })
+            .collect();
+        if !changed.is_empty() {
+            self.cancel_solve();
+            if let Some(results) = &mut self.results {
+                results.retain_packages(|id| !changed.contains(&id));
+            }
             self.clipboard = None;
         }
         self.package_library = inputs.package_library;

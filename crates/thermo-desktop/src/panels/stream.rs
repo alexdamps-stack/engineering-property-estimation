@@ -5,9 +5,7 @@ use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
 use flowsheet_project::{StreamResult, format_utc};
 
 use super::liquid_speciation;
-use super::presentation::{
-    StreamProperty, component_names, dry_mass_share, duty_text, fraction_value,
-};
+use super::presentation::{StreamProperty, dry_mass_share, duty_text, fraction_value};
 use super::{ProjectAction, result_value, result_warning, stale_notice};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::ui_style::section_heading;
@@ -65,14 +63,6 @@ pub(super) fn stream_properties(
     }
     section_heading(ui, "Results");
     let u = ed.display();
-    let components = ed
-        .stream_presentation(id, &fps)
-        .material
-        .and_then(|result| ed.package_library.get(&result.package_id?))
-        .map_or_else(
-            || component_names(ed),
-            |entry| entry.selection.components.clone(),
-        );
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let stale = status == Some(ItemStatus::Stale);
@@ -200,6 +190,7 @@ pub(super) fn stream_properties(
                     phase_readings(ui, u, s.phases.iter().map(property), "Unavailable", stale);
                     ui.end_row();
                 }
+                let components = ed.composition(r).map_or(&[][..], |c| c.components);
                 for (i, id) in components.iter().enumerate() {
                     let component = crate::component_display::ComponentDisplay::new(id);
                     ui.label(format!(

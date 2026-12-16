@@ -442,6 +442,7 @@ impl Project {
         };
         let results = results.cloned().map(|mut r| {
             r.retain_existing(fs);
+            r.retain_packages(|id| self.package_library.contains_key(&id));
             r.block_recycles.retain(|tag, _| {
                 self.subflowsheets
                     .iter()
@@ -461,6 +462,12 @@ impl Project {
             }
             r
         });
+        if let Some(problem) = results
+            .as_ref()
+            .and_then(|r| r.first_component_mismatch(&self.package, &self.package_library))
+        {
+            return Err(ProjectError::Invalid(problem));
+        }
         if let Some(what) = results.as_ref().and_then(ResultSet::first_non_finite) {
             return Err(non_finite(&what));
         }
@@ -674,6 +681,9 @@ impl Project {
             ));
         }
         crate::package_library::prepare_additional(&file.package_library)?;
+        if let Some(results) = &mut file.results {
+            results.retain_packages(|id| file.package_library.contains_key(&id));
+        }
         if let Some(problem) = file
             .results
             .as_ref()

@@ -21213,6 +21213,99 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
 }
 
 #[test]
+fn scoped_mixture_across_boundary_in_reopened_table_and_analysis() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::{
+        LibraryPackage, PackageChoice, PackageId, PackageSelection, Project, Subflowsheet,
+    };
+
+    let mut project = Project::new(PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["methane".into(), "ethane".into()],
+        "Test",
+    ));
+    let mut selection = project
+        .package
+        .with_model(PackageChoice::PengRobinsonBostonMathias, "Test");
+    selection.components.reverse();
+    project.package_library.insert(
+        PackageId(2),
+        LibraryPackage {
+            name: None,
+            selection,
+        },
+    );
+    let fs = &mut project.flowsheet;
+    let feed = fs.add_unit(UnitKind::Feed);
+    let product = fs.add_unit(UnitKind::Product);
+    fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(320.0),
+            pressure_pa: Some(101325.0),
+            molar_flow_mol_s: Some(1.0),
+        },
+    );
+    let valve = fs.add_unit(UnitKind::Valve);
+    fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(90000.0)),
+        },
+    );
+    let stream = fs
+        .connect(PortRef::new(feed, 0), PortRef::new(valve, 0))
+        .unwrap();
+    fs.connect(PortRef::new(valve, 1), PortRef::new(product, 0))
+        .unwrap();
+    project.feeds.insert(feed, vec![0.2, 0.8]);
+    project.subflowsheets.push(Subflowsheet {
+        units: vec![valve, product],
+        minimized: false,
+        tag: 1,
+        name: None,
+        parent: None,
+        solve_as_block: None,
+        package: Some(PackageId(2)),
+    });
+    let mut app = FlowsheetApp::default();
+    app.editor_mut().load_project(project);
+    solve_now(&mut app);
+    let text = app.editor().to_project().unwrap().to_json().unwrap();
+    app.editor_mut()
+        .load_project(Project::from_json(&text).unwrap());
+    let result = &app.editor().results.as_ref().unwrap().streams[&stream];
+    assert_eq!(result.package_id, Some(PackageId(2)));
+    assert!(result.upstream_package_id.is_some());
+    app.editor_mut().select(Some(Selection::Stream(stream)));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_role_and_label(Role::Splitter, "Results height")
+        .focus();
+    h.run();
+    for _ in 0..6 {
+        key(&mut h, Key::ArrowUp);
+    }
+    h.get_by_label("methane (CH₄) mole fraction (mol%)");
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream S1, Mole fraction of methane, 20.000 mol%. Current result",
+    );
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    select_property_section(&mut h, "Property analysis");
+    dropdown_trigger(&h, "Copy from stream").click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "S1")
+        .click_accesskit();
+    h.run();
+    let methane = h.get_by_role_and_label(Role::SpinButton, "methane mole fraction (mol%)");
+    assert_eq!(methane.accesskit_node().data().numeric_value(), Some(20.0));
+}
+
+#[test]
 fn stream_table_copies_values_with_units_and_status() {
     let mut app = FlowsheetApp::with_demonstration();
     app.editor_mut().start_solve(None);
@@ -23600,6 +23693,70 @@ fn reactor_flowsheet() -> (FlowsheetApp, UnitId) {
 }
 
 #[test]
+fn scoped_mixture_reactor_inputs_use_inherited_package() {
+    use flowsheet_project::{
+        LibraryPackage, PackageChoice, PackageId, PackageSelection, Subflowsheet,
+    };
+
+    let (mut app, reactor) = reactor_flowsheet();
+    let mut project = app.editor().to_project().unwrap();
+    let yield_id = project
+        .flowsheet
+        .units()
+        .find(|u| u.kind == UnitKind::YieldReactor)
+        .unwrap()
+        .id;
+    let gibbs = project.flowsheet.add_unit(UnitKind::GibbsReactor);
+    project.package_library.insert(
+        PackageId(2),
+        LibraryPackage {
+            name: None,
+            selection: project.package.clone(),
+        },
+    );
+    project.package = PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["ethane".into()],
+        "Test",
+    );
+    let parent = Subflowsheet {
+        tag: 1,
+        name: None,
+        parent: None,
+        minimized: false,
+        solve_as_block: None,
+        units: vec![],
+        package: Some(PackageId(2)),
+    };
+    let child = Subflowsheet {
+        tag: 2,
+        parent: Some(1),
+        package: None,
+        units: project.flowsheet.units().map(|u| u.id).collect(),
+        ..parent.clone()
+    };
+    project.subflowsheets = vec![parent, child];
+    app.editor_mut().load_project(project);
+    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_label("Ready");
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Unit(yield_id)));
+    h.run();
+    h.get_by_label("oxygen");
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Unit(gibbs)));
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "oxygen");
+    assert!(
+        h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "ethane")
+            .is_none()
+    );
+}
+
+#[test]
 fn snapshot_solved_reactors() {
     let (mut app, conv) = reactor_flowsheet();
     solve_now(&mut app);
@@ -24209,6 +24366,27 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
         column,
         UnitSpec::Columns(ColumnSpec::Shortcut(spec.clone())),
     );
+    // The local package keeps the feed order. The default has the opposite order.
+    let mut project = ed.to_project().unwrap();
+    let local = flowsheet_project::PackageId(2);
+    project.package_library.insert(
+        local,
+        flowsheet_project::LibraryPackage {
+            name: None,
+            selection: project.package.clone(),
+        },
+    );
+    project.package.components.reverse();
+    project.subflowsheets.push(flowsheet_project::Subflowsheet {
+        tag: 1,
+        name: None,
+        parent: None,
+        minimized: false,
+        solve_as_block: None,
+        units: vec![feed, column, top, bottom],
+        package: Some(local),
+    });
+    ed.load_project(project);
     ed.selection = Some(Selection::Unit(column));
 
     let mut h = harness(app, egui::Theme::Dark);
@@ -24267,8 +24445,9 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
     finish_solve(&mut h);
     h.get_by_label("Minimum stages (Fenske)");
     h.get_by_label("Theoretical stages (Gilliland)");
-    h.get_by_label("ethane to distillate");
-    h.get_by_label("propane to distillate");
+    let ethane = h.get_by_label("ethane to distillate").rect();
+    let propane = h.get_by_label("propane to distillate").rect();
+    assert!(ethane.top() < propane.top());
     h.get_by_label("Feed stage from top (Kirkbride)");
     h.get_by_label("Condenser duty (+ removed)");
     h.get_by_label("Reboiler duty (+ supplied)");
@@ -24276,6 +24455,7 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
     h.get_by_label("Estimated tangent-to-tangent");
     let result = h.state().editor().results.as_ref().unwrap();
     let estimate = result.units[&column].shortcut_column.as_ref().unwrap();
+    assert!((estimate.distillate_recoveries[0].unwrap() - 0.98).abs() < 1e-12);
     assert!((estimate.reflux_ratio / estimate.minimum_reflux_ratio - 1.3).abs() < 1e-12);
     assert!((result.streams[&distillate].molar_flow_mol_s - 41.0).abs() < 1e-9);
     let duties = [estimate.condenser_duty_w, estimate.reboiler_duty_w];

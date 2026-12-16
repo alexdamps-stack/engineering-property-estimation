@@ -4,6 +4,21 @@ use flowsheet_project::PackageChoice;
 
 use super::*;
 
+#[test]
+fn scoped_mixture_study_output() {
+    let (ed, stream, _) = crate::editor::scoped_mixture(&["methane", "ethane"]);
+    let project = ed.to_project().unwrap();
+    let value = |name: &str| {
+        flow_output(
+            &Output::StreamFraction(stream.0, name.into()),
+            &project,
+            project.results.as_ref().unwrap(),
+        )
+    };
+    assert_eq!(value("methane"), Some(0.2));
+    assert_eq!(value("propane"), None);
+}
+
 fn binding<T>(key: T) -> Binding<T> {
     Binding {
         key,

@@ -8,9 +8,7 @@ use eframe::egui::{
 use engineering_desktop_style::theme::ValueRole;
 use flowsheet_core::{DefaultSpecField, StreamId, UnitSpec};
 
-use super::presentation::{
-    StreamColumn, StreamProperty, component_names, fraction_value, stream_columns,
-};
+use super::presentation::{StreamColumn, StreamProperty, component_names, stream_columns};
 use super::status_style;
 use super::stream_rows::StreamRowKey;
 use crate::component_display::{ComponentDisplay, diagnostic_component_names, formula_subscripts};
@@ -74,7 +72,7 @@ pub(crate) fn stream_table_export(
                     .status
                     .map_or("Unavailable", |status| super::status_mark(status).1)
                     .to_owned(),
-                _ => row.number(c, units, &components).map_or_else(
+                _ => row.number(c, units).map_or_else(
                     || {
                         row.unavailable_reason(c)
                             .map_or_else(String::new, |reason| format!("Unavailable. {reason}"))
@@ -199,7 +197,7 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor, reveal_selection: bool)
     }
     let rows = keys
         .into_iter()
-        .map(|key| TableRow::new(key, ed, &cols, &components, &selected, &theme))
+        .map(|key| TableRow::new(key, ed, &cols, &selected, &theme))
         .collect::<Vec<_>>();
     let mut activated = None;
     let selection_id = ui.make_persistent_id("stream_table_selection");
@@ -347,14 +345,13 @@ impl TableRow {
         key: StreamRowKey,
         ed: &Editor,
         cols: &[(StreamId, StreamColumn<'_>)],
-        components: &[String],
         selected: &[bool],
         theme: &Theme,
     ) -> Self {
         let units = ed.display();
         let numbers = cols
             .iter()
-            .map(|(_, col)| key.number(col, units, components))
+            .map(|(_, col)| key.number(col, units))
             .collect::<Vec<_>>();
         let decimals = units.table_decimals(numbers.iter().flatten().copied());
         let values = cols
@@ -821,20 +818,14 @@ impl StreamRowKey {
         ed.fs.unit(port.unit).map_or("?", |unit| &unit.name)
     }
 
-    fn number(
-        &self,
-        col: &StreamColumn<'_>,
-        units: UnitDisplay,
-        components: &[String],
-    ) -> Option<f64> {
+    fn number(&self, col: &StreamColumn<'_>, units: UnitDisplay) -> Option<f64> {
         let result = col.result.material?;
         match self {
             Self::Property(p) => p.display_value(result, units),
-            Self::Fraction(name) => {
-                let index = components.iter().position(|component| component == name)?;
-                let state = result.state.as_ref()?;
-                fraction_value(&state.mole_fractions, index, units)
-            }
+            Self::Fraction(name) => Some(units.si_to_display(
+                crate::units::Quantity::Fraction,
+                col.composition?.fraction(name)?,
+            )),
             Self::LiquidPh => col.liquid()?.result.ph,
             Self::LiquidLoading => Some(col.liquid()?.result.co2_loading_mol_per_mol_mea),
             Self::LiquidIonicStrength => col.liquid()?.ionic_strength(),
@@ -1008,6 +999,26 @@ fn tsv_cell(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_mixture_exports_by_species() {
+        let (mut ed, _, _) = crate::editor::scoped_mixture(&["methane", "ethane"]);
+        for (sep, ids) in [('\t', false), (',', false), (',', true)] {
+            let text = stream_table_export(&mut ed, sep, ids);
+            assert!(
+                text.contains(&format!("x methane{sep}mol%{sep}20{sep}80")),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("x ethane{sep}mol%{sep}80{sep}20")),
+                "{text}"
+            );
+        }
+        let (mut ed, _, _) = crate::editor::scoped_mixture(&["methane", "propane"]);
+        let text = stream_table_tsv(&mut ed);
+        assert!(text.contains("x ethane\tmol%\t80\t\n"), "{text}");
+        assert!(text.contains("x propane\tmol%\t\t20"), "{text}");
+    }
 
     #[test]
     fn tsv_cells_keep_one_cell_per_name() {

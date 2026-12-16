@@ -2341,6 +2341,26 @@ impl ResultSet {
         None
     }
 
+    /// Drop results whose package identity would be lost on save or reused.
+    /// The implicit alternate and the default share a component roster.
+    pub fn retain_packages(&mut self, keep: impl Fn(PackageId) -> bool) {
+        let available = |id: Option<PackageId>| {
+            id.is_none_or(|id| {
+                matches!(id, PackageId::DEFAULT | PackageId::LEGACY_ALTERNATE) || keep(id)
+            })
+        };
+        let count = self.units.len() + self.streams.len();
+        self.units.retain(|_, unit| available(unit.package_id));
+        self.streams.retain(|_, stream| {
+            available(stream.package_id) && available(stream.upstream_package_id)
+        });
+        if self.units.len() + self.streams.len() != count {
+            self.order.retain(|id| self.units.contains_key(id));
+            self.recycle = None;
+            self.block_recycles.clear();
+        }
+    }
+
     /// Removes entries for units and streams that no longer exist.
     pub fn retain_existing(&mut self, fs: &Flowsheet) {
         self.units.retain(|id, _| fs.unit(*id).is_some());
