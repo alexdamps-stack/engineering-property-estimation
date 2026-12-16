@@ -138,13 +138,6 @@ impl<'a> PackageRegions<'a> {
         };
         let mut material_in = BTreeMap::<_, Vec<_>>::new();
         let mut material_out = BTreeMap::<_, Vec<_>>::new();
-        let mut successors = BTreeMap::<_, Vec<_>>::new();
-        for stream in fs.streams() {
-            successors
-                .entry(stream.from.unit)
-                .or_default()
-                .push(stream.to.unit);
-        }
         for stream in fs.material_streams() {
             material_in.entry(stream.to.unit).or_default().push(stream);
             material_out
@@ -154,9 +147,11 @@ impl<'a> PackageRegions<'a> {
         }
         let mut pending = VecDeque::new();
         let mut cutters = BTreeSet::new();
-        // A cutter overrides its scope downstream until another cutter or
-        // a scope boundary. An inlet at a scope boundary uses that scope's
-        // configured package. Ordinary units still require agreeing inlets.
+        // Cutter outlets, sources and scope entries fix the package independently
+        // of solve order. Propagate from these anchors along same-scope material
+        // edges, even through cycles. An unanchored path uses its scope base.
+        // The inlet checks below reject any conflicting assignment, so the
+        // result does not depend on which anchor reaches a join first.
         for unit in fs.units() {
             let id = unit.id;
             let inlets = material_in.get(&id).map_or(&[][..], Vec::as_slice);
@@ -171,7 +166,9 @@ impl<'a> PackageRegions<'a> {
                             .package_id(),
                     )
                 }
-                _ if inlets.iter().any(|s| !same_scope(s.from.unit, id)) => Some(base(id)),
+                _ if inlets.is_empty() || inlets.iter().any(|s| !same_scope(s.from.unit, id)) => {
+                    Some(base(id))
+                }
                 _ => None,
             };
             if let Some(package) = initial {
@@ -215,31 +212,7 @@ impl<'a> PackageRegions<'a> {
                 .ok_or("destination package is missing from the library")?;
             check_contract(source, target)
         };
-        let has_cycle = fs.find_cycle().is_some();
         let transition_error = |stream: &crate::Stream, label: &str, from, to| {
-            let mut visited = BTreeSet::new();
-            let mut pending = if has_cycle {
-                vec![stream.to.unit]
-            } else {
-                Vec::new()
-            };
-            while let Some(id) = pending.pop() {
-                if id == stream.from.unit {
-                    return Some(fail(
-                        stream.to.unit,
-                        label,
-                        format!(
-                            "recycle crosses a package boundary ({} to {} on {}); the recycle must stay in one package region",
-                            name(from),
-                            name(to),
-                            stream.name
-                        ),
-                    ));
-                }
-                if visited.insert(id) {
-                    pending.extend(successors.get(&id).into_iter().flatten().copied());
-                }
-            }
             contract(from, to).err().map(|reason| {
                 fail(
                     stream.to.unit,
@@ -286,9 +259,10 @@ impl<'a> PackageRegions<'a> {
                         id,
                         &unit.name,
                         format!(
-                            "material inlets use different packages ({} and {}); place a stream cutter before joining them",
+                            "material inlets use different packages ({} and {} on {}); place a stream cutter before joining them",
                             name(incoming),
-                            name(outgoing)
+                            name(outgoing),
+                            stream.name
                         ),
                     ));
                 }
@@ -432,6 +406,15 @@ fn reflash(inlet: &MaterialStream, ctx: &CalcContext) -> Result<MaterialStream, 
         molar_flow_mol_s: inlet.molar_flow_mol_s,
         state: Some(converted),
     };
+    check_mass_closure(inlet, &outlet)?;
+    // The engine checks component and energy balances for the two states.
+    Ok(outlet)
+}
+
+pub(crate) fn check_mass_closure(
+    inlet: &MaterialStream,
+    outlet: &MaterialStream,
+) -> Result<(), String> {
     let mass = inlet.mass_flow_kg_s();
     let outlet_mass = outlet.mass_flow_kg_s();
     if !mass.is_finite()
@@ -440,6 +423,5 @@ fn reflash(inlet: &MaterialStream, ctx: &CalcContext) -> Result<MaterialStream, 
     {
         return Err("stream cutter mass balance failed (1e-8 relative budget)".into());
     }
-    // The engine checks component and energy balances for the two states.
-    Ok(outlet)
+    Ok(())
 }

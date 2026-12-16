@@ -10688,9 +10688,30 @@ fn subflowsheet_package_inspector_edit_transitions_and_summary() {
         h.run();
         assert!(h.query_by_label_contains("Net heat duty").is_some());
         assert!(h.query_by_label_contains("Net shaft power").is_some());
-        assert!(h.output().shapes.iter().any(|entry| {
-            matches!(&entry.shape, egui::Shape::Text(text) if text.galley.text().contains("Package change"))
-        }));
+        let text_shapes = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|entry| match &entry.shape {
+                egui::Shape::Text(text) => Some(text),
+                _ => None,
+            });
+        let valve_tag = text_shapes
+            .clone()
+            .find(|text| text.galley.text() == "V-100")
+            .expect("valve tag on the canvas");
+        let valve_bounds = egui::Rect::from_min_size(valve_tag.pos, valve_tag.galley.size());
+        let badges: Vec<_> = text_shapes
+            .filter(|text| text.galley.text() == "Package change")
+            .collect();
+        assert!(!badges.is_empty());
+        for text in badges {
+            let bounds = egui::Rect::from_min_size(
+                text.pos - egui::vec2(13.0, 2.5),
+                text.galley.size() + egui::vec2(20.0, 5.0),
+            );
+            assert!(!valve_bounds.expand(9.0).intersects(bounds));
+        }
         let (_, boundary) = h
             .state()
             .editor()

@@ -79,6 +79,20 @@ julia --project=validation/julia validation/julia/generate_stream_cutter.jl --ou
   policy for missing components and composition-indexed unit specifications.
   Pseudo-component support needs shared characterization identity beyond its
   project-local ID.
-- Recycles can solve inside a package region. A recycle containing a
-  package-changing stream or cutter is rejected during specification validation.
-  Cross-package loops and VLLE transfer require further qualification.
+- VLLE transfer requires further qualification.
+
+## Recycles
+
+Compatible package regions can participate in the same recycle, including
+inside or across a solve block. Cutter outlets, material sources and scope
+entries anchor package assignment before tear initialization. Within a scope the
+assignment follows material connections, including those on cycles. Paths
+without an anchor use the scope's base package. If two paths reach a regular
+unit with different packages, the solver names the conflicting inlet and
+requires a cutter before the join.
+
+A tear on a scope boundary represents the receiving side of the stream. Its
+starting state, updates and residuals use the receiving package. The boundary
+still checks component flow on the shared canonical IDs, mass and energy
+on the shared caloric basis. The closed tear also satisfies the cutter's
+component, mass and energy tolerances on the receiving side.

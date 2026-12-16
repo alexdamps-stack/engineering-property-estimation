@@ -202,8 +202,10 @@ impl RecycleStudySeed {
                 let id = StreamId(id);
                 let stream = project.flowsheet.stream(id).expect("checked tear");
                 let unit = stream.to.unit;
+                // Continuation excludes explicit cutters. Implicit transitions
+                // store their tear states on the receiving side.
                 let package = packages
-                    .get(tree.package_id_for_unit(stream.from.unit))
+                    .get(tree.package_id_for_unit(unit))
                     .ok_or_else(|| failure(format!("{id}: missing tear property package")))?
                     .package();
                 let count = package.component_ids().len();

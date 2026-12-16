@@ -496,7 +496,7 @@ pub(crate) fn recycle_study_package_fingerprint(
     let tree = SubflowsheetTree::new(&project.subflowsheets);
     let mut hash = None;
     for &id in tears {
-        let package = tree.package_id_for_unit(project.flowsheet.stream(id)?.from.unit);
+        let package = tree.package_id_for_unit(project.flowsheet.stream(id)?.to.unit);
         if package != PackageId::DEFAULT {
             let hash = hash.get_or_insert_with(|| {
                 let mut h = Fnv::new();
