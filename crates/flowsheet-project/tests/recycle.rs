@@ -400,6 +400,7 @@ fn recycle_window(project: &Project) -> flowsheet_project::Subflowsheet {
         tag: 1,
         name: Some("Local loop".into()),
         parent: None,
+        package: None,
         solve_as_block: None,
     }
 }
@@ -537,6 +538,7 @@ fn nested_block_converges_before_the_enclosing_recycle_closes() {
         tag: 2,
         name: Some("Enclosing loop".into()),
         parent: None,
+        package: None,
         solve_as_block: Some(BlockSolveSettings {
             method: RecycleSolver::Broyden,
             tolerance: 1e-12,

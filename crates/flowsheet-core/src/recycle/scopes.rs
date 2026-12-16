@@ -324,22 +324,42 @@ impl Flowsheet {
         options: BlockSolveOptions<'_>,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        let plan = self.block_plan(options.blocks)?;
+        self.solve_blocks_with_package_assignments(
+            package,
+            library,
+            &crate::PackageAssignments::default(),
+            feeds,
+            options,
+            progress,
+        )
+    }
+
+    /// Solves enabled blocks using the same package regions as the flat sequence.
+    pub fn solve_blocks_with_package_assignments(
+        &self,
+        package: &dyn FlowsheetPackage,
+        library: &crate::PackageLibrary<'_>,
+        assignments: &crate::PackageAssignments,
+        feeds: &FeedCompositions,
+        options: BlockSolveOptions<'_>,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
         let cutters = self.units().any(|u| u.kind == UnitKind::StreamCutter);
-        if cutters {
-            self.check_cutter_cycle()?;
-            if plan.all_tears().next().is_some() {
-                return Err(error(
-                    "Projects with stream cutters require an acyclic solve sequence. Check for connections that leave a solve block and return to it.",
-                ));
-            }
+        let regions = if cutters || !assignments.scopes.is_empty() {
+            PackageRegions::assign(self, package, library, assignments)?
+        } else {
+            PackageRegions::single(package)
+        };
+        let plan = self.block_plan(options.blocks)?;
+        if let Some(id) = plan
+            .all_tears()
+            .find(|id| regions.transitions.contains_key(id))
+        {
+            return Err(error(format!(
+                "Recycle tear {id} crosses a package boundary in the block solve sequence."
+            )));
         }
         self.solve_outer(package, library, progress, |trial, progress| {
-            let regions = if cutters {
-                PackageRegions::assign(trial, &trial.calculation_order()?, package, library)?
-            } else {
-                PackageRegions::single(package)
-            };
             trial.validate_inputs(&regions, feeds)?;
             let baseline = Self::new_calculation(self, &regions, feeds, plan.units.len());
             let mut step = |mut step: SolveProgress| {
@@ -362,7 +382,7 @@ impl Flowsheet {
                 options.recycle,
                 &mut step,
             )?;
-            trial.audit_balances(&mut report, package.component_ids().len(), progress)?;
+            trial.audit_balances(&mut report, &regions, progress)?;
             report.evaluate_spreadsheets();
             Ok(report)
         })
@@ -536,7 +556,7 @@ impl NetworkRun<'_> {
                         stream,
                         spec,
                         self.feeds.get(&feed),
-                        self.regions.for_unit(stream.from.unit),
+                        self.regions.for_stream(stream),
                         progress,
                     )?,
                 );
@@ -560,7 +580,7 @@ impl NetworkRun<'_> {
                         stream,
                         initial.effective_spec(fs.unit(feed).expect("upstream feed")),
                         self.feeds.get(&feed),
-                        self.regions.for_unit(stream.from.unit),
+                        self.regions.for_stream(stream),
                         progress,
                     )?,
                 );

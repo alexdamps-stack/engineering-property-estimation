@@ -28,6 +28,7 @@ mod spec;
 mod stream;
 mod stream_rows;
 mod stream_table;
+mod subflowsheet;
 mod unit;
 mod utilities;
 
@@ -361,7 +362,13 @@ pub(crate) fn properties(
                     ui.add_space(ui_style::PANEL_TOP_SPACE);
                 }
                 let count = ed.selection_count();
-                if count > 1 {
+                if let Some(index) = ed.window_for_selection() {
+                    subflowsheet::show(ui, ed, index, focus_inspector);
+                    action = group_actions(ui, items);
+                    ui.separator();
+                    ui_style::section_heading(ui, "Members");
+                    selection_roster(ui, ed, roster_focus_id, roster_focus, false);
+                } else if count > 1 {
                     ui.heading(format!("{count} items selected"));
                     for (kind, count) in ed.selection_kinds() {
                         ui.label(format!("{kind} ({count})"));

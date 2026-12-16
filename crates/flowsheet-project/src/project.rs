@@ -20,13 +20,13 @@ use thermo_types::{
 use crate::reactor_records::{LegacyReactorSpec, ReactionLibraryRecord, check_reactor_identifiers};
 use crate::records::{KindRecord, SpecRecord};
 use crate::{
-    Fingerprints, InventoryControlStudy, PackageSelection, PreparedPackage, PreparedPackageLibrary,
-    ProjectError, ProjectPackageLibrary, ResultSet, UtilityCatalog,
+    Fingerprints, InventoryControlStudy, PackageId, PackageSelection, PreparedPackage,
+    PreparedPackageLibrary, ProjectError, ProjectPackageLibrary, ResultSet, UtilityCatalog,
 };
 
 /// Latest project file format version supported by this program.
 ///
-/// Version 7 adds nested sub-flowsheet windows, block solve settings and
+/// Version 7 adds nested sub-flowsheets, package and block solve settings, and
 /// explicit property package libraries. Other projects write version 6 with flat windows and version 5
 /// without windows. Older version 5 files can also contain flat windows.
 ///
@@ -191,6 +191,8 @@ struct SubflowsheetRecord {
     parent: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     solve_as_block: Option<BlockSolveSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    package: Option<PackageId>,
 }
 
 /// Recycle settings used whenever the enclosing sequence reaches this block.
@@ -223,7 +225,7 @@ impl BlockSolveSettings {
     }
 }
 
-/// A window over units over units in the same calculation graph.
+/// A window and calculation scope over units in the same graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Subflowsheet {
     /// Direct members. Units of child windows are stored only in their innermost window.
@@ -236,6 +238,8 @@ pub struct Subflowsheet {
     pub parent: Option<u64>,
     /// Absent for windows that use the enclosing solve sequence.
     pub solve_as_block: Option<BlockSolveSettings>,
+    /// A library package for this scope. None inherits the parent or project default.
+    pub package: Option<PackageId>,
 }
 
 impl Subflowsheet {
@@ -414,7 +418,7 @@ impl Project {
             || self
                 .subflowsheets
                 .iter()
-                .any(|w| w.parent.is_some() || w.solve_as_block.is_some())
+                .any(|w| w.parent.is_some() || w.solve_as_block.is_some() || w.package.is_some())
         {
             FORMAT_VERSION
         } else if self.subflowsheets.is_empty() {
@@ -438,6 +442,7 @@ impl Project {
                 }
                 for stream in r.streams.values_mut() {
                     stream.package_id = None;
+                    stream.upstream_package_id = None;
                 }
             }
             r
@@ -509,6 +514,7 @@ impl Project {
                     name: w.name.clone(),
                     parent: w.parent,
                     solve_as_block: w.solve_as_block,
+                    package: w.package,
                 })
                 .collect(),
             module_layout: self
@@ -590,7 +596,11 @@ impl Project {
                 return Err(non_finite(&format!("layout position of {id}")));
             }
         }
-        crate::subflowsheets::validate_windows(&self.subflowsheets, &self.flowsheet)?;
+        crate::subflowsheets::validate_windows(
+            &self.subflowsheets,
+            &self.flowsheet,
+            &self.package_library,
+        )?;
         for (&unit, modules) in &self.module_layout {
             if let Some(model) = module_assembly(&self.flowsheet, unit)
                 && model.modules.iter().any(|module| {
@@ -656,7 +666,7 @@ impl Project {
         if let Some(problem) = file
             .results
             .as_ref()
-            .and_then(|r| r.first_component_mismatch(file.package.components.len()))
+            .and_then(|r| r.first_component_mismatch(&file.package, &file.package_library))
         {
             return Err(ProjectError::Invalid(format!(
                 "{problem}; recalculate or remove the stored results"
@@ -738,28 +748,6 @@ impl Project {
         }
         file.utilities.validate(&flowsheet)?;
 
-        let n = file.package.components.len();
-        let mut feeds = FeedFractions::new();
-        for f in file.feeds {
-            let id = UnitId(f.unit);
-            match flowsheet.unit(id) {
-                Some(u) if u.kind == UnitKind::Feed => {}
-                _ => {
-                    return Err(ProjectError::Invalid(format!(
-                        "composition given for {id}, which is not a feed"
-                    )));
-                }
-            }
-            if f.mole_fractions.len() != n {
-                return Err(ProjectError::Invalid(format!(
-                    "feed {id} has {} fractions for {n} components",
-                    f.mole_fractions.len()
-                )));
-            }
-            if feeds.insert(id, f.mole_fractions).is_some() {
-                return Err(ProjectError::Invalid(format!("feed {id} appears twice")));
-            }
-        }
         let mut layout = BTreeMap::new();
         for l in file.layout {
             let id = UnitId(l.unit);
@@ -774,9 +762,14 @@ impl Project {
                 )));
             }
         }
-        if version < 7 && file.subflowsheets.iter().any(|w| w.parent.is_some()) {
+        if version < 7
+            && file
+                .subflowsheets
+                .iter()
+                .any(|w| w.parent.is_some() || w.package.is_some())
+        {
             return Err(ProjectError::Invalid(
-                "Nested sub-flowsheets require project format version 7.".into(),
+                "Nested sub-flowsheets and sub-flowsheet packages require project format version 7.".into(),
             ));
         }
         if version < 7
@@ -805,9 +798,36 @@ impl Project {
                 name: w.name,
                 parent: w.parent,
                 solve_as_block: w.solve_as_block,
+                package: w.package,
             })
             .collect();
-        crate::subflowsheets::validate_windows(&subflowsheets, &flowsheet)?;
+        crate::subflowsheets::validate_windows(&subflowsheets, &flowsheet, &file.package_library)?;
+        let tree = crate::SubflowsheetTree::new(&subflowsheets);
+        let mut feeds = FeedFractions::new();
+        for f in file.feeds {
+            let id = UnitId(f.unit);
+            match flowsheet.unit(id) {
+                Some(u) if u.kind == UnitKind::Feed => {}
+                _ => {
+                    return Err(ProjectError::Invalid(format!(
+                        "composition given for {id}, which is not a feed"
+                    )));
+                }
+            }
+            let n = tree
+                .package_for_unit(id, &file.package, &file.package_library)
+                .components
+                .len();
+            if f.mole_fractions.len() != n {
+                return Err(ProjectError::Invalid(format!(
+                    "feed {id} has {} fractions for {n} components",
+                    f.mole_fractions.len()
+                )));
+            }
+            if feeds.insert(id, f.mole_fractions).is_some() {
+                return Err(ProjectError::Invalid(format!("feed {id} appears twice")));
+            }
+        }
         let mut module_layout = BTreeMap::<UnitId, BTreeMap<u32, [f32; 2]>>::new();
         for l in file.module_layout {
             let unit = UnitId(l.unit);
@@ -899,11 +919,12 @@ impl Project {
     }
 
     pub fn fingerprints_prepared(&self, package: Option<&PreparedPackage>) -> Fingerprints {
-        Fingerprints::compute_with_library(
+        Fingerprints::compute_with_scopes(
             &self.flowsheet,
             &self.feeds,
             package,
             &self.package_library,
+            &self.subflowsheets,
         )
         .with_recycle_solver(self.recycle_solver)
         .with_solve_blocks(&self.subflowsheets)
@@ -911,12 +932,18 @@ impl Project {
 
     /// Input problems that depend on the selected package.
     pub fn input_issues(&self) -> Vec<InputIssue> {
-        input_issues(&self.flowsheet, &self.feeds, &self.package)
+        let tree = crate::SubflowsheetTree::new(&self.subflowsheets);
+        input_issues_for(&self.flowsheet, &self.feeds, |id| {
+            tree.package_for_unit(id, &self.package, &self.package_library)
+        })
     }
 
     /// Feed compositions with identities for the engine.
     pub fn feed_compositions(&self) -> Result<FeedCompositions, Vec<InputIssue>> {
-        feed_compositions(&self.flowsheet, &self.feeds, &self.package)
+        let tree = crate::SubflowsheetTree::new(&self.subflowsheets);
+        feed_compositions(&self.flowsheet, &self.feeds, |id| {
+            tree.package_for_unit(id, &self.package, &self.package_library)
+        })
     }
 }
 
@@ -1098,9 +1125,17 @@ pub fn input_issues(
     feeds: &FeedFractions,
     package: &PackageSelection,
 ) -> Vec<InputIssue> {
-    let n = package.components.len();
+    input_issues_for(fs, feeds, |_| package)
+}
+
+pub fn input_issues_for<'a>(
+    fs: &Flowsheet,
+    feeds: &FeedFractions,
+    package_for: impl Fn(UnitId) -> &'a PackageSelection,
+) -> Vec<InputIssue> {
     let mut out = Vec::new();
     for u in fs.units().filter(|u| u.spec.requires_carrier_composition()) {
+        let n = package_for(u.id).components.len();
         let issue = |message: String| InputIssue {
             unit: u.id,
             target: InputTarget::FeedComposition,
@@ -1125,10 +1160,15 @@ pub fn input_issues(
             }
         }
     }
-    let components: Vec<_> = package.components.iter().map(String::as_str).collect();
     for u in fs.units() {
         if let UnitSpec::SimpleLogical(SimpleLogicalSpec::ComponentSplitter(spec)) = &u.spec
-            && let Err(message) = spec.check_components(&components)
+            && let Err(message) = spec.check_components(
+                &package_for(u.id)
+                    .components
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            )
         {
             out.push(InputIssue {
                 unit: u.id,
@@ -1141,12 +1181,12 @@ pub fn input_issues(
 }
 
 /// Builds engine feed compositions, or returns the input issues.
-pub(crate) fn feed_compositions(
+fn feed_compositions<'a>(
     fs: &Flowsheet,
     feeds: &FeedFractions,
-    package: &PackageSelection,
+    package_for: impl Fn(UnitId) -> &'a PackageSelection,
 ) -> Result<FeedCompositions, Vec<InputIssue>> {
-    let issues = input_issues(fs, feeds, package);
+    let issues = input_issues_for(fs, feeds, &package_for);
     if !issues.is_empty() {
         return Err(issues);
     }
@@ -1159,7 +1199,7 @@ pub(crate) fn feed_compositions(
                 message: format!("{}: {e}", u.name),
             }]
         };
-        let entries = package
+        let entries = package_for(u.id)
             .components
             .iter()
             .zip(&feeds[&u.id])
@@ -1248,18 +1288,6 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
             recycle: None,
             cancelled: false,
         })?;
-    let feeds = project.feed_compositions().map_err(|issues| SolveFailure {
-        unit: issues.first().map(|i| i.unit),
-        field: None,
-        module_target: None,
-        message: issues
-            .iter()
-            .map(|i| i.message.as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        recycle: None,
-        cancelled: false,
-    })?;
     let cutter = project
         .flowsheet
         .units()
@@ -1275,6 +1303,24 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
                 recycle: None,
                 cancelled: false,
             })?;
+    let assignments = crate::SubflowsheetTree::new(&project.subflowsheets)
+        .package_assignments(&project.package, &project.package_library);
+    let scoped = project
+        .subflowsheets
+        .iter()
+        .any(|window| window.package.is_some());
+    let feeds = project.feed_compositions().map_err(|issues| SolveFailure {
+        unit: issues.first().map(|i| i.unit),
+        field: None,
+        module_target: None,
+        message: issues
+            .iter()
+            .map(|i| i.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        recycle: None,
+        cancelled: false,
+    })?;
     let package_fingerprints = packages
         .additional
         .iter()
@@ -1285,6 +1331,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
         &project.feeds,
         Some(package),
         &package_fingerprints,
+        &assignments.scopes,
     )
     .with_recycle_solver(project.recycle_solver)
     .with_solve_blocks(&project.subflowsheets);
@@ -1292,39 +1339,41 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
         method: project.recycle_solver.method(),
         ..RecycleOptions::default()
     };
+    let guesses = seed
+        .map(|seed| seed.guesses(project, &packages, &mut progress))
+        .transpose()?;
     let blocks = crate::SubflowsheetTree::new(&project.subflowsheets).solve_blocks();
-    let calc = match (blocks.is_empty(), cutter, seed) {
-        (false, _, seed) => {
-            let seeds = match seed {
-                Some(seed) => seed.guesses(project, package, &mut progress)?,
-                None => BTreeMap::new(),
-            };
-            project.flowsheet.solve_network_with_blocks(
-                package.package(),
-                &packages.models(),
-                &feeds,
-                BlockSolveOptions {
-                    blocks: &blocks,
-                    recycle: recycle_options,
-                    seeds: &seeds,
-                },
-                &mut progress,
-            )
-        }
-        (true, Some(_), _) => project.flowsheet.solve_with_package_library(
+    let default_guesses = BTreeMap::new();
+    let calc = match (blocks.is_empty(), cutter.is_some() || scoped, &guesses) {
+        (false, _, guesses) => project.flowsheet.solve_blocks_with_package_assignments(
             package.package(),
             &packages.models(),
+            &assignments,
             &feeds,
+            BlockSolveOptions {
+                blocks: &blocks,
+                recycle: recycle_options,
+                seeds: guesses.as_ref().unwrap_or(&default_guesses),
+            },
             &mut progress,
         ),
-        (true, None, Some(seed)) => project.flowsheet.solve_recycles(
+        (true, true, guesses) => project.flowsheet.solve_with_package_assignments(
             package.package(),
+            &packages.models(),
+            &assignments,
             &feeds,
-            &seed.guesses(project, package, &mut progress)?,
+            guesses.as_ref(),
             recycle_options,
             &mut progress,
         ),
-        (true, None, None) => project.flowsheet.solve_network_with_recycle_options(
+        (true, false, Some(guesses)) => project.flowsheet.solve_recycles(
+            package.package(),
+            &feeds,
+            guesses,
+            recycle_options,
+            &mut progress,
+        ),
+        (true, false, None) => project.flowsheet.solve_network_with_recycle_options(
             package.package(),
             &feeds,
             recycle_options,
@@ -1360,7 +1409,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
         package.provenance().clone(),
         solved_at_unix_s,
     );
-    if cutter.is_some() {
+    if cutter.is_some() || scoped {
         results.attach_cutter_results(&calc, &packages);
     } else {
         results.attach_engineering_liquid_densities(&calc, package.package());

@@ -29,7 +29,7 @@ pub struct EditInputs {
 #[derive(Clone)]
 pub struct ProjectClipboard {
     graph: UnitClipboard,
-    feeds: FeedFractions,
+    feeds: BTreeMap<UnitId, (Vec<String>, Vec<f64>)>,
     layout: BTreeMap<UnitId, [f32; 2]>,
     subflowsheets: Vec<crate::Subflowsheet>,
     module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
@@ -60,7 +60,20 @@ impl EditInputs {
             .collect();
         let feeds = units
             .iter()
-            .filter_map(|id| Some((*id, self.feeds.get(id)?.clone())))
+            .filter_map(|&id| {
+                let fractions = self.feeds.get(&id)?;
+                let components = self
+                    .package
+                    .as_ref()
+                    .map(|default| {
+                        &tree
+                            .package_for_unit(id, default, &self.package_library)
+                            .components
+                    })
+                    .cloned()
+                    .unwrap_or_default();
+                Some((id, (components, fractions.clone())))
+            })
             .collect();
         let layout = units
             .iter()
@@ -89,9 +102,6 @@ impl EditInputs {
     ) -> Result<BTreeMap<UnitId, UnitId>, String> {
         let units = clipboard.graph.paste(&mut self.flowsheet)?;
         for (&old, &new) in &units {
-            if let Some(fractions) = clipboard.feeds.get(&old) {
-                self.feeds.insert(new, fractions.clone());
-            }
             let [x, y] = clipboard.layout[&old];
             self.layout.insert(new, [x + offset[0], y + offset[1]]);
             if let Some(module_layout) = clipboard.module_layout.get(&old) {
@@ -118,7 +128,23 @@ impl EditInputs {
                 name: w.name.clone(),
                 parent: w.parent.and_then(|tag| tags.get(&tag).copied()),
                 solve_as_block: w.solve_as_block,
+                package: w.package,
             }));
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        for (&old, &new) in &units {
+            if let Some((source, fractions)) = clipboard.feeds.get(&old) {
+                let target = self.package.as_ref().map(|default| {
+                    &tree
+                        .package_for_unit(new, default, &self.package_library)
+                        .components
+                });
+                let mapped = target.filter(|_| !source.is_empty()).map_or_else(
+                    || fractions.clone(),
+                    |target| remap_feed_fractions(source, target, fractions),
+                );
+                self.feeds.insert(new, mapped);
+            }
+        }
         Ok(units)
     }
 
@@ -157,6 +183,24 @@ impl ProjectClipboard {
             })
         })
     }
+}
+
+/// Retains fractions by component identity when a feed moves to another roster.
+/// New components start at zero, with normalization left to the feed editor.
+pub fn remap_feed_fractions(source: &[String], target: &[String], fractions: &[f64]) -> Vec<f64> {
+    if source == target {
+        return fractions.to_vec();
+    }
+    target
+        .iter()
+        .map(|component| {
+            source
+                .iter()
+                .position(|other| other == component)
+                .and_then(|index| fractions.get(index).copied())
+                .unwrap_or(0.0)
+        })
+        .collect()
 }
 
 #[cfg(test)]

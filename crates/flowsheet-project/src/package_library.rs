@@ -98,7 +98,7 @@ impl<'a> PreparedPackageLibrary<'a> {
             .expect("assigned package")
     }
 
-    fn get(&self, id: PackageId) -> Option<&PreparedPackage> {
+    pub(crate) fn get(&self, id: PackageId) -> Option<&PreparedPackage> {
         if id == PackageId::DEFAULT {
             Some(self.default)
         } else {
@@ -120,11 +120,7 @@ pub(crate) fn prepare_additional(
                 )));
             }
             let package = entry.selection.prepare().map_err(|error| {
-                ProjectError::Package(format!(
-                    "{} (package {}): {error}",
-                    entry.display_name(),
-                    id.0
-                ))
+                ProjectError::Package(format!("{}: {error}", entry.display_name()))
             })?;
             Ok((id, package))
         })

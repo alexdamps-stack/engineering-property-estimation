@@ -10,9 +10,12 @@ use flowsheet_core::{
 use serde::{Deserialize, Serialize};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
-use crate::fingerprint::recycle_study_layout;
+use crate::fingerprint::{recycle_study_layout, recycle_study_package_fingerprint};
 use crate::project::solve_with_seed_and_postprocessing;
-use crate::{Fingerprint, PackageChoice, PreparedPackage, Project, ResultSet, SolveFailure};
+use crate::{
+    Fingerprint, PackageChoice, PreparedPackage, PreparedPackageLibrary, Project, ResultSet,
+    SolveFailure, SubflowsheetTree,
+};
 
 /// Starting guesses for the automatic material tears of a converged project.
 ///
@@ -127,7 +130,8 @@ pub fn solve_project_with_recycle_seed(
 ) -> Result<(ResultSet, Option<RecycleStudySeed>), SolveFailure> {
     let ids = supported_tears(project).map_err(failure)?;
     let layout = recycle_study_layout(&project.flowsheet, &ids, &project.subflowsheets);
-    let package_id = package.fingerprint();
+    let package_id = recycle_study_package_fingerprint(project, package, &ids)
+        .ok_or_else(|| failure("Could not identify the property packages of the tear streams."))?;
     if let Some(seed) = seed {
         if seed.package != package_id {
             return Err(failure(
@@ -146,7 +150,7 @@ pub fn solve_project_with_recycle_seed(
         seed,
         progress,
         solved_at_unix_s,
-        |calc, _| {
+        |calc, packages| {
             let solved: BTreeSet<_> = calc
                 .recycle
                 .iter()
@@ -165,7 +169,11 @@ pub fn solve_project_with_recycle_seed(
                 .map(|id| {
                     let guess = TearGuess::from_stream(
                         calc.streams.get(id)?,
-                        package.package().component_ids().len(),
+                        packages
+                            .for_stream(calc, *id)
+                            .package()
+                            .component_ids()
+                            .len(),
                     )?;
                     Some((id.0, guess))
                 })
@@ -183,16 +191,22 @@ impl RecycleStudySeed {
     pub(crate) fn guesses(
         &self,
         project: &Project,
-        package: &PreparedPackage,
+        packages: &PreparedPackageLibrary<'_>,
         progress: &mut impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<BTreeMap<StreamId, MaterialStream>, SolveFailure> {
-        let count = package.package().component_ids().len();
+        let tree = SubflowsheetTree::new(&project.subflowsheets);
         let total = project.flowsheet.units().count();
         self.tears
             .iter()
             .map(|(&id, guess)| {
                 let id = StreamId(id);
-                let unit = project.flowsheet.stream(id).expect("checked tear").to.unit;
+                let stream = project.flowsheet.stream(id).expect("checked tear");
+                let unit = stream.to.unit;
+                let package = packages
+                    .get(tree.package_id_for_unit(stream.from.unit))
+                    .ok_or_else(|| failure(format!("{id}: missing tear property package")))?
+                    .package();
+                let count = package.component_ids().len();
                 if progress(SolveProgress {
                     unit,
                     iteration: 0,
@@ -216,7 +230,7 @@ impl RecycleStudySeed {
                     .state
                     .as_ref()
                     .map(|state| {
-                        package.package().ph_from(
+                        package.ph_from(
                             &state.mole_fractions,
                             state.pressure_pa,
                             state.molar_enthalpy_j_mol,

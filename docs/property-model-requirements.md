@@ -37,9 +37,11 @@ Package requirements for steam, water, glycol coolant, and dry and humid air are
    extrapolates silently. Unsupported operations return
    `CalculationError::UnsupportedCapability`. States outside the domain return
    `OutsideValidityDomain`. Missing data returns `MissingParameter`.
-4. **One default package and a project-local library.** Material streams
-   inherit their source unit's package. A [stream cutter](stream-cutter.md)
-   can change packages only through an explicit compatibility contract. The
+4. **One default package and a project-local library.** A sub-flowsheet can
+   select its own package or inherit it from its parent. A stream uses its
+   source unit's package until it reaches a boundary with a different package.
+   Explicit stream cutters and automatic boundary transitions require a
+   [declared compatibility contract](stream-cutter.md). The
    current table permits PR ↔ PR-BM with identical ordered canonical component
    IDs, caloric references, and interaction matrices and sources. Every new
    pair requires an independently validated transfer contract. The engine

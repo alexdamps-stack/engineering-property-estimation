@@ -30,7 +30,7 @@ use crate::view::{
 };
 
 mod minimap;
-mod windows;
+pub(crate) mod windows;
 pub(crate) use windows::Windows;
 
 const STREAM_HIT_DISTANCE: f32 = 5.0;
@@ -509,6 +509,34 @@ fn show_canvas(
             taken.push(Rect::from_center_size(at, half * 2.0).expand(1.0));
         }
     }
+    let mut package_labels = Vec::new();
+    if let Ok(transitions) = ed.package_transitions()
+        && !transitions.is_empty()
+    {
+        let galley = painter.layout_no_wrap(
+            "Package change".into(),
+            FontId::proportional(11.0),
+            Color32::PLACEHOLDER,
+        );
+        let half = (galley.size() + vec2(20.0, 5.0)) / 2.0;
+        for (id, route) in &routes {
+            if transitions.contains_key(id)
+                && let Some(at) = place_tag(
+                    route,
+                    half,
+                    &[6.0, 12.0, 20.0, 30.0],
+                    16.0 * scale,
+                    &taken,
+                    &lines,
+                    canvas,
+                )
+            {
+                let rect = Rect::from_center_size(at, half * 2.0);
+                taken.push(rect.expand(2.0));
+                package_labels.push((*id, rect, galley.clone()));
+            }
+        }
+    }
     let unit_or_label_at = |p| {
         unit_at(ed, &windows, canvas, p, targets).or_else(|| {
             unit_labels
@@ -526,6 +554,12 @@ fn show_canvas(
             .iter()
             .find(|(_, rect, _)| rect.contains(p))
             .map(|(id, _, _)| *id)
+            .or_else(|| {
+                package_labels
+                    .iter()
+                    .find(|(_, rect, _)| rect.contains(p))
+                    .map(|(id, _, _)| *id)
+            })
     };
     let route_at = |p| {
         routes.iter().find_map(|(id, route)| {
@@ -695,6 +729,30 @@ fn show_canvas(
             );
         }
         let n = route.len();
+        if ed
+            .package_transitions()
+            .is_ok_and(|items| items.contains_key(id))
+        {
+            let stream = ed.fs.stream(*id).expect("routed stream");
+            let at = windows
+                .boundary_anchors(ed, canvas, stream)
+                .next()
+                .map_or_else(
+                    || route[n / 2 - 1].lerp(route[n / 2], 0.5),
+                    |(port, outward)| port + outward * 6.0,
+                );
+            let d = 4.0;
+            painter.add(Shape::convex_polygon(
+                vec![
+                    at - vec2(d, 0.0),
+                    at - vec2(0.0, d),
+                    at + vec2(d, 0.0),
+                    at + vec2(0.0, d),
+                ],
+                theme.background,
+                Stroke::new(1.5, color),
+            ));
+        }
         arrowhead(
             &painter,
             route[n - 1],
@@ -722,6 +780,29 @@ fn show_canvas(
     }
     for (_, rect, marker) in markers {
         marker.draw(&painter, rect.center(), &theme);
+    }
+
+    for (id, rect, galley) in package_labels {
+        let color = stream_color(id);
+        painter.rect(
+            rect,
+            3.0,
+            theme.background,
+            Stroke::new(1.0, color),
+            StrokeKind::Inside,
+        );
+        let at = rect.left_center() + vec2(7.0, 0.0);
+        let d = 3.0;
+        painter.add(Shape::closed_line(
+            vec![
+                at - vec2(d, 0.0),
+                at - vec2(0.0, d),
+                at + vec2(d, 0.0),
+                at + vec2(0.0, d),
+            ],
+            Stroke::new(1.0, color),
+        ));
+        painter.galley(rect.left_top() + vec2(13.0, 2.5), galley, color);
     }
 
     // Rubber-band line while connecting.
@@ -1644,6 +1725,15 @@ fn describe_canvas(
             if let Some(detail) = readout.detail {
                 description.push_str(". ");
                 description.push_str(detail);
+            }
+            if let Ok(transitions) = ed.package_transitions()
+                && let Some(transition) = transitions.get(&id)
+            {
+                description.push_str(&format!(
+                    ". Package change from {} to {}",
+                    ed.package_name(transition.source),
+                    ed.package_name(transition.destination)
+                ));
             }
             node.set_description(description);
         });

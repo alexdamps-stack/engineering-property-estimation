@@ -165,7 +165,7 @@ pub(super) fn form(
                 choices.extend(library.iter().map(|(&id, entry)| {
                     (
                         CutterDestination::Package(id),
-                        format!("{} (#{})", entry.display_name(), id.0),
+                        entry.display_name().to_owned(),
                     )
                 }));
                 let text = match s.destination {

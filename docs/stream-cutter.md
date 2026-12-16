@@ -1,20 +1,25 @@
 # Stream cutter (#175)
 
 The cutter has one material inlet and one material outlet. Use **Properties →
-Property package → Package library** to add and name additional packages. In an
-acyclic flowsheet, choose a **Destination package** in the cutter's specification
+Property package → Package library** to add and name additional packages. Choose a **Destination package** in the cutter's specification
 panel. For example, with PR as the default, add a PR-BM package and select it
 at the cutter. A second cutter can select the default PR package or another PR
 entry to switch back to that model. Selecting the inlet's package is a
-specification error. A package assigned to a cutter cannot be removed.
+specification error. A package assigned to a cutter or sub-flowsheet cannot be removed.
 
 The cutter reflashes at the inlet's absolute pressure and molar enthalpy.
 
-Feeds start in the project package. Ordinary units use the package carried by
-their material inlets and assign it to all their material outlets. Multiple
-connected material inlets of the same unit, including an exchanger's two
-sides, must carry the same package. This rule also applies to streams with
-zero flow. Energy connections carry duty independently of package assignment.
+A sub-flowsheet inherits its parent's property package by default. Select a
+library package or the project default in its inspector to start a new package
+region. Feeds use their assigned scope's package. A stream crossing into another
+region reflashes when its source and destination packages differ. Its reported
+state is on the receiving side, and its provenance identifies both packages.
+
+A cutter's destination takes precedence downstream inside the same scope,
+including nested windows that inherit that scope. Another cutter or an
+explicitly configured scope starts a new assignment. Multiple material inlets
+inside one scope must agree, including both sides of an exchanger and any
+zero-flow inputs. Energy streams carry duty independently of package assignment.
 
 Every boundary must match a row in the engine's compatibility contract table.
 
@@ -36,7 +41,7 @@ configured PH bounds and the destination package's existing VLE flash domain
 apply. An inlet with multiple liquid phases is rejected.
 
 Format 7 stores explicit library entries by stable project-local IDs. A
-cutter's destination can reference one of these IDs. Formats 4–6 continue to
+cutter's destination or a sub-flowsheet package setting can reference one of these IDs. Formats 4–6 continue to
 read `project` as the default and `alternate` as the implicit matching PR
 variant with the default package's component and interaction inputs. A cutter
 with an unset destination requires a selection before solving.
@@ -74,6 +79,6 @@ julia --project=validation/julia validation/julia/generate_stream_cutter.jl --ou
   policy for missing components and composition-indexed unit specifications.
   Pseudo-component support needs shared characterization identity beyond its
   project-local ID.
-- Recycles need package assignment across cycles before tear-state
-  initialization, package-aware closure, and convergence tests. VLLE transfer
-  needs a phase-selection and stability contract at the destination.
+- Recycles can solve inside a package region. A recycle containing a
+  package-changing stream or cutter is rejected during specification validation.
+  Cross-package loops and VLLE transfer require further qualification.

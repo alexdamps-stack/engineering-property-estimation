@@ -181,7 +181,11 @@ pub(super) fn unit_properties(
                         unit.kind,
                         &mut spec,
                         u,
-                        ed.package.as_ref(),
+                        if unit.kind == UnitKind::StreamCutter {
+                            ed.package.as_ref()
+                        } else {
+                            ed.package_for_unit(id)
+                        },
                         &ed.package_library,
                         &ed.fs,
                     );
@@ -575,7 +579,7 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
         ui,
         format!("Composition ({})", units.mole_fraction_symbol()),
     );
-    let Some(package) = ed.package.clone() else {
+    let Some(package) = ed.package_for_unit(id).cloned() else {
         ui.label(
             RichText::new("Choose components and a property package in Properties.")
                 .small()

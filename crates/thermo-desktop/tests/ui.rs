@@ -10451,6 +10451,7 @@ fn subflowsheet_menu_moves_a_whole_window_into_a_nested_destination() {
             name: None,
             parent: None,
             solve_as_block: None,
+            package: None,
         },
         Subflowsheet {
             units: units[2..4].to_vec(),
@@ -10459,6 +10460,7 @@ fn subflowsheet_menu_moves_a_whole_window_into_a_nested_destination() {
             name: None,
             parent: Some(3),
             solve_as_block: None,
+            package: None,
         },
         Subflowsheet {
             units: vec![units[4]],
@@ -10467,6 +10469,7 @@ fn subflowsheet_menu_moves_a_whole_window_into_a_nested_destination() {
             name: None,
             parent: None,
             solve_as_block: None,
+            package: None,
         },
     ];
     let mut app = FlowsheetApp::with_demonstration();
@@ -10484,6 +10487,136 @@ fn subflowsheet_menu_moves_a_whole_window_into_a_nested_destination() {
         "SF-03 › SF-02 › SF-01, minimized sub-flowsheet, 2 units",
     );
     h.get_by_role_and_label(Role::Button, "Restore SF-03 › SF-02 › SF-01");
+}
+
+#[test]
+fn subflowsheet_package_inspector_edit_transitions_and_summary() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_project::{LibraryPackage, PackageId, Subflowsheet};
+
+    let mut project =
+        flowsheet_project::demonstration(flowsheet_project::CubicVariantChoice::PengRobinson);
+    let members = project
+        .flowsheet
+        .units()
+        .filter(|unit| matches!(unit.kind, UnitKind::Mixer | UnitKind::Cooler))
+        .map(|unit| unit.id)
+        .collect();
+    let alternate = project
+        .package
+        .prepare()
+        .unwrap()
+        .cutter_alternate()
+        .unwrap()
+        .selection()
+        .clone();
+    project.package_library.insert(
+        PackageId(2),
+        LibraryPackage {
+            name: Some("Cooling model".into()),
+            selection: alternate,
+        },
+    );
+    project.subflowsheets.push(Subflowsheet {
+        units: members,
+        minimized: false,
+        tag: 1,
+        name: Some("Cooling".into()),
+        parent: None,
+        solve_as_block: None,
+        package: None,
+    });
+
+    for preset in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{preset:?}"),
+        )]));
+        let mut app =
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        app.editor_mut().load_project(project.clone());
+        let mut h = harness_at_size(app, preset.base(), egui::vec2(1280.0, 800.0));
+        h.get_by_role_and_label(Role::Button, "Minimize SF-01 · Cooling")
+            .click_accesskit();
+        h.run();
+        dropdown_trigger(&h, "Property package").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.get_by_role_and_label(Role::ListBoxOption, "Cooling model")
+            .click_accesskit();
+        h.run();
+        assert_eq!(
+            h.state().editor().to_project().unwrap().subflowsheets[0].package,
+            Some(PackageId(2))
+        );
+        h.get_by_label("Boundary transitions");
+        assert!(h.get_all_by_role(Role::Link).any(|link| {
+            link.accesskit_node()
+                .data()
+                .label()
+                .is_some_and(|label| label.contains("to Cooling model"))
+        }));
+        solve_now(h.state_mut());
+        h.run();
+        assert!(h.query_by_label_contains("Net heat duty").is_some());
+        assert!(h.query_by_label_contains("Net shaft power").is_some());
+        assert!(h.output().shapes.iter().any(|entry| {
+            matches!(&entry.shape, egui::Shape::Text(text) if text.galley.text().contains("Package change"))
+        }));
+        let (_, boundary) = h
+            .state()
+            .editor()
+            .results
+            .as_ref()
+            .unwrap()
+            .streams
+            .iter()
+            .find(|(_, result)| result.upstream_package_id.is_some())
+            .unwrap();
+        assert!(boundary.state.is_some());
+        if preset == ThemePreset::LightClassic {
+            check_snapshot(&mut h, "subflowsheet_package_inspector_light");
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Sub-flowsheet solve settings")
+                .click_accesskit();
+            h.run();
+            h.get_by_role_and_label(Role::CheckBox, "Solve as block")
+                .click_accesskit();
+            h.run();
+            h.get_by_role_and_label(Role::Button, "Apply solve settings")
+                .click_accesskit();
+            h.run();
+            assert!(
+                h.state().editor().to_project().unwrap().subflowsheets[0]
+                    .solve_as_block
+                    .is_some()
+            );
+            solve_now(h.state_mut());
+            h.run();
+            h.get_by_label("Block completed without internal tears.");
+        }
+        let transition = h
+            .get_all_by_role(Role::Link)
+            .find(|link| {
+                link.accesskit_node()
+                    .data()
+                    .label()
+                    .is_some_and(|label| label.contains("to Cooling model"))
+            })
+            .unwrap();
+        transition.click_accesskit();
+        h.run();
+        h.get_by_role_and_label(Role::DisclosureTriangle, "Diagnostics and provenance")
+            .scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(Role::DisclosureTriangle, "Diagnostics and provenance")
+            .click_accesskit();
+        h.run();
+        h.get_by_label("Destination package: Cooling model");
+        let source = project.package.variant.descriptor().display_name;
+        h.get_by_label(&format!("Source package: {source}"));
+    }
 }
 
 #[test]
@@ -10516,6 +10649,7 @@ fn snapshot_nested_subflowsheet_minimized_in_light_and_dark() {
             name: Some("Cooling".into()),
             parent: Some(1),
             solve_as_block: None,
+            package: None,
         },
         Subflowsheet {
             units: feeds,
@@ -10524,6 +10658,7 @@ fn snapshot_nested_subflowsheet_minimized_in_light_and_dark() {
             name: Some("Feed treatment".into()),
             parent: None,
             solve_as_block: None,
+            package: None,
         },
     ];
     let mut snapshots = SnapshotResults::new();
@@ -10598,6 +10733,7 @@ fn snapshot_subflowsheet_minimized(theme: egui::Theme, name: &str) {
         name: Some("Feed cooling".into()),
         parent: None,
         solve_as_block: None,
+        package: None,
     });
     let mut app = FlowsheetApp::with_demonstration();
     app.editor_mut().load_project(project);
@@ -12354,7 +12490,7 @@ fn package_library_add_rename_assign_and_remove() {
     let cutter = unit_of_kind(&h, UnitKind::StreamCutter);
     h.get_by_label("Destination package").click();
     h.run();
-    h.get_by_label("Cold side (#2)").click();
+    h.get_by_label("Cold side").click();
     h.run();
     let ed = h.state().editor();
     assert_eq!(
@@ -12519,7 +12655,10 @@ fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
     // corrected on the flowsheet after applying the model change.
     h.state_mut().editor_mut().fs.set_spec(first, project);
     review_model(&mut h, "PR");
-    h.get_by_label("CUT-TO-ALT: the destination package is already used by the inlet");
+    h.get_by_label(&format!(
+        "CUT-TO-ALT: the destination package {} is already used by the inlet",
+        package.variant.descriptor().display_name,
+    ));
     h.get_by_label_contains("Select the named units on the Flowsheet");
     assert!(
         !h.get_by_label("Apply package change")
@@ -20431,7 +20570,7 @@ fn package_assignment_reveals_its_stream_cutter_from_properties() {
     select_property_section(&mut h, "Property package");
     let section = h.get_by_role_and_label(
         Role::DisclosureTriangle,
-        "Stream Cutter package assignments",
+        "Stream cutter package assignments",
     );
     section.focus();
     h.run();

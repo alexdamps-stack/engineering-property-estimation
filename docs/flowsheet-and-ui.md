@@ -38,7 +38,10 @@ A material stream holds:
 
 Energy streams (#171, A17) carry a duty in W, positive in the stream direction, that is, into the destination unit; unit duties keep the convention "positive into the unit" (section 2.3). An energy stream connects energy ports only and is determined by exactly one end: an energy source (specified, or reporting the duty its unit calculates), a heater or cooler that calculates its duty, or a heater set to take its duty from the stream. Details: [A17 architecture](a17-architecture.md), section 7. Use **Properties → Utilities** to define project profiles and service defaults. In the energy connection inspector, assign a service and optionally override its project default. The **Energy streams** results tab lists the effective profile and duty. Equipment that takes its duty from a stream requires a connected energy inlet. Utility fluid calculations require qualified packages as specified in the [utility stream requirements](utility-stream-requirements.md).
 
-Feeds use the default property package. A [stream cutter](stream-cutter.md) can switch a downstream region between PR and PR-BM on an acyclic flowsheet.
+Feeds use the package of their innermost scope. Explicit stream cutters and
+sub-flowsheet boundaries can switch between compatible packages using the
+same PH reflash. Recycles can solve within a package region.
+[Package transitions and closure checks](stream-cutter.md)
 
 ### 2.3 Unit operations and specifications — *implemented (A8)*
 
@@ -91,7 +94,7 @@ Empty streams can pass through thermal units with a warning. A final result requ
 
 ### 2.6 Project file — *implemented*
 
-Project files use JSON with a top-level `format_version`. Projects with nested sub-flowsheets, block solve settings or additional property packages use version 7. Other projects use version 6 with flat sub-flowsheets and version 5 without them. Readers accept versions 1 through 7, including older version-5 files with flat sub-flowsheets. Version 5 stores project reactions and ordered sets for conversion, equilibrium and kinetic reactors. Readers migrate each format-4 reactor with inline chemistry to its own set, named after the reactor tag, and preserve the reaction order. Version 4 added energy connections and A17 units, including reactor specifications and results. Projects declaring versions 1 through 3 cannot contain A17 unit kinds. A project stores the components, default property package and any additional packages, reaction library, units, streams, specifications, canvas layout, and display settings. Results include their engine, model, and data provenance. Results with incompatible provenance are shown as stale until recalculated.
+Project files use JSON with a top-level `format_version`. Projects with nested sub-flowsheets, additional property packages, or a sub-flowsheet package or block solve setting use version 7. Other projects use version 6 with flat sub-flowsheets and version 5 without them. Readers accept versions 1 through 7, including older version-5 files with flat sub-flowsheets. Version 5 stores project reactions and ordered sets for conversion, equilibrium and kinetic reactors. Readers migrate each format-4 reactor with inline chemistry to its own set, named after the reactor tag, and preserve the reaction order. Version 4 added energy connections and A17 units, including reactor specifications and results. Projects declaring versions 1 through 3 cannot contain A17 unit kinds. A project stores the components, default property package and any additional packages, reaction library, units, streams, specifications, canvas layout, and display settings. Results include their engine, model, and data provenance. Results with incompatible provenance are shown as stale until recalculated.
 
 Reading and writing support up to 64 MiB, 10,000 units, and 20,000 streams. New identifiers stay within the range of integers that JSON readers can exchange exactly. Duplicate layout entries and stored compositions that have the wrong number of components are rejected. Both the editor and the project API save through an atomic replacement of the destination file.
 
@@ -419,13 +422,19 @@ child windows up one level. Copies appear at the canvas level with their
 selected subtrees and fresh project tags. Deleting a selected
 window deletes its equipment and attached streams. Undo and redo restore
 the tree. Each unit belongs directly to at most one window. The windows
-share the flowsheet calculation, and the project saves each window's parent
-tag, direct members, minimized state, tag, and name.
+share the flowsheet calculation. The inspector shows the window's tag, name,
+package setting, boundary transitions, and available net heat duty and shaft
+power. Choose **Inherit** to use the parent or project default, or select a
+package from the library. The canvas labels package changes and the stream
+inspector identifies the package on each side.
+
+The project saves each window's parent tag, direct members, minimized state,
+tag, name, package setting, and block solve settings.
 
 #### Block solving
 
-Use **Sub-flowsheet solve settings** in the Flowsheet menu or the window's
-context menu. Turn on **Solve as block** when a group of units has internal
+Open **Sub-flowsheet solve settings** in the sub-flowsheet inspector,
+the Flowsheet menu, or the window's context menu. Turn on **Solve as block** when a group of units has internal
 recycles that should close together before its outlets are used by the rest
 of the flowsheet. Leave the option off to use the enclosing solve sequence.
 

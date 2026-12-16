@@ -333,6 +333,7 @@ mod tests {
                 tag: 1,
                 name: Some("Benchmark loop".into()),
                 parent: None,
+                package: None,
                 solve_as_block: Some(BlockSolveSettings::default()),
             });
             let block =

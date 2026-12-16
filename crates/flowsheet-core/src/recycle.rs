@@ -353,25 +353,32 @@ impl Flowsheet {
             package,
             &crate::PackageLibrary::new(),
             progress,
-            |trial, progress| trial.solve_automatic_tears(self, package, feeds, options, progress),
+            |trial, progress| {
+                trial.solve_automatic_tears(
+                    self,
+                    &PackageRegions::single(package),
+                    feeds,
+                    options,
+                    progress,
+                )
+            },
         )
     }
 
-    fn solve_automatic_tears(
+    pub(crate) fn solve_automatic_tears(
         &self,
         saved: &Flowsheet,
-        package: &dyn FlowsheetPackage,
+        regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
         options: RecycleOptions,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let ids = self.automatic_tears();
         if ids.is_empty() {
-            return self.solve_acyclic(saved, package, feeds, progress);
+            return self.solve_acyclic_regions(saved, regions, feeds, progress);
         }
         let order = self.tear_order(&ids)?;
-        let regions = PackageRegions::single(package);
-        self.validate_inputs(&regions, feeds)?;
+        self.validate_inputs(regions, feeds)?;
         let mut guesses = BTreeMap::new();
         let mut seed_feeds = BTreeMap::new();
         for &id in &ids {
@@ -410,7 +417,7 @@ impl Flowsheet {
                 stream,
                 &feed_unit.spec,
                 feeds.get(&feed),
-                package,
+                regions.for_stream(stream),
                 &mut progress,
             )?;
             guesses.insert(id, guess);
@@ -422,7 +429,7 @@ impl Flowsheet {
                     linked_feed_seed_pass(&order, &upstream, &linked, &guesses)?;
                 let initial = self.solve_pass(
                     saved,
-                    &regions,
+                    regions,
                     feeds,
                     &seed_order,
                     PassInputs {
@@ -440,14 +447,14 @@ impl Flowsheet {
                         stream,
                         initial.effective_spec(feed_unit),
                         feeds.get(&feed),
-                        package,
+                        regions.for_stream(stream),
                         &mut progress,
                     )?;
                     guesses.insert(id, guess);
                 }
             }
         }
-        self.solve_with_tears(saved, package, feeds, &guesses, options, progress)
+        self.solve_with_tears(saved, regions, feeds, &guesses, options, progress)
     }
 
     fn initial_tear_guess(
@@ -563,25 +570,31 @@ impl Flowsheet {
             &crate::PackageLibrary::new(),
             progress,
             |trial, progress| {
-                trial.solve_with_tears(self, package, feeds, guesses, options, progress)
+                trial.solve_with_tears(
+                    self,
+                    &PackageRegions::single(package),
+                    feeds,
+                    guesses,
+                    options,
+                    progress,
+                )
             },
         )
     }
 
-    fn solve_with_tears(
+    pub(crate) fn solve_with_tears(
         &self,
         saved: &Flowsheet,
-        package: &dyn FlowsheetPackage,
+        regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
         guesses: &BTreeMap<StreamId, MaterialStream>,
         options: RecycleOptions,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        let regions = PackageRegions::single(package);
         NetworkRun {
             flowsheet: self,
             saved,
-            regions: &regions,
+            regions,
             feeds,
             seeds: guesses,
         }
@@ -599,7 +612,6 @@ impl NetworkRun<'_> {
     ) -> Result<Calculation, SolveError> {
         let fs = self.flowsheet;
         let regions = self.regions;
-        let package = regions.project;
         let feeds = self.feeds;
         options.validate()?;
         let mut broyden =
@@ -639,13 +651,15 @@ impl NetworkRun<'_> {
             )));
         }
         if guesses.is_empty() {
-            return fs.solve_acyclic(self.saved, package, feeds, progress);
+            return fs.solve_acyclic_regions(self.saved, regions, feeds, progress);
         }
         if scope.is_none() {
             fs.validate_inputs(regions, feeds)?;
         }
+        let package_for = |id| regions.for_stream(fs.stream(id).expect("tear stream"));
         let mut tears = BTreeMap::new();
         for (&id, guess) in guesses {
+            let package = package_for(id);
             if progress(SolveProgress {
                 iteration: 0,
                 completed: 0,
@@ -661,7 +675,6 @@ impl NetworkRun<'_> {
                     "{id}: tear flow must be finite and nonnegative"
                 )));
             }
-            let package = regions.for_unit(fs.stream(id).expect("tear stream").from.unit);
             let check_reference = guess.has_flowing_particles() && guess.molar_flow_mol_s > 0.0;
             let validate_reference =
                 |carrier: &property_packages::EquilibriumState| -> Result<(), SolveError> {
@@ -761,7 +774,7 @@ impl NetworkRun<'_> {
             }
             error
         };
-        let count = package.component_ids().len();
+        let count = regions.project.component_ids().len();
         let block_tag = scope.as_ref().and_then(|scope| scope.plan.tag());
         let mut history = Vec::new();
         let mut last_residuals = BTreeMap::new();
@@ -818,7 +831,10 @@ impl NetworkRun<'_> {
             let result = pass.and_then(|mut report| {
                 let residuals: BTreeMap<_, _> = pass_tears
                     .iter()
-                    .map(|(&id, old)| (id, mismatch(old, &report.streams[&id], count)))
+                    .map(|(&id, old)| {
+                        let count = package_for(id).component_ids().len();
+                        (id, mismatch(old, &report.streams[&id], count))
+                    })
                     .collect();
                 let closure = residuals.values().copied().fold(0.0_f64, f64::max);
                 if !deferred.is_empty() && closure <= options.tolerance {
@@ -851,8 +867,7 @@ impl NetworkRun<'_> {
                     direct_fallback = broyden_retry.take().expect("pending Broyden step").retry(
                         &mut tears,
                         wegstein.as_mut().expect("Broyden uses bounded Wegstein"),
-                        package,
-                        count,
+                        package_for,
                         &mut fallbacks,
                     );
                     solver = substitution(direct_fallback.is_some());
@@ -904,7 +919,7 @@ impl NetworkRun<'_> {
                             report.recycle = Some(convergence);
                         }
                         if scope.is_none() {
-                            fs.audit_balances(&mut report, count, progress)?;
+                            fs.audit_balances(&mut report, regions, progress)?;
                             report.evaluate_spreadsheets();
                         }
                         return Ok(report);
@@ -955,8 +970,7 @@ impl NetworkRun<'_> {
                 let update = wegstein.as_mut().expect("Broyden uses bounded Wegstein");
                 if last >= previous_residual || last <= options.tolerance {
                     broyden = None;
-                    direct_fallback =
-                        retry.retry(&mut tears, update, package, count, &mut fallbacks);
+                    direct_fallback = retry.retry(&mut tears, update, package_for, &mut fallbacks);
                     solver = substitution(direct_fallback.is_some());
                     last = previous_residual;
                     if let Some(cache) = &mut cache {
@@ -964,7 +978,7 @@ impl NetworkRun<'_> {
                     }
                     continue;
                 }
-                update.record(&retry.input, &retry.output, count);
+                update.record(&retry.input, &retry.output, package_for);
             }
             if let Some(direct) = direct_fallback.take()
                 && (last >= previous_residual || last <= options.tolerance)
@@ -997,7 +1011,7 @@ impl NetworkRun<'_> {
                 {
                     acceleration_started = true;
                     if let Some(proposal) =
-                        broyden_update.propose(update, &tears, &report.streams, package, count)
+                        broyden_update.propose(update, &tears, &report.streams, package_for)
                     {
                         broyden_retry = Some(BroydenRetry {
                             input: std::mem::replace(&mut tears, proposal),
@@ -1017,7 +1031,7 @@ impl NetworkRun<'_> {
                     record_fallback(&mut fallbacks, RecycleSolver::Wegstein);
                 }
                 let (fallback, invalid) =
-                    update.advance(&mut tears, &report.streams, package, count, accelerate);
+                    update.advance(&mut tears, &report.streams, package_for, accelerate);
                 acceleration_started |= fallback.is_some() || invalid;
                 solver = substitution(fallback.is_some());
                 if invalid || (rejected_broyden && fallback.is_none()) {
@@ -1216,7 +1230,15 @@ impl Flowsheet {
                         .unwrap_or_else(|| stream(s))
                 })
                 .collect();
-            let outputs: Vec<_> = ports.material_outlets.iter().map(stream).collect();
+            let outputs: Vec<_> = ports
+                .material_outlets
+                .iter()
+                .map(|s| {
+                    s.and_then(|id| report.upstream_streams.get(&id))
+                        .cloned()
+                        .unwrap_or_else(|| stream(s))
+                })
+                .collect();
             let unit = report.units.get_mut(&u.id).expect("calculated unit");
             let package = regions.for_unit(u.id);
             let terms = unit
@@ -1315,16 +1337,15 @@ fn record_fallback(fallbacks: &mut Vec<RecycleSolver>, solver: RecycleSolver) {
 }
 
 impl BroydenRetry {
-    fn retry(
+    fn retry<'a>(
         mut self,
         tears: &mut TearStates,
         update: &mut WegsteinUpdate,
-        package: &dyn FlowsheetPackage,
-        count: usize,
+        package_for: impl Fn(StreamId) -> &'a dyn FlowsheetPackage,
         fallbacks: &mut Vec<RecycleSolver>,
     ) -> Option<TearStates> {
         record_fallback(fallbacks, RecycleSolver::Wegstein);
-        let (direct, invalid) = update.advance(&mut self.input, &self.output, package, count, true);
+        let (direct, invalid) = update.advance(&mut self.input, &self.output, package_for, true);
         *tears = self.input;
         if direct.is_none() || invalid {
             record_fallback(fallbacks, RecycleSolver::DirectSubstitution);
@@ -1342,17 +1363,18 @@ struct WegsteinUpdate {
 }
 
 impl WegsteinUpdate {
-    fn advance(
+    fn advance<'a>(
         &mut self,
         tears: &mut TearStates,
         outputs: &TearStates,
-        package: &dyn FlowsheetPackage,
-        count: usize,
+        package_for: impl Fn(StreamId) -> &'a dyn FlowsheetPackage,
         accelerate: bool,
     ) -> (Option<TearStates>, bool) {
         let mut fallback = BTreeMap::new();
         let mut invalid = false;
         for (&id, input) in tears {
+            let package = package_for(id);
+            let count = package.component_ids().len();
             let output = &outputs[&id];
             let sample = TearSample {
                 input: TearVariables::from_stream(input, count),
@@ -1381,8 +1403,14 @@ impl WegsteinUpdate {
         ((!fallback.is_empty()).then_some(fallback), invalid)
     }
 
-    fn record(&mut self, inputs: &TearStates, outputs: &TearStates, count: usize) {
+    fn record<'a>(
+        &mut self,
+        inputs: &TearStates,
+        outputs: &TearStates,
+        package_for: impl Fn(StreamId) -> &'a dyn FlowsheetPackage,
+    ) {
         for (&id, input) in inputs {
+            let count = package_for(id).component_ids().len();
             self.history.insert(
                 id,
                 TearSample {

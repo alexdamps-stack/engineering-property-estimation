@@ -2,7 +2,7 @@
 
 use eframe::egui::{Id, Pos2, Rect, Vec2, pos2};
 use flowsheet_core::{ReactionLibrary, RecycleSolver, UnitId};
-use flowsheet_project::{EditInputs, InventoryControlStudy, ProjectClipboard};
+use flowsheet_project::{EditInputs, InventoryControlStudy, ProjectClipboard, SubflowsheetTree};
 
 use super::{Editor, Selection};
 use crate::view::{snap, unit_block_rect};
@@ -155,7 +155,34 @@ impl Editor {
         field: Option<Id>,
         command: impl FnOnce(&mut EditInputs) -> Result<(T, String), E>,
     ) -> Result<T, E> {
-        let (value, changed) = self.history.apply(self.edit_inputs(), field, command)?;
+        let before = self.edit_inputs();
+        let (value, changed) = self.history.apply(before, field, |inputs| {
+            let result = command(inputs)?;
+            if self.subflowsheets != inputs.subflowsheets
+                && (self.subflowsheets.iter().any(|w| w.package.is_some())
+                    || inputs.subflowsheets.iter().any(|w| w.package.is_some()))
+                && let Some(default) = &inputs.package
+            {
+                let old = SubflowsheetTree::new(&self.subflowsheets);
+                let new = SubflowsheetTree::new(&inputs.subflowsheets);
+                for (&id, fractions) in &mut inputs.feeds {
+                    if self.feeds.get(&id) != Some(fractions) {
+                        continue;
+                    }
+                    let source = &old
+                        .package_for_unit(id, default, &self.package_library)
+                        .components;
+                    let target = &new
+                        .package_for_unit(id, default, &inputs.package_library)
+                        .components;
+                    if source != target {
+                        *fractions =
+                            flowsheet_project::remap_feed_fractions(source, target, fractions);
+                    }
+                }
+            }
+            Ok(result)
+        })?;
         if let Some(inputs) = changed {
             self.apply_edit_inputs(inputs, false);
         }

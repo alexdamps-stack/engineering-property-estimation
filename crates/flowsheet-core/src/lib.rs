@@ -49,7 +49,9 @@ pub use reactors::{
     KineticCheck,
 };
 pub use recycle::*;
-pub use units::simple_logical::{PackageId, PackageLibrary};
+pub use units::simple_logical::{
+    PackageAssignments, PackageId, PackageLibrary, PackageScope, PackageTransition,
+};
 pub use utility::UtilityService;
 
 pub use flowsheet::{
