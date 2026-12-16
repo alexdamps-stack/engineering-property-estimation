@@ -546,12 +546,10 @@ impl Editor {
     }
 }
 
-#[test]
-fn valve_basis_follows_clipboard_history_and_template_ids() {
+#[cfg(test)]
+fn sized_valve_line() -> (flowsheet_project::Project, UnitId) {
     use flowsheet_core::{PortRef, PressureSpec, UnitKind, UnitSpec};
-    use flowsheet_project::{
-        ControlValveSizingBasis, PackageChoice, PackageSelection, Project, solve_project,
-    };
+    use flowsheet_project::{ControlValveSizingBasis, PackageChoice, PackageSelection, Project};
     let mut project = Project::new(PackageSelection::zero_interactions(
         PackageChoice::PengRobinson,
         vec!["propane".into()],
@@ -587,7 +585,52 @@ fn valve_basis_follows_clipboard_history_and_template_ids() {
         flow_margin_fraction: 0.2,
         pressure_margin_pa: 1e4,
     };
-    project.control_valve_sizing.insert(valve, basis.clone());
+    project.control_valve_sizing.insert(valve, basis);
+    (project, valve)
+}
+
+#[test]
+fn valve_basis_history_invalidates_only_the_estimate() {
+    let (project, valve) = sized_valve_line();
+    let original = project.fingerprints();
+    let mut ed = Editor::default();
+    ed.load_project(project);
+    ed.edit_infallible("change valve margin".into(), None, |inputs| {
+        inputs
+            .control_valve_sizing
+            .get_mut(&valve)
+            .unwrap()
+            .flow_margin_fraction = 0.3;
+    });
+    let revised = ed.fingerprints();
+    assert_ne!(original.combined(), revised.combined());
+    assert_eq!(original.units, revised.units);
+    for (restore, expected) in [
+        (Editor::undo as fn(&mut Editor) -> bool, original),
+        (Editor::redo, revised),
+    ] {
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        let report = &ed.results.as_ref().unwrap().units[&valve].control_valve_sizing;
+        assert!(report.as_ref().unwrap().outcome.is_ok());
+        assert!(restore(&mut ed));
+        assert_eq!(ed.fingerprints(), expected);
+        assert_eq!(ed.to_project().unwrap().fingerprints(), expected);
+        assert!(
+            ed.results.as_ref().unwrap().units[&valve]
+                .control_valve_sizing
+                .is_none()
+        );
+        assert!(ed.last_attempt.is_none());
+    }
+}
+
+#[test]
+fn valve_basis_follows_clipboard_history_and_template_ids() {
+    use flowsheet_core::UnitKind;
+    use flowsheet_project::{Project, solve_project};
+    let (project, valve) = sized_valve_line();
+    let basis = project.control_valve_sizing[&valve].clone();
     let estimate = |p: &Project, id| {
         solve_project(
             p,

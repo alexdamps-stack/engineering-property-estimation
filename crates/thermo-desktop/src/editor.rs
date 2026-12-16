@@ -269,6 +269,7 @@ struct FingerprintCache {
     recycle_solver: RecycleSolver,
     feeds: FeedFractions,
     subflowsheets: Vec<Subflowsheet>,
+    control_valve_sizing: BTreeMap<UnitId, ControlValveSizingBasis>,
     fingerprints: Fingerprints,
     package_transitions: TransitionPreview,
 }
@@ -1237,6 +1238,7 @@ impl Editor {
             && c.package_library == self.package_library
             && c.recycle_solver == self.recycle_solver
             && c.feeds == self.feeds
+            && c.control_valve_sizing == self.control_valve_sizing
             && c.subflowsheets == self.subflowsheets
         {
             return c.fingerprints.clone();
@@ -1253,6 +1255,7 @@ impl Editor {
             &self.subflowsheets,
         )
         .with_recycle_solver(self.recycle_solver)
+        .with_control_valve_sizing(&self.control_valve_sizing)
         .with_solve_blocks(&self.subflowsheets);
         let package_transitions = self.preview_transitions();
         self.fingerprint_cache = Some(FingerprintCache {
@@ -1262,6 +1265,7 @@ impl Editor {
             recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             subflowsheets: self.subflowsheets.clone(),
+            control_valve_sizing: self.control_valve_sizing.clone(),
             fingerprints: fingerprints.clone(),
             package_transitions,
         });

@@ -949,6 +949,7 @@ impl Project {
             &self.subflowsheets,
         )
         .with_recycle_solver(self.recycle_solver)
+        .with_control_valve_sizing(&self.control_valve_sizing)
         .with_solve_blocks(&self.subflowsheets)
     }
 
@@ -1362,6 +1363,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
         &assignments.scopes,
     )
     .with_recycle_solver(project.recycle_solver)
+    .with_control_valve_sizing(&project.control_valve_sizing)
     .with_solve_blocks(&project.subflowsheets);
     let recycle_options = RecycleOptions {
         method: project.recycle_solver.method(),
