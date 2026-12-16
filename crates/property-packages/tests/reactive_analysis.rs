@@ -180,6 +180,44 @@ fn mea_analysis_preserves_engine_stage_and_its_enthalpy_reference() {
 }
 
 #[test]
+fn reactive_bubble_and_boiling_solvent_use_project_order() {
+    let roster = [
+        "carbon-dioxide".into(),
+        "water".into(),
+        "monoethanolamine".into(),
+    ];
+    let analysis = ReactiveAnalysis::new(&roster).unwrap();
+    let basis = SolventBasis::for_roster(
+        PackageChoice::Amine.descriptor(),
+        &roster,
+        PackageDescriptor::reactive_analysis(&roster),
+    )
+    .unwrap();
+    let liquid = basis.mole_fractions(30.0, 0.3485).unwrap();
+    let bubble = analysis.bubble_pressure(&liquid, 373.15).unwrap();
+    // Independent calculation for Moioli Table 3 row 8.
+    assert!((bubble.pressure_pa / 109058.47613 - 1.0).abs() < 5e-5);
+    let partials = bubble.partial_pressures_pa;
+    assert!((partials[0] / 19813.17681 - 1.0).abs() < 5e-5);
+    assert!(partials[1] > partials[0] && partials[0] > partials[2]);
+    assert!(analysis.bubble_pressure(&[0.1, 0.1, 0.1], 373.15).is_err());
+    let water = ReactiveAnalysis::new(&roster[..2]).unwrap();
+    assert!(matches!(
+        water.bubble_pressure(&[0.1, 0.9], 373.15),
+        Err(CalculationError::UnsupportedCapability(_))
+    ));
+
+    let lean = basis.mole_fractions(30.0, 0.05).unwrap();
+    let point = analysis
+        .evaluate(&lean, 88_000.0, ReactiveSpecification::Tp(373.15))
+        .unwrap();
+    assert!(point.phase_amounts.iter().all(|&n| n > 0.0));
+    assert!(point.verification.phase_balance < 1e-12);
+    assert!(point.verification.phase_equilibrium.unwrap() < 1e-8);
+    assert!(point.verification.mass_action.unwrap() < 1e-8);
+}
+
+#[test]
 fn solvent_composition_round_trips_in_project_order_with_each_envelope() {
     let roster = [
         "carbon-dioxide".into(),

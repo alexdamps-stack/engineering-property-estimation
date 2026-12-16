@@ -13,11 +13,21 @@ use super::{
 };
 
 /// Reduced, unqualified liquid equilibrium and caloric screen for loaded MEA.
-/// The calculator returns fugacity rather than vapor composition or pressure.
+/// The standalone stage uses an ideal vapor and a CO₂ Poynting correction.
 #[derive(Debug)]
 pub struct MeaCaptureScreen {
     model: MixedEnrtlModel,
     water: PureLiquid,
+    pressure_bounds_pa: [f64; 2],
+}
+
+mod boiling;
+pub use boiling::MeaCaptureBubble;
+
+fn ideal_partials(liquid: &MeaLiquidPhase) -> [f64; 3] {
+    liquid
+        .ln_fugacity_pa
+        .map(|value| value.map_or(0.0, f64::exp))
 }
 
 /// One equilibrium stage on an apparent inventory basis.
@@ -62,8 +72,10 @@ impl MeaCaptureStage {
 
 impl MeaCaptureScreen {
     pub fn new() -> Result<Self, CalculationError> {
+        let parameters = reduced_mea_water_pdh();
         Ok(Self {
-            model: MixedEnrtlModel::chen_song_water_pdh(reduced_mea_water_pdh())?,
+            pressure_bounds_pa: parameters.domain.pressure_pa,
+            model: MixedEnrtlModel::chen_song_water_pdh(parameters)?,
             water: LiquidDatabase::embedded()?.pure("water")?.clone(),
         })
     }
@@ -112,8 +124,8 @@ impl MeaCaptureScreen {
     }
 
     /// Bounded water-rich TP stage. N₂ and O₂ are insoluble, and the vapor
-    /// uses ideal-gas fugacity. A carbon-free or all-vapor feed is outside this
-    /// stage calculation. A solvent-only feed can give a single liquid.
+    /// uses ideal-gas fugacity. Carrier gas requires positive CO₂. Without
+    /// carrier gas the stage also supports unloaded solvent and single liquid.
     pub fn tp_stage(
         &self,
         feed_moles: [f64; 5],
@@ -139,13 +151,8 @@ impl MeaCaptureScreen {
         let inert = nitrogen + oxygen;
         if inert == 0.0 && carbon <= mea {
             let liquid = self.liquid_phase([water, mea, carbon], temperature, pressure)?;
-            let bubble_pressure = liquid
-                .ln_fugacity_pa
-                .iter()
-                .flatten()
-                .map(|value| value.exp())
-                .sum::<f64>();
-            if bubble_pressure <= pressure.value() {
+            let partials = ideal_partials(&liquid);
+            if partials.iter().sum::<f64>() <= pressure.value() {
                 return Ok(MeaCaptureStage {
                     temperature,
                     pressure,
@@ -155,8 +162,29 @@ impl MeaCaptureScreen {
                     max_ln_fugacity_residual: 0.0,
                 });
             }
+            if partials[0] + partials[1] < pressure.value() {
+                match self.carbon_partition(feed_moles, total, temperature, pressure) {
+                    // A trial split can exhaust the pressure or leave the
+                    // liquid domain even when the final state is feasible.
+                    Err(
+                        CalculationError::OutsideValidityDomain(_)
+                        | CalculationError::NonConvergence(_),
+                    ) => {}
+                    result => return result,
+                }
+            }
+            return self.boiling_solvent([water, mea, carbon], temperature, pressure, partials);
         }
+        self.carbon_partition(feed_moles, total, temperature, pressure)
+    }
 
+    fn carbon_partition(
+        &self,
+        feed_moles: [f64; 5],
+        total: f64,
+        temperature: Temperature,
+        pressure: Pressure,
+    ) -> Result<MeaCaptureStage, CalculationError> {
         let feed = feed_moles.map(|amount| amount / total);
         let upper = feed[2].min(0.95 * feed[1]);
         let evaluate = |carbon_liquid: f64| {
@@ -165,9 +193,7 @@ impl MeaCaptureScreen {
             let mut liquid_moles = [feed[0], feed[1], carbon_liquid];
             for _ in 0..60 {
                 let liquid = self.liquid_phase(liquid_moles, temperature, pressure)?;
-                let partials = liquid
-                    .ln_fugacity_pa
-                    .map(|value| value.map_or(0.0, f64::exp));
+                let partials = ideal_partials(&liquid);
                 let remaining_pressure = pressure.value() - partials[0] - partials[1];
                 if remaining_pressure <= 0.0 {
                     return Err(CalculationError::OutsideValidityDomain(
@@ -288,9 +314,11 @@ impl MeaCaptureScreen {
             return Err(InputError::NumericalRange.into());
         }
         let evaluate = |t| self.tp_stage(feed_moles, Temperature::new(t)?, pressure);
-        let goal_tolerance = 1e-10 * enthalpy_j.abs().max(1.0);
         let low_state = evaluate(lower)?;
         let high_state = evaluate(upper)?;
+        // The absolute floor is 1e-10 J per mol of apparent feed. Using a
+        // fixed number of joules can accept either endpoint for small feeds.
+        let goal_tolerance = 1e-10 * enthalpy_j.abs().max(feed_moles.iter().sum());
         let mut low_h = low_state.enthalpy_j()?;
         let mut high_h = high_state.enthalpy_j()?;
         if (enthalpy_j - low_h).abs() <= goal_tolerance {

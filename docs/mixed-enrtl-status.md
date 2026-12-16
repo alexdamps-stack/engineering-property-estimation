@@ -134,9 +134,10 @@ agrees within the fixed 0.005% numerical allowance without the pressure
 correction. DWSIM Plus prints 7.91, 169, and 3330 Pa of bubble CO₂ partial
 pressure for the corresponding loadings. The measured Moioli rows give
 8 of 19 within the existing comparison budget when treating fugacity as
-partial pressure. The screening model drops carbonate and both water ions.
-Its pressure scope and carrier gas assumptions are limited to the stage
-benchmark. [DWSIM Plus example](https://dwsim.org/help/api/property-packages/co2-capture.html#example) ·
+partial pressure. The [bubble calculation](#measured-pressure-holdout)
+checks the actual pressure range and the CO₂ pressure correction separately.
+The screening model drops carbonate and both water ions.
+[DWSIM Plus example](https://dwsim.org/help/api/property-packages/co2-capture.html#example) ·
 [Moioli pressure series](https://doi.org/10.3390/gases6010001)
 
 The stage flash uses ideal-gas vapor and insoluble N₂ and O₂. It matches
@@ -144,8 +145,17 @@ the three volatile fugacities on the apparent inventory basis and treats
 the ions as aqueous species. The screening standards are evaluable at
 303.15–403.15 K and 7–210 kPa absolute. The stage requires a water-rich
 liquid and explicitly rejects trials outside its supported loading range.
-Single-liquid states are available for solvent feeds. For two-phase states
-it brackets dissolved apparent CO₂ and closes water and MEA partitioning
+Single-liquid states are available for solvent feeds.
+For carrier-free solvent a coupled Rachford–Rice split
+with liquid speciation at every update handles zero loading and cases
+where the carbon partition cannot close. This includes trials where
+water and MEA fugacities alone exhaust the imposed pressure.
+The solver uses a safeguarded Newton step on log equilibrium ratios,
+with damped substitution if a derivative probe loses a phase.
+Carrier gas still requires positive CO₂. All-vapor states remain
+unsupported. The absolute PH tolerance scales with apparent feed moles.
+On the usual two-phase branch the stage brackets dissolved apparent
+CO₂ and closes water and MEA partitioning
 at each trial. The fixed-pressure enthalpy solve uses the same TP state
 and a caller-provided temperature bracket. Packed-column operation and a
 registered flowsheet package remain open.
@@ -191,18 +201,45 @@ at 313.15 and 373.15 K. The predeclared engineering allowance is
 The paper reports in whole kPa and an approximate 16.18% deviation from
 interpolated Jou data above 10 kPa at 313.15 K. The absolute allowance
 addresses the low-pressure scale. Neither the per-row total pressure nor
-per-row expanded uncertainty is tabulated. Predict the partial pressure
-from a matched reactive bubble calculation at specified liquid loading, or
-obtain the original absolute pressure if replaying fixed-pressure runs.
-The budget records a future comparison, and no experimental qualification
-has been performed. [Moioli paper, §§2.2.2 and 4, Tables 2–3](https://doi.org/10.3390/gases6010001) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+per-row expanded uncertainty is tabulated.
+[Moioli paper, §§2.2.2 and 4, Tables 2–3](https://doi.org/10.3390/gases6010001) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+For the reduced screen, `ReactiveAnalysis::bubble_pressure` takes apparent
+liquid mole fractions in project order and temperature in K. It returns
+total pressure and molecular partial pressures in Pa in the same order.
+`MeaCaptureScreen::bubble_pressure` solves for total pressure equal to
+the sum of water, MEA and molecular CO₂ liquid fugacities, including the
+CO₂ Poynting correction at that pressure. This assumes an ideal vapor
+without carrier gas. Total pressure is a model output here.
+
+| Temperature | Within budget | Below budget's lower limit | Outside 7–210 kPa total pressure |
+|---|---|---|---|
+| 313.15 K, Table 2 | Row 9 | Row 8 | Rows 1–7 below 7 kPa |
+| 373.15 K, Table 3 | Rows 3–6, 8–9 | Rows 1, 2, 7 | Row 10 above 210 kPa |
+
+**Seven of eleven evaluable rows pass.** Eight further rows have no
+supported bubble point. All eleven predictions are below the measured
+CO₂ partial pressures. For example, Table 3 row 7 gives 10.064 kPa
+versus 19 kPa measured, a difference of 8.936 kPa against a 7.7 kPa
+allowance. The reduced model fails the 19-row qualification criterion.
+The pressure correction changes the proxy by less than 3 Pa on each
+evaluable row. It cannot explain the discrepancy.
+
+Run `python3 validation/electrolytes/check-reduced-mea-capture.py` for the
+independent bisection and per-row errors. Run
+`cargo test --locked -p thermo-solvers --test mea_capture_screen` for
+the native replay, phase onset, material balances and TP-to-PH checks.
+The 0.005% numerical comparison with Python checks implementation accuracy.
+The experimental budget and original measured fixture are unchanged.
 
 The [aqueous amine evidence matrix](aqueous-amine-status.md#evidence-and-gaps)
 records Zhang, Mongstad and the two Zenodo records. Zenodo 10200790 covers
 HS3 methodology and 17208811 covers nonaqueous binary density and acoustic
-measurements. The next gate is a licensed, versioned parameterization with
-case-level agreement on activities, reaction constants and phase fugacity
-before comparing Moioli, NMR and independent calorimetry. Reactive TP/PH,
+measurements. The [Wagner pressure study](../validation/electrolytes/mea-wagner.md)
+and [heat and species comparisons](../validation/electrolytes/mea-heat-species.md)
+give further evidence on the reduced model. The next gate is a licensed,
+versioned parameterization with case-level agreement on activities,
+reaction constants and phase fugacity. Reactive TP/PH,
 phase appearance, energy and material closure and project reload remain
 required before package registration. Hosted Windows and Ubuntu Rust CI
 and the Julia 1.11.7 Clapeyron standard check must run on this change.
