@@ -614,7 +614,14 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
         let before = ed.feeds.get(&id).map(Vec::as_slice);
         let edit = ui
             .push_id(("feed_solvent", ed.project_generation, id), |ui| {
-                crate::solvent_input::show(ui, units, basis, before, molar_flow_mol_s)
+                crate::solvent_input::show(
+                    ui,
+                    units,
+                    basis,
+                    before,
+                    molar_flow_mol_s,
+                    before.into_iter().flatten().copied(),
+                )
             })
             .inner;
         if let Some((fractions, flow)) = edit

@@ -12,6 +12,8 @@ struct Draft {
     units: UnitDisplay,
     text: [String; 3],
     attempted: bool,
+    carriers: Vec<f64>,
+    replace: bool,
 }
 
 pub(crate) fn show(
@@ -20,14 +22,19 @@ pub(crate) fn show(
     basis: SolventBasis,
     fractions: Option<&[f64]>,
     flow: Option<f64>,
+    amounts: impl Iterator<Item = f64>,
 ) -> Option<(Vec<f64>, f64)> {
+    let carriers: Vec<_> = amounts
+        .enumerate()
+        .filter_map(|(i, x)| basis.is_carrier(i).then_some(x))
+        .collect();
     let source = fractions.and_then(|fractions| basis.unloaded_inputs(fractions));
     let seed = [source.map(|x| x[0]), source.map(|x| x[1]), flow];
     let format = |value: f64| units.decimal().format(value.to_string());
     let id = ui.make_persistent_id("solvent_input");
     let mut draft = ui
         .data_mut(|data| data.get_temp::<Draft>(id))
-        .filter(|draft| draft.seed == seed && draft.units == units)
+        .filter(|draft| draft.seed == seed && draft.units == units && draft.carriers == carriers)
         .unwrap_or_else(|| Draft {
             seed,
             units,
@@ -37,6 +44,8 @@ pub(crate) fn show(
                 Measurement::from_si(flow, units, Quantity::MolarFlow).text,
             ],
             attempted: false,
+            carriers,
+            replace: false,
         });
     let mut edit = None;
     egui::CollapsingHeader::new("Solvent composition helper").show(ui, |ui| {
@@ -120,7 +129,17 @@ pub(crate) fn show(
             }
             values
         });
-        let apply = ui.button("Apply solvent composition");
+        let has_carriers = draft.carriers.iter().any(|&x| x != 0.0);
+        if has_carriers {
+            ui.checkbox(
+                &mut draft.replace,
+                "Replace existing nitrogen and oxygen with zero",
+            );
+        }
+        let apply = ui.add_enabled(
+            !has_carriers || draft.replace,
+            egui::Button::new("Apply solvent composition"),
+        );
         if apply.gained_focus() {
             apply.scroll_to_me(None);
         }
