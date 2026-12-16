@@ -13,7 +13,7 @@ root, run:
 julia --project=validation/julia validation/julia/check.jl
 ```
 
-The script instantiates `validation/julia/Manifest.toml` and checks six
+The script instantiates `validation/julia/Manifest.toml` and checks seven
 committed fixtures in turn:
 
 | Fixture | Generator | Rust test (`cargo test -p thermo-solvers --locked --test …`) | Candidate variable |
@@ -24,6 +24,7 @@ committed fixtures in turn:
 | `package-operations-v1.json` (#226 GERG bubble/dew, GERG/NRTL/EOS-CG machines) | `generate_packages.jl` | `-p flowsheet-core --test package_references` | `THERMO_PACKAGE_REFERENCE` |
 | `vlle-v1.json` (#224 VLLE/LLE TP and PH) | `generate_vlle.jl` | `vlle_clapeyron` | `THERMO_VLLE_REFERENCE` |
 | `a13-extended-v1.json` (#227 bubble/dew beyond the dry set, three-phase bubble points) | `generate_a13_extended.jl` | `-p property-packages --test a13_extended_clapeyron` | `THERMO_A13_EXTENDED_REFERENCE` |
+| `stream-cutter-pairs-v1.json` (#754 package boundary TP/PH transfers) | `generate_stream_cutter_pairs.jl` | `-p flowsheet-project --test stream_cutter_pairs` | `THERMO_CUTTER_PAIRS_REFERENCE` |
 
 For each fixture it verifies the committed input, generator and environment
 hashes, generates a temporary Julia candidate, checks that the candidate

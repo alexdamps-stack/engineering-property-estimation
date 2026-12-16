@@ -15,7 +15,7 @@ use flowsheet_core::{
     CalculationStatus, DefaultSpecField, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure,
     PressureSpec, SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
 };
-use flowsheet_project::{PackageSelection, ProjectPackageLibrary};
+use flowsheet_project::PackageSelection;
 
 use super::messages::MessageTarget;
 use crate::symbols::Theme;
@@ -36,6 +36,7 @@ mod solids;
 pub(super) mod spreadsheet;
 pub(super) mod user_unit;
 pub(super) mod vessel_sizing;
+pub(super) use simple_logical::cutter_form;
 pub(super) use simple_logical::{adjustable_quantity, difference_quantity, measurement_quantity};
 
 /// Match a diagnostic's specification name against the controls that actually
@@ -158,7 +159,6 @@ pub(super) fn spec_form(
     spec: &mut UnitSpec,
     u: UnitDisplay,
     package: Option<&PackageSelection>,
-    library: &ProjectPackageLibrary,
     fs: &Flowsheet,
 ) {
     let components = package.map_or(&[][..], |p| p.components.as_slice());
@@ -215,7 +215,7 @@ pub(super) fn spec_form(
         }
         UnitSpec::Rotating(s) => rotating::form(ui, s, u),
         UnitSpec::HeatTransport(s) => heat_transport::form(ui, s, u),
-        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, package, library, fs),
+        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, package, fs),
         UnitSpec::ConversionReactor { .. }
         | UnitSpec::YieldReactor { .. }
         | UnitSpec::EquilibriumReactor { .. }

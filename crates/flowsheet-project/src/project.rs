@@ -943,18 +943,24 @@ impl Project {
 
     /// Input problems that depend on the selected package.
     pub fn input_issues(&self) -> Vec<InputIssue> {
-        let tree = crate::SubflowsheetTree::new(&self.subflowsheets);
-        input_issues_for(&self.flowsheet, &self.feeds, |id| {
-            tree.package_for_unit(id, &self.package, &self.package_library)
-        })
+        input_issues_for(&self.flowsheet, &self.feeds, self.preview_packages())
     }
 
     /// Feed compositions with identities for the engine.
     pub fn feed_compositions(&self) -> Result<FeedCompositions, Vec<InputIssue>> {
+        feed_compositions(&self.flowsheet, &self.feeds, self.preview_packages())
+    }
+
+    fn preview_packages<'a>(&'a self) -> impl Fn(UnitId) -> &'a PackageSelection {
         let tree = crate::SubflowsheetTree::new(&self.subflowsheets);
-        feed_compositions(&self.flowsheet, &self.feeds, |id| {
-            tree.package_for_unit(id, &self.package, &self.package_library)
-        })
+        let assignments = tree.package_assignments(&self.package, &self.package_library);
+        let assigned = self.flowsheet.preview_unit_packages(&assignments);
+        move |id| {
+            assigned
+                .get(&id)
+                .and_then(|id| self.package_library.get(id))
+                .map_or(&self.package, |entry| &entry.selection)
+        }
     }
 }
 

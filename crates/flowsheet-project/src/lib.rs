@@ -99,7 +99,7 @@ pub use package::{
 };
 pub use package_library::{
     LibraryPackage, PreparedPackageLibrary, ProjectPackageLibrary, cutter_destination,
-    package_is_used,
+    package_compatibility, package_is_used,
 };
 pub use project::{
     BlockSolveSettings, DisplayUnitSet, FORMAT_VERSION, FeedFractions, InputIssue, InputTarget,

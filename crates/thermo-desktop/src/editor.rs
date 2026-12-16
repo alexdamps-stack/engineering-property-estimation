@@ -1274,11 +1274,27 @@ impl Editor {
     }
 
     pub(crate) fn package_for_unit(&self, id: UnitId) -> Option<&PackageSelection> {
-        Some(SubflowsheetTree::new(&self.subflowsheets).package_for_unit(
-            id,
-            self.package.as_ref()?,
-            &self.package_library,
-        ))
+        let default = self.package.as_ref()?;
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let package = if self.package_library.is_empty() {
+            tree.package_id_for_unit(id)
+        } else {
+            let assignments = tree.package_assignments(default, &self.package_library);
+            self.fs
+                .preview_unit_packages(&assignments)
+                .get(&id)
+                .copied()
+                .unwrap_or(PackageId::DEFAULT)
+        };
+        Some(self.package_selection(package).unwrap_or(default))
+    }
+
+    pub(crate) fn package_selection(&self, id: PackageId) -> Option<&PackageSelection> {
+        if id == PackageId::DEFAULT {
+            self.package.as_ref()
+        } else {
+            self.package_library.get(&id).map(|entry| &entry.selection)
+        }
     }
 
     /// Feed composition problems (missing package, missing or invalid fractions).
@@ -1286,8 +1302,10 @@ impl Editor {
         match &self.package {
             Some(package) => {
                 let tree = SubflowsheetTree::new(&self.subflowsheets);
+                let assignments = tree.package_assignments(package, &self.package_library);
+                let assigned = self.fs.preview_unit_packages(&assignments);
                 flowsheet_project::input_issues_for(&self.fs, &self.feeds, |id| {
-                    tree.package_for_unit(id, package, &self.package_library)
+                    self.package_selection(assigned[&id]).unwrap_or(package)
                 })
             }
             None => Vec::new(),

@@ -149,7 +149,7 @@ fn checks_library_contracts_before_calculation() {
     project.package_library.get_mut(&BM).unwrap().selection =
         default_selection.with_model(PackageChoice::SoaveRedlichKwong, "test approximation");
     let failure = solve(&project);
-    for text in ["PR", "SRK", "missing stream cutter compatibility contract"] {
+    for text in ["PR", "SRK", "identical interaction matrices and sources"] {
         assert!(failure.message.contains(text), "{}", failure.message);
     }
 

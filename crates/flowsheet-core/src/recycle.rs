@@ -3,7 +3,9 @@ use crate::engine::{
     BalanceReaction, PassInputs, RecyclePassCache, WarmStarts, empty, molar_thermal_scale,
     validate_empty_thermal_spec,
 };
-use crate::units::simple_logical::{PackageRegions, check_cutter_mass_closure};
+use crate::units::simple_logical::{
+    PackageRegions, audit_cutter_closure, check_cutter_mass_closure,
+};
 use crate::{
     Calculation, Diagnostic, DiagnosticKind, ExchangerSpec, FeedCompositions, Flowsheet,
     MaterialStream, PortMedium, PortRef, SeparatorThermal, SolveError, SolveProgress, Stream,
@@ -515,7 +517,14 @@ impl Flowsheet {
         };
         let composition =
             composition.ok_or_else(|| error(format!("{id}: missing upstream feed composition")))?;
-        let z: Vec<_> = composition.entries().iter().map(|(_, x)| *x).collect();
+        let z = seed_fractions(
+            id,
+            composition
+                .entries()
+                .iter()
+                .map(|(component, x)| (component.as_str(), *x)),
+            package,
+        )?;
         if progress(SolveProgress {
             iteration: 0,
             completed: 0,
@@ -1266,13 +1275,25 @@ impl Flowsheet {
                         .unwrap_or_else(|| stream(s))
                 })
                 .collect();
-            if u.kind == UnitKind::StreamCutter
-                && let Err(e) = check_cutter_mass_closure(&inputs[0], &outputs[0])
-            {
-                return Ok(Some(format!("{}: {e}", u.name)));
-            }
             let unit = report.units.get_mut(&u.id).expect("calculated unit");
             let package = regions.for_unit(u.id);
+            if u.kind == UnitKind::StreamCutter {
+                let inlet = ports.material_inlets[0]
+                    .and_then(|id| self.stream(id))
+                    .expect("validated stream cutter inlet");
+                // Recheck the converged loop on the outlet roster and
+                // enthalpy reference without reflashing the inlet.
+                match audit_cutter_closure(
+                    regions.for_stream(inlet),
+                    package,
+                    &inputs[0],
+                    &outputs[0],
+                ) {
+                    Ok(balance) => unit.balance = Some(balance),
+                    Err(e) => return Ok(Some(format!("{}: {e}", u.name))),
+                }
+                continue;
+            }
             let terms = unit
                 .balance
                 .as_ref()
@@ -1322,6 +1343,27 @@ impl Flowsheet {
         }
         Ok(None)
     }
+}
+
+// A seed is an estimate on the receiving package, even when its TP conditions
+// and composition come from an upstream unit using a different roster.
+fn seed_fractions<'a>(
+    id: StreamId,
+    source: impl IntoIterator<Item = (&'a str, f64)>,
+    package: &dyn FlowsheetPackage,
+) -> Result<Vec<f64>, SolveError> {
+    let components = package.component_ids();
+    let mut fractions = vec![0.0; components.len()];
+    for (component, fraction) in source {
+        if let Some(index) = components.iter().position(|&id| id == component) {
+            fractions[index] = fraction;
+        } else if fraction != 0.0 {
+            return Err(error(format!(
+                "{id}: recycle initialization cannot map flowing component {component} to the receiving package; supply an explicit tear state"
+            )));
+        }
+    }
+    Ok(fractions)
 }
 
 /// Independent of the update method so the same pass history can support

@@ -526,8 +526,35 @@ impl NetworkRun<'_> {
                 guesses.insert(id, empty());
                 continue;
             }
-            if let Some(state) = self.boundary_seed(scope, stream.from) {
-                guesses.insert(id, state.clone());
+            if let Some((source, inlet)) = self.boundary_seed(scope, stream.from) {
+                let destination = self.regions.for_stream(stream);
+                let guess = if std::sync::Arc::ptr_eq(source.identity(), destination.identity()) {
+                    inlet.clone()
+                } else {
+                    if inlet.has_flowing_particles() {
+                        return Err(error(format!(
+                            "{id}: recycle initialization cannot reflash a particle seed with another package; supply an explicit tear state"
+                        )));
+                    }
+                    let state = inlet.state.as_ref().expect("flowing carrier seed");
+                    let z = super::seed_fractions(
+                        id,
+                        source
+                            .component_ids()
+                            .into_iter()
+                            .zip(state.mole_fractions.iter().copied()),
+                        destination,
+                    )?;
+                    let state = destination
+                        .tp(&z, state.temperature_k, state.pressure_pa)
+                        .map_err(|e| error(format!("{id}: recycle initialization: {e}")))?;
+                    MaterialStream {
+                        molar_flow_mol_s: inlet.molar_flow_mol_s,
+                        state: Some(state),
+                        particles: Vec::new(),
+                    }
+                };
+                guesses.insert(id, guess);
                 continue;
             }
             let feed = fs.upstream_feed(stream.from).ok_or_else(|| error(format!(
@@ -585,7 +612,7 @@ impl NetworkRun<'_> {
         &self,
         scope: &'a ScopedPass<'_>,
         outlet: PortRef,
-    ) -> Option<&'a MaterialStream> {
+    ) -> Option<(&dyn FlowsheetPackage, &'a MaterialStream)> {
         let fs = self.flowsheet;
         let mut pending = VecDeque::from([outlet]);
         let mut seen = HashSet::new();
@@ -606,7 +633,7 @@ impl NetworkRun<'_> {
                     .or_else(|| scope.baseline.streams.get(&edge.id))
                     && stream.molar_flow_mol_s > 0.0
                 {
-                    return Some(stream);
+                    return Some((self.regions.for_stream(edge), stream));
                 }
             }
         }

@@ -1863,7 +1863,7 @@ impl ResultSet {
         packages: &PreparedPackageLibrary<'_>,
     ) {
         let reference_id =
-            |p: &PreparedPackage| p.package().stream_cutter_basis().map(|(_, r)| r.identifier);
+            |p: &PreparedPackage| p.package().stream_cutter_model().map(|(_, r)| r.identifier);
         self.provenance.caloric_reference = reference_id(packages.default);
         let provenance = |package: &PreparedPackage| {
             let mut provenance = package.provenance().clone();
