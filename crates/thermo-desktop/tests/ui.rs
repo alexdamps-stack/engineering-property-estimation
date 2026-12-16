@@ -6394,6 +6394,7 @@ fn check_snapshot(h: &mut Harness<FlowsheetApp>, name: &str) {
                 | "inspector_roles_column_light_classic"
                 | "inspector_roles_feed_light_classic"
                 | "inspector_roles_heater_light_classic"
+                | "mea_stream_table_light"
                 | "palette_dark"
                 | "particle_feed_distribution_light"
         ) {
@@ -20583,6 +20584,171 @@ fn component_table_shows_brine_metadata_in_project_order_in_every_theme() {
         key(&mut h, Key::Enter);
         h.get_by_role_and_label(Role::TextInput, "Filter components");
     }
+}
+
+#[test]
+fn reactive_mea_species_and_stream_results_survive_reload_in_every_theme() {
+    use egui::accesskit::Role;
+    use egui_kittest::SnapshotResults;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_project::Project;
+
+    let mut app = FlowsheetApp::with_file(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/reactive-mea-valve.flowsheet.json"),
+    );
+    solve_now(&mut app);
+    let path = std::env::temp_dir().join(format!(
+        "thermo-desktop-mea-speciation-{}.flowsheet.json",
+        std::process::id()
+    ));
+    app.editor_mut().save_to(&path).unwrap();
+    let project = Project::load(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let mut snapshots = SnapshotResults::new();
+    for theme in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([
+            ("desktop_theme_v1".into(), format!("{theme:?}")),
+            (
+                "workspace_layout_v1".into(),
+                "(palette: (visible: false, preferred_size: None), inspector: (visible: true, preferred_size: Some(540.0)), results: (visible: false, preferred_size: Some(444.0)))".into(),
+            ),
+        ]));
+        let mut app = FlowsheetApp::default().with_saved_workspace_layout(Some(&storage));
+        app.editor_mut().load_project(project.clone());
+        let mut h = harness_at_size(app, theme.base(), vec2(1280.0, 900.0));
+        let suffix = match theme {
+            ThemePreset::LightClassic => Some("light"),
+            ThemePreset::DarkClassic => Some("dark"),
+            _ => None,
+        };
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        h.get_by_label("Apparent components");
+        let apparent = h.get_by_role_and_label(Role::Table, "Project components");
+        for id in [
+            "carbon-dioxide",
+            "nitrogen",
+            "oxygen",
+            "water",
+            "monoethanolamine",
+        ] {
+            apparent.get_by_role_and_label(Role::Cell, id);
+        }
+        let true_species = h.get_by_role_and_label(Role::Table, "True liquid species");
+        true_species.get_by_role_and_label(Role::ColumnHeader, "Charge");
+        for (label, charge) in [
+            ("Water (H₂O)", "0"),
+            ("Monoethanolamine (MEA)", "0"),
+            ("Dissolved CO₂", "0"),
+            ("Protonated MEA (MEAH⁺)", "+1"),
+            ("MEA carbamate (MEACOO⁻)", "-1"),
+            ("Bicarbonate (HCO₃⁻)", "-1"),
+        ] {
+            let rect = true_species
+                .get_by_role_and_label(Role::RowHeader, label)
+                .rect();
+            assert!(
+                true_species
+                    .query_all_by_label(charge)
+                    .any(|cell| rect.y_range().contains(cell.rect().center().y))
+            );
+        }
+        if let Some(suffix) = suffix {
+            h.event(Event::PointerGone);
+            h.run();
+            check_snapshot(&mut h, &format!("mea_components_{suffix}"));
+            snapshots.extend_harness(&mut h);
+        }
+
+        h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+        h.run();
+        h.get_by_label("Fit view").click();
+        h.run();
+        let stream = straight_stream_midpoint(&h, StreamId(2));
+        click_at(&mut h, stream);
+        assert_eq!(
+            h.state().editor().selection,
+            Some(Selection::Stream(StreamId(2)))
+        );
+        h.get_by_role_and_label(Role::DisclosureTriangle, "Liquid speciation");
+        h.get_by_label("The reduced chemistry omits hydrogen ions.");
+        h.get_by_label("CO₂ loading");
+        h.get_by_label("Ionic strength");
+        let table = h.get_by_role_and_label(Role::Table, "True liquid species results");
+        table.get_by_role_and_label(Role::ColumnHeader, "Amount (kmol/h)");
+        table.get_by_role_and_label(Role::ColumnHeader, "Molality (mol/kg liquid water)");
+        table.get_by_role_and_label(Role::RowHeader, "MEA carbamate (MEACOO⁻)");
+        if let Some(suffix) = suffix {
+            h.event(Event::PointerGone);
+            h.run();
+            check_snapshot(&mut h, &format!("mea_stream_inspector_{suffix}"));
+            snapshots.extend_harness(&mut h);
+        }
+        let diagnostics =
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Diagnostics and provenance");
+        diagnostics.focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.run();
+        h.get_by_label("Maximum mass-action residual");
+        h.get_by_label("Charge residual");
+
+        h.get_by_role_and_label(Role::Button, "Results").click();
+        h.run();
+        h.get_by_label("Stream table").click();
+        h.run();
+        let group = |h: &Harness<FlowsheetApp>| {
+            h.get_by_role_and_label(Role::Button, "Liquid speciation")
+                .accesskit_node()
+                .data()
+                .is_expanded()
+        };
+        assert_eq!(group(&h), Some(false));
+        assert!(
+            h.query_by_role_and_label(Role::RowHeader, "Ionic strength")
+                .is_none()
+        );
+        h.get_by_role_and_label(Role::Button, "Liquid speciation")
+            .focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.run();
+        assert_eq!(group(&h), Some(true));
+        let grid = h.get_by_role_and_label(Role::Grid, "Stream results");
+        for label in [
+            "pH",
+            "CO₂ loading",
+            "Ionic strength",
+            "MEA carbamate (MEACOO⁻) amount",
+            "MEA carbamate (MEACOO⁻) molality",
+        ] {
+            grid.get_by_role_and_label(Role::RowHeader, label);
+        }
+        grid.get_by_label_contains(
+            "Stream S2 · Lean outlet, pH, Unavailable. The reduced chemistry omits hydrogen ions.",
+        );
+        if let Some(suffix) = suffix {
+            h.event(Event::PointerGone);
+            h.run();
+            check_snapshot(&mut h, &format!("mea_stream_table_{suffix}"));
+            snapshots.extend_harness(&mut h);
+        }
+        h.get_by_role_and_label(Role::Button, "Liquid speciation")
+            .focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.run();
+        assert_eq!(group(&h), Some(false));
+        assert!(
+            h.query_by_role_and_label(Role::RowHeader, "Ionic strength")
+                .is_none()
+        );
+        let tsv = thermo_desktop::panels::stream_table_tsv(h.state_mut().editor_mut());
+        assert!(tsv.contains("\nIonic strength\tmol/kg solvent\t"));
+    }
+    snapshots.unwrap();
 }
 
 #[test]

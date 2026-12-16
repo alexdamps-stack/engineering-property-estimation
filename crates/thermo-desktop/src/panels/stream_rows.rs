@@ -4,7 +4,7 @@ use eframe::egui::{
 use serde::{Deserialize, Serialize};
 
 use super::presentation::{StreamProperty, component_names};
-use crate::component_display::ComponentDisplay;
+use crate::component_display::{ComponentDisplay, species_label};
 use crate::editor::Editor;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +15,11 @@ pub(super) enum StreamRowKey {
     Status,
     Property(StreamProperty),
     Fraction(String),
+    LiquidPh,
+    LiquidLoading,
+    LiquidIonicStrength,
+    SpeciesAmount(String),
+    SpeciesMolality(String),
 }
 
 impl StreamRowKey {
@@ -25,6 +30,11 @@ impl StreamRowKey {
             Self::Status => "Status".into(),
             Self::Property(property) => property.table_label().into(),
             Self::Fraction(id) => format!("x {}", ComponentDisplay::new(id).name),
+            Self::LiquidPh => "pH".into(),
+            Self::LiquidLoading => "CO₂ loading".into(),
+            Self::LiquidIonicStrength => "Ionic strength".into(),
+            Self::SpeciesAmount(id) => format!("{} amount", species_label(id)),
+            Self::SpeciesMolality(id) => format!("{} molality", species_label(id)),
         }
     }
 }

@@ -266,6 +266,21 @@ pub(crate) fn stream_readout<'a>(
 pub(super) struct StreamColumn<'a> {
     pub(super) name: String,
     pub(super) result: StreamPresentation<'a>,
+    pub(super) speciation: Option<&'static property_packages::LiquidSpeciationDescriptor>,
+}
+
+impl StreamColumn<'_> {
+    pub(super) fn liquid(&self) -> Option<super::liquid_speciation::LiquidReadings<'_>> {
+        let descriptor = self.speciation?;
+        let stream = self.result.material?;
+        let phase = stream
+            .state
+            .as_ref()?
+            .phases
+            .iter()
+            .find(|p| p.speciation.is_some())?;
+        super::liquid_speciation::LiquidReadings::new(descriptor, stream, phase)
+    }
 }
 
 /// Every material stream in flowsheet order with its status and, when it has a
@@ -278,6 +293,7 @@ pub(super) fn stream_columns<'a>(
     ed.fs
         .material_streams()
         .map(|stream| {
+            let result = ed.stream_presentation(stream.id, fps);
             (
                 stream.id,
                 StreamColumn {
@@ -285,7 +301,8 @@ pub(super) fn stream_columns<'a>(
                         tags.remove(&stream.id).unwrap(),
                         &stream.name,
                     ),
-                    result: ed.stream_presentation(stream.id, fps),
+                    speciation: super::liquid_speciation::descriptor(ed, result.material),
+                    result,
                 },
             )
         })
