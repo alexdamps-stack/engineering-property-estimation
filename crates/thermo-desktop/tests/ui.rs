@@ -10375,6 +10375,132 @@ fn subflowsheet_rename_uses_the_context_menu_and_f2() {
 }
 
 #[test]
+fn subflowsheet_templates_save_insert_and_undo_through_accesskit() {
+    use egui::accesskit::Role;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_project::{CubicVariantChoice, LibraryPackage, PackageId, Project, Subflowsheet};
+
+    let mut source = flowsheet_project::demonstration(CubicVariantChoice::PengRobinson);
+    let members = source
+        .flowsheet
+        .units()
+        .filter(|unit| matches!(unit.kind, UnitKind::Mixer | UnitKind::Cooler))
+        .map(|unit| unit.id)
+        .collect();
+    let alternate = source
+        .package
+        .prepare()
+        .unwrap()
+        .cutter_alternate()
+        .unwrap()
+        .selection()
+        .clone();
+    source.package_library.insert(
+        PackageId(41),
+        LibraryPackage {
+            name: None,
+            selection: alternate,
+        },
+    );
+    source.subflowsheets.push(Subflowsheet {
+        units: members,
+        minimized: false,
+        tag: 17,
+        name: Some("Cooling".into()),
+        parent: None,
+        solve_as_block: None,
+        package: Some(PackageId(41)),
+    });
+
+    for preset in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{preset:?}"),
+        )]));
+        let mut app =
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        app.editor_mut().load_project(source.clone());
+        let mut h = harness_at_size(app, preset.base(), WINDOW);
+        h.get_by_role_and_label(Role::Button, "Minimize SF-17 · Cooling")
+            .click_accesskit();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Save as template…")
+            .focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Save sub-flowsheet template");
+        assert!(
+            dialog
+                .get_by_role_and_label(Role::TextInput, "Template file")
+                .is_focused()
+        );
+        dialog.get_by_role_and_label(Role::Button, "Browse…");
+        let path = std::env::temp_dir().join(format!(
+            "thermo-template-{}-{preset:?}.json",
+            std::process::id()
+        ));
+        type_and_accept(&mut h, path.to_str().unwrap());
+        h.run();
+        assert!(path.exists());
+        assert!(
+            h.query_by_role_and_label(Role::Dialog, "Save sub-flowsheet template")
+                .is_none()
+        );
+
+        if preset == ThemePreset::LightClassic {
+            open_menu_path(&mut h, &["Flowsheet"]);
+            h.get_by_role_and_label(Role::MenuItem, "Save as template…")
+                .click_accesskit();
+            h.run();
+            h.get_by_role_and_label(Role::Dialog, "Save sub-flowsheet template");
+            key(&mut h, Key::Escape);
+            h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+                .focus();
+            h.run();
+            key_with_modifiers(&mut h, Key::F10, Modifiers::SHIFT);
+            h.get_by_role_and_label(Role::MenuItem, "Save as template…")
+                .click_accesskit();
+            h.run();
+            h.get_by_role_and_label(Role::Dialog, "Save sub-flowsheet template");
+            key(&mut h, Key::Escape);
+        }
+
+        h.state_mut()
+            .editor_mut()
+            .load_project(Project::new(source.package.clone()));
+        h.run();
+        open_menu_path(&mut h, &["Insert"]);
+        h.get_by_role_and_label(Role::MenuItem, "Sub-flowsheet from template…")
+            .focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Insert sub-flowsheet from template");
+        assert!(
+            dialog
+                .get_by_role_and_label(Role::TextInput, "Template file")
+                .is_focused()
+        );
+        type_and_accept(&mut h, path.to_str().unwrap());
+        h.run();
+        let inserted = h.state().editor().to_project().unwrap();
+        assert_eq!(inserted.flowsheet.units().count(), 2);
+        assert_eq!(inserted.flowsheet.streams().count(), 1);
+        assert_eq!(inserted.subflowsheets[0].name.as_deref(), Some("Cooling"));
+        assert_eq!(inserted.package_library.len(), 1);
+        assert_ne!(inserted.subflowsheets[0].tag, 17);
+        open_menu_path(&mut h, &["Edit"]);
+        h.get_by_role_and_label(Role::MenuItem, "Undo insert sub-flowsheet template")
+            .click_accesskit();
+        h.run();
+        let undone = h.state().editor().to_project().unwrap();
+        assert!(undone.flowsheet.units().next().is_none());
+        assert!(undone.subflowsheets.is_empty());
+        assert!(undone.package_library.is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn nested_subflowsheet_commands_and_keyboard_travel_use_the_full_path() {
     use egui::accesskit::Role;
 

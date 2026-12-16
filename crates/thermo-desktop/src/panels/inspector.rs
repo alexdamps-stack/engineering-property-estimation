@@ -142,7 +142,7 @@ struct TagDraft {
     error: Option<&'static str>,
 }
 
-pub(crate) fn tag_error(ui: &mut Ui, field: Id, message: &'static str) {
+pub(crate) fn tag_error(ui: &mut Ui, field: Id, message: &str) {
     let response = ui.colored_label(Theme::for_ui(ui).error, message);
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));

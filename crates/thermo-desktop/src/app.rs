@@ -1504,6 +1504,8 @@ impl FlowsheetApp {
                             }
                         });
                         commands::show_items(self, ui, trigger, [Connect, ConnectEnergy]);
+                        ui.separator();
+                        commands::show_items(self, ui, trigger, [InsertSubflowsheetTemplate]);
                     }
                     Menu::Flowsheet => {
                         rows(ui, &[Solve, CancelSolve, AutoSolve]);

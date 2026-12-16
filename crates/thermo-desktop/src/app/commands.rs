@@ -141,6 +141,7 @@ command_ids! {
     AddToSubflowsheet,
     ToggleSubflowsheet,
     SubflowsheetSolveSettings,
+    SaveSubflowsheetTemplate,
     UngroupSubflowsheet,
     OpenInspector,
     OpenModelBuilder,
@@ -174,6 +175,7 @@ command_ids! {
     ScaleDown,
     ResetScale,
     Insert(UnitKind) => palette_categories().flat_map(palette_kinds),
+    InsertSubflowsheetTemplate,
     Connect,
     ConnectEnergy,
     Solve,
@@ -256,6 +258,7 @@ impl CommandId {
             Self::AddToSubflowsheet => ("Add to sub-flowsheet", None),
             Self::ToggleSubflowsheet => ("Minimize sub-flowsheet", None),
             Self::SubflowsheetSolveSettings => ("Sub-flowsheet solve settings\u{2026}", None),
+            Self::SaveSubflowsheetTemplate => ("Save as template\u{2026}", None),
             Self::UngroupSubflowsheet => ("Ungroup sub-flowsheet", None),
             Self::OpenInspector => ("Open inspector", plain(Enter)),
             Self::OpenModelBuilder => ("Open model builder", None),
@@ -296,6 +299,7 @@ impl CommandId {
             Self::ScaleDown => ("Decrease interface scale", Some(kb_shortcuts::ZOOM_OUT)),
             Self::ResetScale => ("Reset interface scale", Some(kb_shortcuts::ZOOM_RESET)),
             Self::Insert(kind) => (kind.label(), None),
+            Self::InsertSubflowsheetTemplate => ("Sub-flowsheet from template\u{2026}", None),
             Self::Connect => ("Connect…", None),
             Self::ConnectEnergy => ("Connect energy stream…", None),
             Self::Solve => ("Solve", plain(F5)),
@@ -535,7 +539,8 @@ impl Command {
                 let count = arrangement.minimum_units();
                 Some(format!("Select at least {count} units on the canvas."))
             }
-            CreateSubflowsheet | AddToSubflowsheet | ToggleSubflowsheet | SubflowsheetSolveSettings | UngroupSubflowsheet
+            CreateSubflowsheet | AddToSubflowsheet | ToggleSubflowsheet | SubflowsheetSolveSettings
+            | SaveSubflowsheetTemplate | UngroupSubflowsheet
                 if app.workspace_tab != WorkspaceTab::Flowsheet =>
             {
                 Some("Open the flowsheet first.".into())
@@ -551,8 +556,11 @@ impl Command {
                 "Select units or whole sub-flowsheets that can move into another sub-flowsheet."
                     .into(),
             ),
-            ToggleSubflowsheet | SubflowsheetSolveSettings | UngroupSubflowsheet if editor.window_for_command().is_none() => {
+            ToggleSubflowsheet | SubflowsheetSolveSettings | SaveSubflowsheetTemplate | UngroupSubflowsheet if editor.window_for_command().is_none() => {
                 Some("Select a single sub-flowsheet or units within it.".into())
+            }
+            SaveSubflowsheetTemplate | InsertSubflowsheetTemplate if editor.package.is_none() => {
+                Some("Choose a project property package first.".into())
             }
             Rename if editor.selected_window().is_some() => None,
             Rename | ShowInStreamTable | ShowInEnergyStreams if editor.selection_count() > 1 => {
@@ -779,6 +787,18 @@ impl Command {
                         return_focus,
                     ));
                 }
+            }
+            SaveSubflowsheetTemplate => {
+                if let Some(index) = app.editor.window_for_command() {
+                    app.command_dialog = Some(CommandDialog::save_template(
+                        app.editor.subflowsheets[index].tag,
+                        return_focus,
+                    ));
+                }
+            }
+            InsertSubflowsheetTemplate => {
+                app.select_workspace_tab(WorkspaceTab::Flowsheet);
+                app.command_dialog = Some(CommandDialog::insert_template(return_focus));
             }
             ToggleSubflowsheet | UngroupSubflowsheet => {
                 if let Some(index) = app.editor.window_for_command() {
@@ -1059,8 +1079,13 @@ pub(crate) fn solve_disabled_reason(editor: &mut Editor) -> Option<String> {
 
 pub(super) fn group_inspector_items(app: &mut FlowsheetApp) -> Vec<(Command, Option<String>)> {
     use CommandId::*;
-    [Cut, Copy, Duplicate, Delete]
+    let template = app
+        .editor
+        .window_for_selection()
+        .map(|_| SaveSubflowsheetTemplate);
+    template
         .into_iter()
+        .chain([Cut, Copy, Duplicate, Delete])
         .chain(Arrangement::ALL.map(Arrange))
         .map(|id| {
             let command = id.command();
@@ -1341,11 +1366,12 @@ fn show_items_at(
     }
 }
 
-pub(super) const SUBFLOWSHEET_COMMANDS: [CommandId; 5] = [
+pub(super) const SUBFLOWSHEET_COMMANDS: [CommandId; 6] = [
     CommandId::CreateSubflowsheet,
     CommandId::AddToSubflowsheet,
     CommandId::ToggleSubflowsheet,
     CommandId::SubflowsheetSolveSettings,
+    CommandId::SaveSubflowsheetTemplate,
     CommandId::UngroupSubflowsheet,
 ];
 

@@ -104,7 +104,8 @@ pub use package_library::{
 pub use project::{
     BlockSolveSettings, DisplayUnitSet, FORMAT_VERSION, FeedFractions, InputIssue, InputTarget,
     MAX_PROJECT_FILE_BYTES, MAX_STREAMS, MAX_UNITS, OLDEST_READABLE_FORMAT_VERSION, Project,
-    SolveFailure, Subflowsheet, input_issues, input_issues_for, solve_project, write_atomically,
+    SolveFailure, Subflowsheet, SubflowsheetTemplate, TemplateInsertion, input_issues,
+    input_issues_for, solve_project, write_atomically,
 };
 pub use pump_sizing::{PumpSizingBasis, PumpSizingEstimate};
 pub use records::particles::{DryConstituentRecord, ParticlePopulationRecord};

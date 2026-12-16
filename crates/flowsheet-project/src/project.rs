@@ -24,6 +24,9 @@ use crate::{
     PreparedPackageLibrary, ProjectError, ProjectPackageLibrary, ResultSet, UtilityCatalog,
 };
 
+mod template;
+pub use template::{SubflowsheetTemplate, TemplateInsertion};
+
 /// Latest project file format version supported by this program.
 ///
 /// Version 7 adds nested sub-flowsheets, package and block solve settings, and
@@ -403,6 +406,17 @@ impl Project {
     }
 
     fn encode_json(&self, results: Option<&ResultSet>) -> Result<String, ProjectError> {
+        let file = self.to_file(results)?;
+        let mut text =
+            serde_json::to_string_pretty(&file).map_err(|e| ProjectError::Format(e.to_string()))?;
+        text.push('\n');
+        if text.len() as u64 > MAX_PROJECT_FILE_BYTES {
+            return Err(too_large());
+        }
+        Ok(text)
+    }
+
+    fn to_file(&self, results: Option<&ResultSet>) -> Result<ProjectFile, ProjectError> {
         let fs = &self.flowsheet;
         check_topology_size(fs.units().count(), fs.streams().count())?;
         let reaction_library = ReactionLibraryRecord::from(fs.reactions());
@@ -450,7 +464,7 @@ impl Project {
         if let Some(what) = results.as_ref().and_then(ResultSet::first_non_finite) {
             return Err(non_finite(&what));
         }
-        let file = ProjectFile {
+        Ok(ProjectFile {
             format_version,
             generator: concat!("thermo-desktop ", env!("CARGO_PKG_VERSION")).into(),
             package: self.package.clone(),
@@ -539,14 +553,7 @@ impl Project {
             results,
             inventory_control: self.inventory_control,
             utilities,
-        };
-        let mut text =
-            serde_json::to_string_pretty(&file).map_err(|e| ProjectError::Format(e.to_string()))?;
-        text.push('\n');
-        if text.len() as u64 > MAX_PROJECT_FILE_BYTES {
-            return Err(too_large());
-        }
-        Ok(text)
+        })
     }
 
     /// Check that input numbers and reference IDs can be exchanged as JSON.
@@ -643,8 +650,12 @@ impl Project {
             other => return Err(ProjectError::UnsupportedVersion(other)),
         };
         let value = migrate(value, version)?;
-        let mut file: ProjectFile =
+        let file: ProjectFile =
             serde_json::from_value(value).map_err(|e| ProjectError::Format(e.to_string()))?;
+        Self::from_file(file, version)
+    }
+
+    fn from_file(mut file: ProjectFile, version: u64) -> Result<Self, ProjectError> {
         if let Some(study) = file.inventory_control {
             if version < 4 {
                 return Err(invalid_inventory_control(

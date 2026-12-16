@@ -470,9 +470,14 @@ fn group_actions(ui: &mut Ui, items: &[(Command, Option<String>)]) -> Option<Pro
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         for (command, disabled) in edits {
+            let name = if command.id == CommandId::SaveSubflowsheetTemplate {
+                command.label.to_owned()
+            } else {
+                format!("{} selection", command.label)
+            };
             let button = ui
                 .add_enabled(disabled.is_none(), egui::Button::new(command.label))
-                .accessible_name(format!("{} selection", command.label));
+                .accessible_name(name);
             if let Some(reason) = disabled {
                 ui.ctx()
                     .accesskit_node_builder(button.id, |node| node.set_description(reason));

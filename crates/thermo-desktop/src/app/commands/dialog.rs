@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use eframe::egui::{
     self, Context, Id, Key, Modal, TextEdit, Ui,
     accesskit::Role,
@@ -28,6 +30,7 @@ enum Content {
     Rename { target: RenameTarget, name: String },
     AddToSubflowsheet,
     BlockSettings { tag: u64, draft: SettingsDraft },
+    Template(TemplateDialog),
     Delete { count: usize, streams: Vec<String> },
     Shortcuts,
     Units,
@@ -83,6 +86,17 @@ impl CommandDialog {
             },
             return_focus,
         )
+    }
+
+    pub(super) fn save_template(tag: u64, return_focus: Option<Id>) -> Self {
+        Self::new(
+            Content::Template(TemplateDialog::new(Some(tag))),
+            return_focus,
+        )
+    }
+
+    pub(super) fn insert_template(return_focus: Option<Id>) -> Self {
+        Self::new(Content::Template(TemplateDialog::new(None)), return_focus)
     }
 
     pub(super) fn delete(ed: &Editor, return_focus: Option<Id>) -> Option<Self> {
@@ -141,6 +155,7 @@ impl CommandDialog {
             Content::Rename { .. } => "Rename tag",
             Content::AddToSubflowsheet => "Add to sub-flowsheet",
             Content::BlockSettings { .. } => "Sub-flowsheet solve settings",
+            Content::Template(ref template) => template.title(),
             Content::Delete { .. } => "Delete selection",
             Content::Shortcuts => "Keyboard shortcuts",
             Content::Units => "Units and conventions",
@@ -213,6 +228,7 @@ impl CommandDialog {
                         })
                         .inner;
                 }
+                Content::Template(template) => return template.show(ui, ed, entering),
                 Content::Delete { count, streams } => {
                     if *count == 1 {
                         ui.label("Delete the selected unit?");
@@ -277,6 +293,108 @@ impl CommandDialog {
             ctx.request_repaint();
         }
         false
+    }
+}
+
+struct TemplateDialog {
+    save_tag: Option<u64>,
+    path: String,
+    replace: bool,
+    error: Option<String>,
+}
+
+impl TemplateDialog {
+    fn new(save_tag: Option<u64>) -> Self {
+        Self {
+            save_tag,
+            path: String::new(),
+            replace: false,
+            error: None,
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        if self.save_tag.is_some() {
+            "Save sub-flowsheet template"
+        } else {
+            "Insert sub-flowsheet from template"
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
+        let label = ui.label("Template file");
+        let path = ui
+            .add(TextEdit::singleline(&mut self.path).desired_width(f32::INFINITY))
+            .labelled_by(label.id);
+        if entering {
+            path.request_focus();
+        }
+        if path.changed() {
+            self.error = None;
+            self.replace = false;
+        }
+        if let Some(error) = &self.error {
+            crate::panels::tag_error(ui, path.id, error);
+        }
+        if self.replace {
+            ui.label("A file already exists at this path.");
+        }
+        let enter = path.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+        let has_path = !self.path.trim().is_empty();
+        let (browse, cancel, submit) = ui
+            .horizontal(|ui| {
+                let browse = ui.button("Browse…").clicked();
+                let cancel = ui.button("Cancel").clicked();
+                let action = match (self.save_tag, self.replace) {
+                    (Some(_), true) => "Replace file",
+                    (Some(_), false) => "Save template",
+                    (None, _) => "Insert template",
+                };
+                let submit = ui
+                    .add_enabled(has_path, egui::Button::new(action))
+                    .clicked();
+                (browse, cancel, submit)
+            })
+            .inner;
+        if browse {
+            let picker = rfd::FileDialog::new().add_filter("Sub-flowsheet template", &["json"]);
+            let chosen = if let Some(tag) = self.save_tag {
+                picker
+                    .set_file_name(format!("SF-{tag:02}.template.json"))
+                    .save_file()
+            } else {
+                picker.pick_file()
+            };
+            if let Some(chosen) = chosen {
+                self.path = chosen.to_string_lossy().into_owned();
+                self.error = None;
+                self.replace = false;
+                path.request_focus();
+            }
+        }
+        if submit || (enter && has_path && !self.replace) {
+            let path_value = PathBuf::from(&self.path);
+            let result = if let Some(tag) = self.save_tag {
+                match path_value.try_exists() {
+                    Ok(true) if !self.replace => {
+                        self.replace = true;
+                        return false;
+                    }
+                    Ok(_) => ed.save_subflowsheet_template(tag, &path_value),
+                    Err(error) => Err(error.to_string()),
+                }
+            } else {
+                ed.insert_subflowsheet_template(&path_value)
+            };
+            match result {
+                Ok(()) => return true,
+                Err(error) => {
+                    self.error = Some(error);
+                    path.request_focus();
+                }
+            }
+        }
+        cancel
     }
 }
 

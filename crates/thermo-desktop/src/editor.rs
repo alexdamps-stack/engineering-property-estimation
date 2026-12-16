@@ -147,6 +147,8 @@ pub(crate) enum FeedbackAction {
     ImportSpreadsheet,
     ExportSpreadsheet,
     ExportStreamTable,
+    SaveSubflowsheetTemplate,
+    InsertSubflowsheetTemplate,
     BackUpProject,
     RecordCalculation,
 }
@@ -163,6 +165,8 @@ impl FeedbackAction {
             Self::ImportSpreadsheet => "spreadsheet import",
             Self::ExportSpreadsheet => "spreadsheet export",
             Self::ExportStreamTable => "stream table export",
+            Self::SaveSubflowsheetTemplate => "save sub-flowsheet template",
+            Self::InsertSubflowsheetTemplate => "insert sub-flowsheet template",
             Self::BackUpProject => "back up project",
             Self::RecordCalculation => "record calculation",
         }
