@@ -193,7 +193,32 @@ operating points with these inputs and equipment assumptions.
 
 ### Package work
 
+The **Aqueous MEA capture** property package is available as an experimental
+flowsheet selection. It requires water, monoethanolamine, carbon dioxide,
+nitrogen and oxygen. Its serialized identifier is `Reactive-MEA`. The
+standalone `Amine` pressure screen remains available separately.
+
+The package uses six-species eNRTL for the reactive liquid and ideal vapor.
+Nitrogen and oxygen stay in the vapor. TP and PH use 7–210 kPa absolute.
+Amine-free vapor can be evaluated from 283.15 K. The liquid branch covers
+303.15–403.15 K, 20–40 wt% unloaded MEA and 0–0.60 mol CO₂/mol MEA. The
+[liquid volume correlation](../data/source-extracts/reactive-mea-volume-v1.md)
+provides a consistent Gibbs pressure correction for fugacity and calorics.
+PS, saturation searches, transport and amine-free water condensation are
+unavailable. The reduced reaction network has no hydrogen ion for pH.
+
+The [lean solvent valve](../examples/reactive-mea-valve.flowsheet.json) tests
+component and energy closure and project reload. Apparent mole fractions
+remain the stream balance basis. The liquid result also stores true species
+amounts per apparent liquid mole, native log activities and CO₂ loading.
+The split solver uses a `2e-9` log-fugacity residual limit and the PH
+inverse uses a `1e-10` scaled energy residual limit.
+The [homogeneous liquid](../examples/reactive-mea-liquid.json) and
+[wet flue gas flash](../examples/reactive-mea-flue-gas-tp.json) run in the CLI.
+
+The remaining gates concern broader qualification.
+
 1. Choose a matched liquid/vapor formulation and license-clear versioned dataset. A faithful Zhang reproduction requires mixed-solvent multielectrolyte eNRTL, its standard-state conversion and full interactions, and PC-SAFT vapor. An alternative source candidate is Akula et al. with modified symmetric eNRTL, simplified chemistry, a separate Henry mixing rule and analytical excess enthalpy. Its values and fitting set belong together. Match the method, parameterization and standard states before comparing or implementing mixing and reaction calorics. [Akula et al. and supporting appendices A–E](https://doi.org/10.1002/aic.17935)
 2. Verify activity derivatives, Gibbs–Duhem, enthalpy from the same potential, neutral gas and solvent standard states across phase transfer, and a full apparent-to-true inventory map. Extend TP with phase stability and a shared closed-reactive liquid solver inside the flash. Extend PH over the qualified T interval and a common phase enthalpy reference. Finish non-amine checks and held-out MEA VLE, calorimetry and speciation with tolerances fixed before comparison.
-3. Qualify stage and flowsheet/component closure to relative `1e-8` and scaled energy closure to `2e-9`. Confirm TP-to-PH consistency and project round trips before exposing the new package in the CLI and desktop selectors. [Property model requirements](property-model-requirements.md)
+3. Qualify stage and flowsheet/component closure to relative `1e-8` and scaled energy closure to `2e-9` across the intended expanded domain. Extend TP-to-PH and project round-trip checks before promoting the package. [Property model requirements](property-model-requirements.md)
 4. Run hosted `Rust CI` on Windows and Ubuntu, with formatting, workspace Clippy/tests and documentation. Run its `Independent Clapeyron numerical check` with Julia 1.11.7. That standard check runs existing reference suites and invokes Rust test builds. It does not provide an MEA experimental benchmark. [CI workflow](../.github/workflows/ci.yml) · [Clapeyron workflow](../.github/workflows/clapeyron.yml)

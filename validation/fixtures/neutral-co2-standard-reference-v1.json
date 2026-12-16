@@ -1,0 +1,48 @@
+{
+  "schema": "neutral-co2-standard-reference-v1",
+  "method": "Python 3 standard-library Decimal (70 digits), direct source formulas, pressure quadrature and five-point T derivatives at fixed total pressure",
+  "temperature_step_k": 0.001,
+  "sha256": {
+    "data/source-extracts/neutral-co2-standard-v1.json": "f9633ba52a0c3e6325133113ac11ee15b6a849e6373953d56b1dc26b597e59e8",
+    "data/source-extracts/components.provisional.json": "072cc688e5b7bd782df43da63426cb542247c3064ba9a7f65d50308b9472b147",
+    "validation/electrolytes/generate-neutral-co2-standard-reference.py": "905b1af84f731f15604794233f29e3c56503d0b051f3c8b4b022722e8a9eca9f"
+  },
+  "states": [
+    {
+      "temperature_k": 323.1,
+      "pressure_pa": 2000000.0,
+      "saturation_pressure_pa": 12321.862955174196,
+      "molal_henry_pa": 5231364.279763938,
+      "pressure_correction_j_mol": 70.08682303163675,
+      "partial_molar_volume_m3_mol": 3.5251326349192e-05,
+      "transfer_gibbs_j_mol": 10630.787089847961,
+      "transfer_entropy_j_mol_k": -79.89302205734468,
+      "transfer_enthalpy_j_mol": -15182.648336880105,
+      "transfer_cp_j_mol_k": 151.06085614393905
+    },
+    {
+      "temperature_k": 348.0,
+      "pressure_pa": 15000000.0,
+      "saturation_pressure_pa": 38355.161872877055,
+      "molal_henry_pa": 8810578.009869501,
+      "pressure_correction_j_mol": 550.2757724954854,
+      "partial_molar_volume_m3_mol": 3.6659979616e-05,
+      "transfer_gibbs_j_mol": 12958.350003865373,
+      "transfer_entropy_j_mol_k": -69.79918562278202,
+      "transfer_enthalpy_j_mol": -11331.766592862768,
+      "transfer_cp_j_mol_k": 142.852921072151
+    },
+    {
+      "temperature_k": 373.1,
+      "pressure_pa": 20000000.0,
+      "saturation_pressure_pa": 101237.16643712518,
+      "molal_henry_pa": 11720117.751407262,
+      "pressure_correction_j_mol": 770.333551930736,
+      "partial_molar_volume_m3_mol": 3.847347973242e-05,
+      "transfer_gibbs_j_mol": 14778.193012563315,
+      "transfer_entropy_j_mol_k": -60.44761286689322,
+      "transfer_enthalpy_j_mol": -7774.811348074547,
+      "transfer_cp_j_mol_k": 136.70877482907468
+    }
+  ]
+}

@@ -517,6 +517,7 @@ pub(super) fn product(
             pressure_pa: stage.pressure_pa,
             mole_fractions: composition.clone(),
             phases: vec![EquilibriumPhase {
+                speciation: None,
                 phase,
                 phase_fraction: 1.0,
                 composition: composition.clone(),

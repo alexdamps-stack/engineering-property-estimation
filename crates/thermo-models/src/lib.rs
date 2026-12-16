@@ -19,6 +19,7 @@ pub use humid_air::{
 pub mod if97;
 pub mod kcl_water;
 pub mod mea_pressure_screen;
+pub mod neutral_co2_standard;
 mod nrtl;
 pub use activity::*;
 pub use cubic::*;
@@ -46,6 +47,7 @@ fn ideal_gas_caloric_reference() -> thermo_types::CaloricReference {
     }
 }
 mod eos_cg;
+pub mod eos_cg_knockout;
 pub use eos_cg::{EosCg2021, EosCg2021State, refrigerant};
 mod liquid_density;
 pub use liquid_density::*;

@@ -1,0 +1,877 @@
+{
+  "schema": "eos-cg-2021-co2-water-roots-v1",
+  "component_order": [
+    "carbon-dioxide",
+    "water"
+  ],
+  "scope": {
+    "warm_homogeneous_cases": "CO2-rich homogeneous solution verification at 323.1–373.1 K and 2–20 MPa absolute, with reference mole fractions from dry CO2 through 0.001 water.",
+    "cooler_diagnostic_cases": "Subcritical root topology only, outside the warm CCS slice. Selected roots are ranked among physical exteriors at fixed T, p, and composition.",
+    "limitations": "Finite isotherm search. Fixed-composition mechanical and Gibbs-root checks do not assess composition stability, aqueous appearance, or VLE. This fixture is formulation agreement, with no experimental accuracy, aqueous, or transport qualification."
+  },
+  "provenance": {
+    "generator": "validation/eos-cg/generate-co2-water-roots.py",
+    "generator_sha256": "052745de84b38349d55106205cc15b46826bfb75d92c9e0f5cd191d1d4358212",
+    "python": "3.14.4",
+    "decimal_precision_digits": 60,
+    "input": "data/eos-cg-2021.json",
+    "input_sha256": "c88a5b3b4e397727759438829fe54030034ba2eaf9460982e3464378a557003f",
+    "coefficient_inventory_revision": "a65b099b891df2c8f315cfbfc57ba820d6d4ca0f",
+    "sources": {
+      "EOS-CG-2021": "https://doi.org/10.1007/s10765-023-03263-6",
+      "CO2/H2O reducing and departure": "https://doi.org/10.1016/j.jct.2015.05.015",
+      "CO2 pure": "https://doi.org/10.1063/1.555991",
+      "H2O pure": "https://doi.org/10.1063/1.1461829"
+    },
+    "independence": "Scalar published Helmholtz equation evaluated independently in Python, with shared coefficient data. Pressure, stiffness, calorics and chemical potentials use independent numerical derivatives, with Decimal roots and derivative-step refinement. No Rust calls or Rust outputs."
+  },
+  "reference_state": {
+    "gas_constant_j_mol_k": 8.31446261815324,
+    "caloric_reference_id": "eos-cg-2021-embedded-pure-fluid-offsets",
+    "definition": "Embedded Span–Wagner CO2 ideal constants with IIR offset and embedded Wagner–Pruss H2O ideal constants. Pure temperature/reference terms scaled by their source R divided by mixture R. Unit ideal log-density term plus ideal entropy of mixing; residual enthalpy subtracts the matching ideal gas at the same T and composition.",
+    "ln_phi_definition": "ln(f_i/(x_i p)) at positive x_i; one-sided infinite-dilution limit at x_i=0. Dry rows carry the H2O limit in component order."
+  },
+  "density_search_mol_m3": [
+    1,
+    30000
+  ],
+  "comparison_budget_rule": "abs(actual - expected) <= atol + rtol * abs(expected), elementwise for arrays",
+  "comparison_budgets": {
+    "molar_density_mol_m3": {
+      "atol": 2e-06,
+      "rtol": 3e-10
+    },
+    "pressure_pa": {
+      "atol": 2e-05,
+      "rtol": 2e-10
+    },
+    "dp_drho_pa_m3_mol": {
+      "atol": 2e-06,
+      "rtol": 2e-09
+    },
+    "alpha_residual": {
+      "atol": 2e-10,
+      "rtol": 2e-09
+    },
+    "ln_phi": {
+      "atol": 2e-08,
+      "rtol": 1e-09
+    },
+    "enthalpy_j_mol": {
+      "atol": 2e-05,
+      "rtol": 2e-09
+    },
+    "residual_enthalpy_j_mol": {
+      "atol": 2e-05,
+      "rtol": 2e-09
+    },
+    "entropy_j_mol_k": {
+      "atol": 2e-07,
+      "rtol": 2e-09
+    },
+    "gibbs_j_mol": {
+      "atol": 2e-05,
+      "rtol": 2e-09
+    }
+  },
+  "warm_homogeneous_cases": [
+    {
+      "id": "dry-323.1k-2mpa",
+      "temperature_k": 323.1,
+      "target_pressure_pa": 2000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 809.049628359169,
+          "pressure_pa": 2000000.0,
+          "dp_drho_pa_m3_mol": 2265.16880136558,
+          "alpha_residual": -0.0811954556648853,
+          "ln_phi": [
+            -0.0778314828389457,
+            -0.184745325518074
+          ],
+          "enthalpy_j_mol": 22514.5078087148,
+          "residual_enthalpy_j_mol": -729.463639607654,
+          "entropy_j_mol_k": 97.1631628612582,
+          "gibbs_j_mol": -8878.9101117577
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "wet-323.1k-2mpa",
+      "temperature_k": 323.1,
+      "target_pressure_pa": 2000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 809.154376715986,
+          "pressure_pa": 2000000.0,
+          "dp_drho_pa_m3_mol": 2264.56184591607,
+          "alpha_residual": -0.0813128820072053,
+          "ln_phi": [
+            -0.077831308487741,
+            -0.185093585133672
+          ],
+          "enthalpy_j_mol": 22536.5177559764,
+          "residual_enthalpy_j_mol": -730.951826559437,
+          "entropy_j_mol_k": 97.229744293494,
+          "gibbs_j_mol": -8878.41262525148
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "dry-323.1k-8mpa",
+      "temperature_k": 323.1,
+      "target_pressure_pa": 8000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 4984.47705770553,
+          "pressure_pa": 8000000.0,
+          "dp_drho_pa_m3_mol": 805.263035500799,
+          "alpha_residual": -0.455691448006801,
+          "ln_phi": [
+            -0.343154614161305,
+            -0.887559142279835
+          ],
+          "enthalpy_j_mol": 19199.0467143916,
+          "residual_enthalpy_j_mol": -4044.92473393083,
+          "entropy_j_mol_k": 77.5814809504042,
+          "gibbs_j_mol": -5867.52978068396
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "wet-323.1k-8mpa",
+      "temperature_k": 323.1,
+      "target_pressure_pa": 8000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 4991.25023804573,
+          "pressure_pa": 8000000.0,
+          "dp_drho_pa_m3_mol": 802.211576673426,
+          "alpha_residual": -0.456784340720684,
+          "ln_phi": [
+            -0.34315331380461,
+            -0.890155788575746
+          ],
+          "enthalpy_j_mol": 19211.8609437054,
+          "residual_enthalpy_j_mol": -4055.60863883046,
+          "entropy_j_mol_k": 77.6232483203649,
+          "gibbs_j_mol": -5868.21058860451
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "dry-323.1k-20mpa",
+      "temperature_k": 323.1,
+      "target_pressure_pa": 20000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 17827.4786794868,
+          "pressure_pa": 20000000.0,
+          "dp_drho_pa_m3_mol": 3611.86768533214,
+          "alpha_residual": -1.18245003713258,
+          "ln_phi": [
+            -0.891630108680598,
+            -2.23259294364828
+          ],
+          "enthalpy_j_mol": 13203.6706297761,
+          "residual_enthalpy_j_mol": -10040.3008185464,
+          "entropy_j_mol_k": 55.9675038702942,
+          "gibbs_j_mol": -4879.42987071597
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "wet-323.1k-20mpa",
+      "temperature_k": 323.1,
+      "target_pressure_pa": 20000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 17847.3257505899,
+          "pressure_pa": 20000000.0,
+          "dp_drho_pa_m3_mol": 3619.42191864176,
+          "alpha_residual": -1.18444270712833,
+          "ln_phi": [
+            -0.891626664541075,
+            -2.23947466797097
+          ],
+          "enthalpy_j_mol": 13211.8225642458,
+          "residual_enthalpy_j_mol": -10055.6470182901,
+          "entropy_j_mol_k": 56.001482134157,
+          "gibbs_j_mol": -4882.25631330033
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "dry-348.1k-2mpa",
+      "temperature_k": 348.1,
+      "target_pressure_pa": 2000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 735.78246504192,
+          "pressure_pa": 2000000.0,
+          "dp_drho_pa_m3_mol": 2548.09362423889,
+          "alpha_residual": -0.0618737408077389,
+          "ln_phi": [
+            -0.0599447080965738,
+            -0.13272059088134
+          ],
+          "enthalpy_j_mol": 23602.0204434207,
+          "residual_enthalpy_j_mol": -611.729652672164,
+          "entropy_j_mol_k": 100.405340624978,
+          "gibbs_j_mol": -11349.0786281342
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "wet-348.1k-2mpa",
+      "temperature_k": 348.1,
+      "target_pressure_pa": 2000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 735.846667877224,
+          "pressure_pa": 2000000.0,
+          "dp_drho_pa_m3_mol": 2547.63941853505,
+          "alpha_residual": -0.0619519644695281,
+          "ln_phi": [
+            -0.059944571740672,
+            -0.132992997234598
+          ],
+          "enthalpy_j_mol": 23624.3067174689,
+          "residual_enthalpy_j_mol": -612.816410040745,
+          "entropy_j_mol_k": 100.472749371719,
+          "gibbs_j_mol": -11350.2573388264
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "dry-348.1k-8mpa",
+      "temperature_k": 348.1,
+      "target_pressure_pa": 8000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 3785.73929299517,
+          "pressure_pa": 8000000.0,
+          "dp_drho_pa_m3_mol": 1484.93007408099,
+          "alpha_residual": -0.2965866647112,
+          "ln_phi": [
+            -0.251924534632025,
+            -0.594135392514023
+          ],
+          "enthalpy_j_mol": 21297.3416367301,
+          "residual_enthalpy_j_mol": -2916.40845936279,
+          "entropy_j_mol_k": 83.854519334592,
+          "gibbs_j_mol": -7892.41654364141
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "wet-348.1k-8mpa",
+      "temperature_k": 348.1,
+      "target_pressure_pa": 8000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 3787.84291013671,
+          "pressure_pa": 8000000.0,
+          "dp_drho_pa_m3_mol": 1483.04602254657,
+          "alpha_residual": -0.297079652699789,
+          "ln_phi": [
+            -0.25192378500432,
+            -0.595632902447769
+          ],
+          "enthalpy_j_mol": 21315.1338496805,
+          "residual_enthalpy_j_mol": -2921.98927782914,
+          "entropy_j_mol_k": 83.9112631216853,
+          "gibbs_j_mol": -7894.37684297819
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "dry-348.1k-20mpa",
+      "temperature_k": 348.1,
+      "target_pressure_pa": 20000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 14236.9161476721,
+          "pressure_pa": 20000000.0,
+          "dp_drho_pa_m3_mol": 1971.83668510559,
+          "alpha_residual": -0.854323398195256,
+          "ln_phi": [
+            -0.646113078402265,
+            -1.58664954633931
+          ],
+          "enthalpy_j_mol": 15976.0214463036,
+          "residual_enthalpy_j_mol": -8237.72864978924,
+          "entropy_j_mol_k": 64.2267629825855,
+          "gibbs_j_mol": -6381.31474793441
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "wet-348.1k-20mpa",
+      "temperature_k": 348.1,
+      "target_pressure_pa": 20000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 14254.7251800969,
+          "pressure_pa": 20000000.0,
+          "dp_drho_pa_m3_mol": 1972.91467595226,
+          "alpha_residual": -0.855910235335645,
+          "ln_phi": [
+            -0.646110500891368,
+            -1.5917990909109
+          ],
+          "enthalpy_j_mol": 15985.1401983116,
+          "residual_enthalpy_j_mol": -8251.98292919803,
+          "entropy_j_mol_k": 64.26358012923,
+          "gibbs_j_mol": -6385.01204467338
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "dry-373.1k-2mpa",
+      "temperature_k": 373.1,
+      "target_pressure_pa": 2000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 676.643168593666,
+          "pressure_pa": 2000000.0,
+          "dp_drho_pa_m3_mol": 2814.30088617467,
+          "alpha_residual": -0.0479786035787451,
+          "ln_phi": [
+            -0.0468293326904429,
+            -0.0977245568087106
+          ],
+          "enthalpy_j_mol": 24686.1618749529,
+          "residual_enthalpy_j_mol": -523.123246084419,
+          "entropy_j_mol_k": 103.41301178464,
+          "gibbs_j_mol": -13897.2328218964
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "wet-373.1k-2mpa",
+      "temperature_k": 373.1,
+      "target_pressure_pa": 2000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 676.684741771672,
+          "pressure_pa": 2000000.0,
+          "dp_drho_pa_m3_mol": 2813.94997264699,
+          "alpha_residual": -0.0480325099140451,
+          "ln_phi": [
+            -0.0468292219347242,
+            -0.0979458484710632
+          ],
+          "enthalpy_j_mol": 24708.5722922577,
+          "residual_enthalpy_j_mol": -523.939161014731,
+          "entropy_j_mol_k": 103.480766855787,
+          "gibbs_j_mol": -13900.1018216363
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "dry-373.1k-8mpa",
+      "temperature_k": 373.1,
+      "target_pressure_pa": 8000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 3210.99207804878,
+          "pressure_pa": 8000000.0,
+          "dp_drho_pa_m3_mol": 1984.76273540923,
+          "alpha_residual": -0.213927589575703,
+          "ln_phi": [
+            -0.191561383880869,
+            -0.427599945534329
+          ],
+          "enthalpy_j_mol": 22877.6001609296,
+          "residual_enthalpy_j_mol": -2331.68496010773,
+          "entropy_j_mol_k": 88.2426970170366,
+          "gibbs_j_mol": -10045.7500961268
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "wet-373.1k-8mpa",
+      "temperature_k": 373.1,
+      "target_pressure_pa": 8000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 3212.04539583657,
+          "pressure_pa": 8000000.0,
+          "dp_drho_pa_m3_mol": 1983.36386522097,
+          "alpha_residual": -0.214228773014,
+          "ln_phi": [
+            -0.191560847997557,
+            -0.428670633927595
+          ],
+          "enthalpy_j_mol": 22897.0521557928,
+          "residual_enthalpy_j_mol": -2335.45929747961,
+          "entropy_j_mol_k": 88.3040656850074,
+          "gibbs_j_mol": -10049.1947512834
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "dry-373.1k-20mpa",
+      "temperature_k": 373.1,
+      "target_pressure_pa": 20000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 10924.2026854234,
+          "pressure_pa": 20000000.0,
+          "dp_drho_pa_m3_mol": 1686.67293686956,
+          "alpha_residual": -0.593705023810228,
+          "ln_phi": [
+            -0.476193851224392,
+            -1.12423124824699
+          ],
+          "enthalpy_j_mol": 18751.5681363039,
+          "residual_enthalpy_j_mol": -6457.71698473336,
+          "entropy_j_mol_k": 71.9320147550949,
+          "gibbs_j_mol": -8086.26656882197
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "wet-373.1k-20mpa",
+      "temperature_k": 373.1,
+      "target_pressure_pa": 20000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 10935.1579473885,
+          "pressure_pa": 20000000.0,
+          "dp_drho_pa_m3_mol": 1685.01535407989,
+          "alpha_residual": -0.594765920390651,
+          "ln_phi": [
+            -0.476192070774379,
+            -1.12778847725369
+          ],
+          "enthalpy_j_mol": 18763.9820715188,
+          "residual_enthalpy_j_mol": -6468.52938175364,
+          "entropy_j_mol_k": 71.9779555733533,
+          "gibbs_j_mol": -8090.99315289932
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "trace-348.1k-8mpa",
+      "temperature_k": 348.1,
+      "target_pressure_pa": 8000000.0,
+      "mole_fractions": [
+        0.99999999,
+        1e-08
+      ],
+      "spinodal_densities_mol_m3": [],
+      "roots": [
+        {
+          "branch": "single-exterior",
+          "molar_density_mol_m3": 3785.73931396095,
+          "pressure_pa": 8000000.0,
+          "dp_drho_pa_m3_mol": 1484.93005529538,
+          "alpha_residual": -0.296586669627866,
+          "ln_phi": [
+            -0.251924534632025,
+            -0.594135407466763
+          ],
+          "enthalpy_j_mol": 21297.3418147728,
+          "residual_enthalpy_j_mol": -2916.40851505037,
+          "entropy_j_mol_k": 83.8545208595935,
+          "gibbs_j_mol": -7892.41689645172
+        }
+      ],
+      "selected_exterior_root_index": 0
+    }
+  ],
+  "cooler_diagnostic_cases": [
+    {
+      "id": "dry-293.15k-5mpa",
+      "temperature_k": 293.15,
+      "target_pressure_pa": 5000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [
+        5784.88354442572,
+        9724.14391897923,
+        12541.8460947281,
+        16162.0371650952
+      ],
+      "roots": [
+        {
+          "branch": "low-density-exterior",
+          "molar_density_mol_m3": 3195.86875628592,
+          "pressure_pa": 5000000.0,
+          "dp_drho_pa_m3_mol": 817.539876353566,
+          "alpha_residual": -0.38362349343414,
+          "ln_phi": [
+            -0.298392174702697,
+            -0.842017738393933
+          ],
+          "enthalpy_j_mol": 19029.0146413756,
+          "residual_enthalpy_j_mol": -3089.12598241705,
+          "entropy_j_mol_k": 79.4429154079528,
+          "gibbs_j_mol": -4259.67601046571
+        },
+        {
+          "branch": "mechanically-unstable",
+          "molar_density_mol_m3": 7514.8775426137,
+          "pressure_pa": 5000000.0,
+          "dp_drho_pa_m3_mol": -1633.51320467344,
+          "alpha_residual": -0.82438741624836
+        },
+        {
+          "branch": "nonphysical-interior",
+          "molar_density_mol_m3": 10895.8456734002,
+          "pressure_pa": 5000000.0,
+          "dp_drho_pa_m3_mol": 9532.32368276787,
+          "alpha_residual": -1.16412240480742,
+          "ln_phi": [
+            -0.305981433464107,
+            -5.12213154806758
+          ],
+          "enthalpy_j_mol": -12030.3057213809,
+          "residual_enthalpy_j_mol": -34148.4463451736,
+          "entropy_j_mol_k": -26.4442495909959,
+          "gibbs_j_mol": -4278.17395378043
+        },
+        {
+          "branch": "mechanically-unstable",
+          "molar_density_mol_m3": 15706.0865529707,
+          "pressure_pa": 5000000.0,
+          "dp_drho_pa_m3_mol": -616.206174368679,
+          "alpha_residual": -1.40100929451051
+        },
+        {
+          "branch": "high-density-exterior",
+          "molar_density_mol_m3": 16685.8515638696,
+          "pressure_pa": 5000000.0,
+          "dp_drho_pa_m3_mol": 470.925716993086,
+          "alpha_residual": -1.45398586666685,
+          "ln_phi": [
+            -0.234995776044099,
+            -1.74526139067365
+          ],
+          "enthalpy_j_mol": 11560.6887572588,
+          "residual_enthalpy_j_mol": -10557.4518665338,
+          "entropy_j_mol_k": 53.4396839657248,
+          "gibbs_j_mol": -4105.15459729337
+        }
+      ],
+      "selected_exterior_root_index": 0
+    },
+    {
+      "id": "dry-293.15k-6mpa",
+      "temperature_k": 293.15,
+      "target_pressure_pa": 6000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [
+        5784.88354442572,
+        9724.14391897923,
+        12541.8460947281,
+        16162.0371650952
+      ],
+      "roots": [
+        {
+          "branch": "low-density-exterior",
+          "molar_density_mol_m3": 5607.31966785131,
+          "pressure_pa": 6000000.0,
+          "dp_drho_pa_m3_mol": 57.0095797750234,
+          "alpha_residual": -0.639206840892854,
+          "ln_phi": [
+            -0.376960444804077,
+            -1.21068410404252
+          ],
+          "enthalpy_j_mol": 16911.2385997483,
+          "residual_enthalpy_j_mol": -5206.90202404441,
+          "entropy_j_mol_k": 71.3560564043721,
+          "gibbs_j_mol": -4006.78933519339
+        },
+        {
+          "branch": "mechanically-unstable",
+          "molar_density_mol_m3": 5955.42500517701,
+          "pressure_pa": 6000000.0,
+          "dp_drho_pa_m3_mol": -61.7915116452061,
+          "alpha_residual": -0.673761131590927
+        },
+        {
+          "branch": "nonphysical-interior",
+          "molar_density_mol_m3": 10998.5441033456,
+          "pressure_pa": 6000000.0,
+          "dp_drho_pa_m3_mol": 9918.16513126571,
+          "alpha_residual": -1.17157166392703,
+          "ln_phi": [
+            -0.450826165372298,
+            -5.30052993107433
+          ],
+          "enthalpy_j_mol": -12008.118901714,
+          "residual_enthalpy_j_mol": -34126.2595255067,
+          "entropy_j_mol_k": -26.6801650627104,
+          "gibbs_j_mol": -4186.82851358049
+        },
+        {
+          "branch": "mechanically-unstable",
+          "molar_density_mol_m3": 14990.3353206731,
+          "pressure_pa": 6000000.0,
+          "dp_drho_pa_m3_mol": -2361.29258303488,
+          "alpha_residual": -1.36110648349443
+        },
+        {
+          "branch": "high-density-exterior",
+          "molar_density_mol_m3": 17783.5244438498,
+          "pressure_pa": 6000000.0,
+          "dp_drho_pa_m3_mol": 1387.25709838281,
+          "alpha_residual": -1.50949165674138,
+          "ln_phi": [
+            -0.393629721279574,
+            -1.97472632012512
+          ],
+          "enthalpy_j_mol": 11190.7929885865,
+          "residual_enthalpy_j_mol": -10927.3476352062,
+          "entropy_j_mol_k": 51.980937279538,
+          "gibbs_j_mol": -4047.41877491007
+        }
+      ],
+      "selected_exterior_root_index": 4
+    },
+    {
+      "id": "dry-293.15k-10mpa",
+      "temperature_k": 293.15,
+      "target_pressure_pa": 10000000.0,
+      "mole_fractions": [
+        1.0,
+        0.0
+      ],
+      "spinodal_densities_mol_m3": [
+        5784.88354442572,
+        9724.14391897923,
+        12541.8460947281,
+        16162.0371650952
+      ],
+      "roots": [
+        {
+          "branch": "nonphysical-interior",
+          "molar_density_mol_m3": 11393.2735018116,
+          "pressure_pa": 10000000.0,
+          "dp_drho_pa_m3_mol": 9953.04375398891,
+          "alpha_residual": -1.19652490372859,
+          "ln_phi": [
+            -0.81505768994236,
+            -5.62669466654142
+          ],
+          "enthalpy_j_mol": -10732.6905100442,
+          "residual_enthalpy_j_mol": -32850.8311338369,
+          "entropy_j_mol_k": -23.5482456536744,
+          "gibbs_j_mol": -3829.52229666954
+        },
+        {
+          "branch": "mechanically-unstable",
+          "molar_density_mol_m3": 14003.1995010626,
+          "pressure_pa": 10000000.0,
+          "dp_drho_pa_m3_mol": -5621.98587708967,
+          "alpha_residual": -1.30797519673272
+        },
+        {
+          "branch": "high-density-exterior",
+          "molar_density_mol_m3": 19457.2697367037,
+          "pressure_pa": 10000000.0,
+          "dp_drho_pa_m3_mol": 3597.42486594181,
+          "alpha_residual": -1.58429115033217,
+          "ln_phi": [
+            -0.816869940718562,
+            -2.53700993285226
+          ],
+          "enthalpy_j_mol": 10681.2065851124,
+          "residual_enthalpy_j_mol": -11436.9340386803,
+          "entropy_j_mol_k": 49.5143988883723,
+          "gibbs_j_mol": -3833.93944901394
+        }
+      ],
+      "selected_exterior_root_index": 2
+    },
+    {
+      "id": "wet-293.15k-6mpa",
+      "temperature_k": 293.15,
+      "target_pressure_pa": 6000000.0,
+      "mole_fractions": [
+        0.999,
+        0.001
+      ],
+      "spinodal_densities_mol_m3": [
+        5770.97429464819,
+        9730.41081242592,
+        12552.2378450576,
+        16192.0648432667
+      ],
+      "roots": [
+        {
+          "branch": "nonphysical-interior",
+          "molar_density_mol_m3": 11005.6649349888,
+          "pressure_pa": 6000000.0,
+          "dp_drho_pa_m3_mol": 10440.9972714592,
+          "alpha_residual": -1.17702247153174,
+          "ln_phi": [
+            -0.450725784975857,
+            -5.49950187474072
+          ],
+          "enthalpy_j_mol": -13242.3304432285,
+          "residual_enthalpy_j_mol": -35384.0876413716,
+          "entropy_j_mol_k": -30.8590731497926,
+          "gibbs_j_mol": -4195.99314936685
+        },
+        {
+          "branch": "mechanically-unstable",
+          "molar_density_mol_m3": 15020.0279866689,
+          "pressure_pa": 6000000.0,
+          "dp_drho_pa_m3_mol": -2423.81576359427,
+          "alpha_residual": -1.3642716202242
+        },
+        {
+          "branch": "high-density-exterior",
+          "molar_density_mol_m3": 17823.2841172983,
+          "pressure_pa": 6000000.0,
+          "dp_drho_pa_m3_mol": 1410.09458808889,
+          "alpha_residual": -1.5130017536446,
+          "ln_phi": [
+            -0.393625190020301,
+            -1.98378086025803
+          ],
+          "enthalpy_j_mol": 11190.9321331968,
+          "residual_enthalpy_j_mol": -10950.8250649463,
+          "entropy_j_mol_k": 51.9847149123811,
+          "gibbs_j_mol": -4048.38704336768
+        }
+      ],
+      "selected_exterior_root_index": 2
+    }
+  ]
+}

@@ -454,6 +454,7 @@ impl NrtlPackage {
             s.enthalpy - ideal.enthalpy
         };
         Ok(EquilibriumPhase {
+            speciation: None,
             phase: p.phase,
             phase_fraction: p.phase_fraction,
             composition: p.composition,

@@ -365,6 +365,7 @@ fn phase_of(
         _ => RootSelection::LargestVolume,
     };
     Ok(EquilibriumPhase {
+        speciation: None,
         phase,
         phase_fraction: 1.0,
         composition: composition.to_vec(),

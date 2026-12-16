@@ -11,6 +11,8 @@
 //! unsupported; `multiphase` adds VLLE/LLE stability and TP/PH flash (#224).
 mod activity;
 mod caloric_bracket;
+pub mod eos_cg_knockout;
+pub mod eos_cg_roots;
 mod equilibrium_model;
 mod flash;
 mod gerg_density;

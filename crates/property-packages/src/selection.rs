@@ -16,8 +16,9 @@ use thermo_solvers::PhFlashOptions;
 use thermo_types::{ComponentId, Composition, CompositionBasis, DataMetadata, NormalizationPolicy};
 
 use crate::{
-    AminePackage, CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage,
-    KclBrinePackage, NrtlPackage, RefrigerantPackage,
+    AminePackage, CostaldLiquidDensity, CubicPackage, EosCgKnockoutPackage, EosCgPackage,
+    FlowsheetPackage, GergPackage, KclBrinePackage, NrtlPackage, ReactiveMeaPackage,
+    RefrigerantPackage,
 };
 
 /// Property model available to the Engineering Tools applications.
@@ -35,6 +36,8 @@ pub enum PackageChoice {
     Gerg2008,
     #[serde(rename = "EOS-CG-2021")]
     EosCg2021,
+    #[serde(rename = "EOS-CG-2021-Water")]
+    EosCg2021Water,
     #[serde(rename = "NRTL-IG")]
     NrtlIdealGas,
     #[serde(rename = "Aqueous-Henry-IG")]
@@ -44,21 +47,25 @@ pub enum PackageChoice {
     /// Experimental aqueous MEA equilibrium CO₂ partial-pressure estimate.
     #[serde(rename = "Amine")]
     Amine,
+    #[serde(rename = "Reactive-MEA")]
+    ReactiveMea,
     #[serde(rename = "Pure-Refrigerant")]
     Refrigerant,
 }
 
 impl PackageChoice {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::PengRobinsonBostonMathias,
         Self::PengRobinson,
         Self::SoaveRedlichKwong,
         Self::Gerg2008,
         Self::EosCg2021,
+        Self::EosCg2021Water,
         Self::NrtlIdealGas,
         Self::AqueousHenryIdealGas,
         Self::KclBrine,
         Self::Amine,
+        Self::ReactiveMea,
         Self::Refrigerant,
     ];
 
@@ -73,10 +80,12 @@ impl PackageChoice {
         match self {
             Self::Gerg2008 => GergPackage::TEMPERATURE_RANGE_K,
             Self::EosCg2021 => EosCgPackage::TEMPERATURE_RANGE_K,
+            Self::EosCg2021Water => EosCgKnockoutPackage::TEMPERATURE_RANGE_K,
             Self::NrtlIdealGas => NrtlPackage::TEMPERATURE_RANGE_K,
             Self::AqueousHenryIdealGas => HENRY_TEMPERATURE_RANGE_K,
             Self::KclBrine => KclBrinePackage::TEMPERATURE_RANGE_K,
             Self::Amine => AminePackage::TEMPERATURE_RANGE_K,
+            Self::ReactiveMea => ReactiveMeaPackage::TEMPERATURE_RANGE_K,
             Self::Refrigerant => RefrigerantPackage::TEMPERATURE_RANGE_K,
             _ => CUBIC_TEMPERATURE_RANGE_K,
         }
@@ -89,10 +98,12 @@ impl PackageChoice {
             Self::SoaveRedlichKwong => Some(CubicVariant::SoaveRedlichKwong),
             Self::Gerg2008
             | Self::EosCg2021
+            | Self::EosCg2021Water
             | Self::NrtlIdealGas
             | Self::AqueousHenryIdealGas
             | Self::KclBrine
             | Self::Refrigerant
+            | Self::ReactiveMea
             | Self::Amine => None,
         }
     }
@@ -261,6 +272,22 @@ impl PackageInput<'_> {
                     self.variant.label()
                 )));
             }
+            if self.variant == PackageChoice::ReactiveMea {
+                let mea = ReactiveMeaPackage::new(self.components.to_vec(), [lo, hi])
+                    .map_err(|e| package(&e))?;
+                let model = ReactiveMeaPackage::model_metadata();
+                let data = ReactiveMeaPackage::data_metadata();
+                return Ok((
+                    Arc::new(mea),
+                    PackageMetadata {
+                        model: model.identifier,
+                        model_version: model.implementation_version,
+                        data: data.identifier,
+                        data_version: data.version,
+                        caloric_reference: Some(ReactiveMeaPackage::REFERENCE.into()),
+                    },
+                ));
+            }
             if self.variant == PackageChoice::Refrigerant {
                 let model =
                     RefrigerantPackage::new(self.components, [lo, hi]).map_err(|e| package(&e))?;
@@ -270,6 +297,18 @@ impl PackageInput<'_> {
                     data: model.data().identifier,
                     data_version: RefrigerantPackage::DATA_VERSION.into(),
                     caloric_reference: Some(model.reference().identifier),
+                };
+                return Ok((Arc::new(model), provenance));
+            }
+            if self.variant == PackageChoice::EosCg2021Water {
+                let model = EosCgKnockoutPackage::new(self.components.to_vec(), [lo, hi])
+                    .map_err(|e| package(&e))?;
+                let provenance = PackageMetadata {
+                    model: EosCgKnockoutPackage::LABEL.into(),
+                    model_version: EosCgKnockoutPackage::VERSION.into(),
+                    data: EosCgKnockoutPackage::DATA.into(),
+                    data_version: EosCgKnockoutPackage::DATA_VERSION.into(),
+                    caloric_reference: Some(EosCgKnockoutPackage::REFERENCE.into()),
                 };
                 return Ok((Arc::new(model), provenance));
             }

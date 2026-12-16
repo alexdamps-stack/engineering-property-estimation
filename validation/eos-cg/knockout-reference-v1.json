@@ -1,0 +1,214 @@
+{
+  "schema": "eos-cg-water-knockout-v1",
+  "comparison_budgets": {
+    "mole_fraction": 1e-09,
+    "density_mol_m3": 2e-06,
+    "ln_phi": 2e-08,
+    "gas_enthalpy_j_mol": 2e-05,
+    "liquid_enthalpy_j_mol": 0.02,
+    "liquid_entropy_j_mol_k": 8e-05,
+    "liquid_cp_j_mol_k": 0.005
+  },
+  "python": "3.14.4",
+  "inputs_sha256": {
+    "eos-cg-2021.json": "c88a5b3b4e397727759438829fe54030034ba2eaf9460982e3464378a557003f",
+    "iapws-if97-water-v1.json": "427f40c8b8eed32c31fbabc4ae45079c1d9f145826bd51b8d14d147aefc257f1",
+    "neutral-co2-standard-v1.json": "f9633ba52a0c3e6325133113ac11ee15b6a849e6373953d56b1dc26b597e59e8",
+    "generate-co2-water-roots.py": "052745de84b38349d55106205cc15b46826bfb75d92c9e0f5cd191d1d4358212",
+    "generate-knockout-reference.py": "f8de14250c5159e784d74e96d41e09dc7ba3cfc9c13c7334a414fc44843e5ba2"
+  },
+  "topology_sample_count": 78,
+  "tie_lines": [
+    {
+      "temperature_k": 313.15,
+      "pressure_pa": 490000.0,
+      "vapor_water": 0.0157540227735043,
+      "liquid_co2": 0.00200443324699865,
+      "vapor_density_mol_m3": 192.323511340069,
+      "vapor_ln_phi": [
+        -0.0207936016638065,
+        -0.0457835579809842
+      ],
+      "vapor_enthalpy_j_mol": 23048.5228908893,
+      "liquid_enthalpy_j_mol": 3031.08953460888,
+      "liquid_entropy_j_mol_k": 10.4153191132004,
+      "liquid_cp_j_mol_k": 75.3631285809237
+    },
+    {
+      "temperature_k": 313.15,
+      "pressure_pa": 1700000.0,
+      "vapor_water": 0.00521351011154489,
+      "liquid_co2": 0.00656301983263728,
+      "vapor_density_mol_m3": 706.577977404158,
+      "vapor_ln_phi": [
+        -0.0734408476177638,
+        -0.180063394356332
+      ],
+      "vapor_enthalpy_j_mol": 22319.3531556387,
+      "liquid_enthalpy_j_mol": 3064.7814073746,
+      "liquid_entropy_j_mol_k": 10.5891299316103,
+      "liquid_cp_j_mol_k": 75.8401226481253
+    },
+    {
+      "temperature_k": 308.15,
+      "pressure_pa": 2001000.0,
+      "vapor_water": 0.00355272868213074,
+      "liquid_co2": 0.0084152010492198,
+      "vapor_density_mol_m3": 863.480257722401,
+      "vapor_ln_phi": [
+        -0.0918572232722315,
+        -0.230165247562719
+      ],
+      "vapor_enthalpy_j_mol": 21933.0792411473,
+      "liquid_enthalpy_j_mol": 2695.2827996615,
+      "liquid_entropy_j_mol_k": 9.42786125343541,
+      "liquid_cp_j_mol_k": 76.0307107612235
+    },
+    {
+      "temperature_k": 318.15,
+      "pressure_pa": 490000.0,
+      "vapor_water": 0.0204024545185374,
+      "liquid_co2": 0.00180960014568478,
+      "vapor_density_mol_m3": 189.109679202878,
+      "vapor_ln_phi": [
+        -0.0197069705766783,
+        -0.0429146192526824
+      ],
+      "vapor_enthalpy_j_mol": 23352.1384339821,
+      "liquid_enthalpy_j_mol": 3407.27133548487,
+      "liquid_entropy_j_mol_k": 11.6000202504737,
+      "liquid_cp_j_mol_k": 75.3790506633663
+    },
+    {
+      "temperature_k": 313.17,
+      "pressure_pa": 500200.0,
+      "vapor_water": 0.0154665762442617,
+      "liquid_co2": 0.00204475970689329,
+      "vapor_density_mol_m3": 196.402435099591,
+      "vapor_ln_phi": [
+        -0.0212253199966988,
+        -0.0468769899154463
+      ],
+      "vapor_enthalpy_j_mol": 23038.659308068,
+      "liquid_enthalpy_j_mol": 3032.88603970545,
+      "liquid_entropy_j_mol_k": 10.4219079014258,
+      "liquid_cp_j_mol_k": 75.3674769573906
+    },
+    {
+      "temperature_k": 313.17,
+      "pressure_pa": 1000300.0,
+      "vapor_water": 0.00818181520644898,
+      "liquid_co2": 0.00400520726557084,
+      "vapor_density_mol_m3": 401.815184850792,
+      "vapor_ln_phi": [
+        -0.0427609094682739,
+        -0.101637109388573
+      ],
+      "vapor_enthalpy_j_mol": 22673.7674732242,
+      "liquid_enthalpy_j_mol": 3047.03220481964,
+      "liquid_entropy_j_mol_k": 10.5019432029841,
+      "liquid_cp_j_mol_k": 75.5733917687327
+    },
+    {
+      "temperature_k": 313.17,
+      "pressure_pa": 1500700.0,
+      "vapor_water": 0.00577620201483236,
+      "liquid_co2": 0.00585452117570983,
+      "vapor_density_mol_m3": 617.503209250398,
+      "vapor_ln_phi": [
+        -0.0646237822102721,
+        -0.157472113018432
+      ],
+      "vapor_enthalpy_j_mol": 22415.9439485312,
+      "liquid_enthalpy_j_mol": 3060.86739644501,
+      "liquid_entropy_j_mol_k": 10.5695281831468,
+      "liquid_cp_j_mol_k": 75.7665245841964
+    },
+    {
+      "temperature_k": 313.17,
+      "pressure_pa": 2001000.0,
+      "vapor_water": 0.00459377196208225,
+      "liquid_co2": 0.00759392574676285,
+      "vapor_density_mol_m3": 844.617361963822,
+      "vapor_ln_phi": [
+        -0.0868221308656231,
+        -0.21440770989598
+      ],
+      "vapor_enthalpy_j_mol": 22178.2735517346,
+      "liquid_enthalpy_j_mol": 3074.38603618349,
+      "liquid_entropy_j_mol_k": 10.6283414428503,
+      "liquid_cp_j_mol_k": 75.9470274482208
+    },
+    {
+      "temperature_k": 308.2,
+      "pressure_pa": 579000.0,
+      "vapor_water": 0.0103346529142272,
+      "liquid_co2": 0.00262972504899627,
+      "vapor_density_mol_m3": 232.130760144714,
+      "vapor_ln_phi": [
+        -0.0259629474674522,
+        -0.0593278856699109
+      ],
+      "vapor_enthalpy_j_mol": 22693.8702254733,
+      "liquid_enthalpy_j_mol": 2661.12523430294,
+      "liquid_entropy_j_mol_k": 9.24090609595207,
+      "liquid_cp_j_mol_k": 75.4179393154707
+    },
+    {
+      "temperature_k": 308.2,
+      "pressure_pa": 1889000.0,
+      "vapor_water": 0.00371997282875377,
+      "liquid_co2": 0.00798861606379129,
+      "vapor_density_mol_m3": 809.877549765598,
+      "vapor_ln_phi": [
+        -0.0865030261418232,
+        -0.21616909288213
+      ],
+      "vapor_enthalpy_j_mol": 21989.2793091342,
+      "liquid_enthalpy_j_mol": 2696.15935954524,
+      "liquid_entropy_j_mol_k": 9.42713365880474,
+      "liquid_cp_j_mol_k": 75.9857869110411
+    }
+  ],
+  "dew_data": {
+    "source": "Meyer and Harvey (2015), Tables 2 and 5, DOI 10.1002/aic.14818",
+    "relative_expanded_uncertainty": 0.0051,
+    "rows_T_P_ywater": [
+      [
+        313.17,
+        500200,
+        15340.0
+      ],
+      [
+        313.17,
+        1000300,
+        8070.7
+      ],
+      [
+        313.17,
+        1500700,
+        5621.9
+      ],
+      [
+        313.17,
+        2001000,
+        4413.9
+      ]
+    ]
+  },
+  "uptake_data": {
+    "source": "Valtz et al. (2004), Table 6, DOI 10.1016/j.fluid.2004.10.013",
+    "rows_T_P_xco2": [
+      [
+        308.2,
+        579000,
+        0.00276
+      ],
+      [
+        308.2,
+        1889000,
+        0.00856
+      ]
+    ]
+  }
+}

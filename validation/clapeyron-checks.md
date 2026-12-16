@@ -13,12 +13,13 @@ root, run:
 julia --project=validation/julia validation/julia/check.jl
 ```
 
-The script instantiates `validation/julia/Manifest.toml` and checks seven
-committed fixtures in turn:
+The script instantiates `validation/julia/Manifest.toml` and checks eight
+committed fixtures:
 
 | Fixture | Generator | Rust test (`cargo test -p thermo-solvers --locked --test …`) | Candidate variable |
 |---|---|---|---|
 | `clapeyron-v1.json` (PR/PR-BM homogeneous and PH) | `generate.jl` | `clapeyron` | `THERMO_CLAPEYRON_REFERENCE` |
+| `srk-clapeyron-v1.json` (SRK homogeneous, TP, PH, PS and pure saturation) | `generate_srk.jl` | `clapeyron` | `THERMO_SRK_REFERENCE` |
 | `nrtl-v1.json` (A7 NRTL/gamma–phi) | `generate_nrtl.jl` | `nrtl_clapeyron` | `THERMO_NRTL_REFERENCE` |
 | `a13-v1.json` (A13 bubble/dew and envelope) | `generate_a13.jl` | `a13_clapeyron` | `THERMO_A13_REFERENCE` |
 | `package-operations-v1.json` (#226 GERG bubble/dew, GERG/NRTL/EOS-CG machines) | `generate_packages.jl` | `-p flowsheet-core --test package_references` | `THERMO_PACKAGE_REFERENCE` |
@@ -63,6 +64,13 @@ candidate as the committed fixture. Never use Rust results as expected values
 or widen tolerances simply to make a comparison pass.
 
 ## Matching formulations and references
+
+The SRK comparison uses Clapeyron's native SRK and Soave alpha, exact
+critical factors, van der Waals one-fluid mixing with explicit attraction
+interactions and no volume translation. Both implementations use the same
+component inputs and caloric datum. The independent fixture exercises five
+homogeneous states, four TP cases and pure propane saturation. PH and PS
+recover the equilibrium using independent enthalpy and entropy targets.
 
 The environment locks Clapeyron.jl **0.6.30**, source commit
 `3440a15ba224664cac5b24441ac8adacbaf326f9`, and its transitive dependencies.

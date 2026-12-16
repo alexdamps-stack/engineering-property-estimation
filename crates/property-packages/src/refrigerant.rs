@@ -132,6 +132,7 @@ impl RefrigerantPackage {
                 .phases
                 .into_iter()
                 .map(|(phase, phase_fraction, point)| EquilibriumPhase {
+                    speciation: None,
                     phase,
                     phase_fraction,
                     composition: vec![1.],

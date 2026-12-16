@@ -644,6 +644,7 @@ fn product(
             pressure_pa,
             mole_fractions: composition.clone(),
             phases: vec![EquilibriumPhase {
+                speciation: None,
                 phase: Phase::Liquid,
                 phase_fraction: 1.0,
                 composition,

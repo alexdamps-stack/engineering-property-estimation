@@ -14,12 +14,16 @@ pub(super) fn equilibrium_json(
         .phases
         .iter()
         .map(|phase| {
-            json!({
+            let mut result = json!({
                 "phase": phase_label(phase.phase),
                 "phase_fraction": phase.phase_fraction,
                 "mole_fractions": phase.composition,
                 "state": state_json(&phase.state),
-            })
+            });
+            if let Some(speciation) = &phase.speciation {
+                result["speciation"] = json!(speciation);
+            }
+            result
         })
         .collect();
     json!({

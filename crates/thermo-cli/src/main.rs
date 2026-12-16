@@ -1,6 +1,7 @@
 //! Reproducible cubic and native GERG properties, TP and PH calculations, and (A7)
 //! NRTL gamma-phi bubble/dew points and TP/PH flashes.
 mod activity;
+mod bounded_flash;
 mod package_output;
 mod refrigerant;
 mod saturation;
@@ -257,6 +258,10 @@ fn calculate_input(input: &str) -> Result<Value, Box<dyn std::error::Error>> {
         calculate_gerg(serde_json::from_str(input)?)
     } else if header["model"] == property_packages::RefrigerantPackage::LABEL {
         refrigerant::calculate(input)
+    } else if header["model"] == property_packages::ReactiveMeaPackage::LABEL
+        || header["model"] == property_packages::EosCgKnockoutPackage::LABEL
+    {
+        bounded_flash::calculate(serde_json::from_str(input)?)
     } else {
         calculate(serde_json::from_str(input)?)
     }
@@ -459,7 +464,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "Usage: thermo-cli [case.json]\nDefault: embedded dry natural-gas PR-BM homogeneous example.\nSchema/examples: examples/homogeneous-*.json, examples/tp-flash-*.json, examples/ph-flash-*.json, examples/gerg-*.json.\nCubic calculation: homogeneous (requires root), tp-flash (requires temperature_K) or ph-flash (requires enthalpy_J_per_mol; temperature is an output). Flashes support at most two phases.\nCubic saturation (A13, PR/PR-BM): bubble-pressure, dew-pressure (temperature_K; pressure is an output), bubble-temperature, dew-temperature (pressure_Pa; temperature is an output), bubble-envelope, dew-envelope (omit temperature_K and pressure_Pa; envelope_step_K default 5, envelope_maximum_points default 100). Optional saturation_temperature_bounds_K and saturation_pressure_bounds_Pa as [min, max]. See examples/a13-*.json.\nGERG-2008: homogeneous-trho requires temperature_K and molar_density_mol_per_m3; homogeneous-tp requires temperature_K, pressure_Pa and density_bracket_mol_per_m3. GERG tp-flash and ph-flash support the dry five-component fluid domain, 230..350 K and 0.1..10 MPa. PH uses native GERG enthalpy, optionally temperature_bracket_K.
 NRTL-IG (NRTL liquid, ideal-gas vapor; embedded methanol/water data, no kij): tp-flash, ph-flash, bubble-pressure, dew-pressure (temperature_K), bubble-temperature, dew-temperature. See examples/nrtl-*.json.
 Aqueous-Henry-IG (molecular solutes in dilute water): homogeneous, tp-flash, ph-flash, bubble/dew pressure or temperature. The aqueous-henry-coefficient lookup takes component and temperature_K. See examples/aqueous-henry-*.json.
-Pure-Refrigerant (one of carbon-dioxide or ammonia): homogeneous, tp-flash, ph-flash, ps-flash, bubble/dew pressure or temperature. See examples/refrigerant-*.json."
+Pure-Refrigerant (one of carbon-dioxide or ammonia): homogeneous, tp-flash, ph-flash, ps-flash, bubble/dew pressure or temperature. See examples/refrigerant-*.json.
+Reactive-MEA (aqueous MEA capture): homogeneous with root liquid or vapor, tp-flash and ph-flash. See examples/reactive-mea-*.json.
+EOS-CG-2021-Water (CO₂ water knockout): homogeneous with root liquid or vapor, tp-flash and ph-flash. See examples/eos-cg-water-*.json."
         );
         return Ok(());
     }
@@ -488,6 +495,31 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_package_examples_report_their_equilibrium_phases() {
+        let mea = calculate_input(include_str!(
+            "../../../examples/reactive-mea-flue-gas-tp.json"
+        ))
+        .unwrap();
+        assert_eq!(mea["phase_count"], 2);
+        assert_eq!(mea["phases"][0]["phase"], "liquid");
+        assert_eq!(
+            mea["phases"][0]["speciation"]["species"]
+                .as_array()
+                .unwrap()
+                .len(),
+            6
+        );
+        assert!(mea["phases"][1].get("speciation").is_none());
+        let knockout =
+            calculate_input(include_str!("../../../examples/eos-cg-water-tp.json")).unwrap();
+        assert_eq!(knockout["phase_count"], 2);
+        assert!(knockout["phases"].as_array().unwrap().iter().all(|phase| {
+            phase["state"]["provenance"]["model"]["id"] == "EOS-CG-2021-Water"
+                && phase.get("speciation").is_none()
+        }));
+    }
     #[test]
     fn gerg_tp_ph_flash_outputs_and_strict_schema() {
         let input = include_str!("../../../examples/gerg-tp-flash-binary.json");

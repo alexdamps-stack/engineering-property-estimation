@@ -100,6 +100,7 @@ end
 
 function main()
     verify_provenance("clapeyron-v1.json", "generate.jl")
+    verify_provenance("srk-clapeyron-v1.json", "generate_srk.jl")
     verify_provenance("nrtl-v1.json", "generate_nrtl.jl")
     verify_provenance("a13-v1.json", "generate_a13.jl")
     verify_provenance("package-operations-v1.json", "generate_packages.jl")
@@ -108,6 +109,7 @@ function main()
     verify_provenance("stream-cutter-pairs-v1.json", "generate_stream_cutter_pairs.jl")
     mktempdir() do dir
         live("generate.jl", "clapeyron-v1.json", joinpath(dir,"clapeyron-current.json"), "clapeyron", "THERMO_CLAPEYRON_REFERENCE"; minimal_compilation=true)
+        live("generate_srk.jl", "srk-clapeyron-v1.json", joinpath(dir,"srk-current.json"), "clapeyron", "THERMO_SRK_REFERENCE"; minimal_compilation=true)
         live("generate_nrtl.jl", "nrtl-v1.json", joinpath(dir,"nrtl-current.json"), "nrtl_clapeyron", "THERMO_NRTL_REFERENCE"; minimal_compilation=false)
         live("generate_a13.jl", "a13-v1.json", joinpath(dir,"a13-current.json"), "a13_clapeyron", "THERMO_A13_REFERENCE"; minimal_compilation=false)
         live("generate_packages.jl", "package-operations-v1.json", joinpath(dir,"packages-current.json"), "package_references", "THERMO_PACKAGE_REFERENCE"; minimal_compilation=false, crate="flowsheet-core")

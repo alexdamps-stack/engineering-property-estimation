@@ -1,0 +1,33 @@
+{
+  "schema": "neutral-co2-standard-v1",
+  "version": "1.0.0",
+  "henry": {
+    "source": "IAPWS G7-04 (September 2004), Eqs. (1), (3) and (4), Tables 1 (H2O) and 2 (CO2 in H2O)",
+    "url": "https://iapws.org/relguide/HenGuide.pdf",
+    "source_notice": "Copyright 2004 International Association for the Properties of Water and Steam. Reproduction allowed with attribution to IAPWS. Numerical coefficients only.",
+    "pdf_sha256": "4b51f479414955b906885d83bfdaa03517a0fcc4193db241a9bdb91d657d20a5",
+    "temperature_range_k": [274.19, 642.66],
+    "water_critical_temperature_k": 647.096,
+    "water_critical_pressure_pa": 22064000.0,
+    "water_saturation_terms_coefficient_exponent": [
+      [-7.85951783, 1.0],
+      [1.84408259, 1.5],
+      [-11.7866497, 3.0],
+      [22.6807411, 3.5],
+      [-15.9618719, 4.0],
+      [1.80122502, 7.5]
+    ],
+    "co2_in_water_abc": [-8.55445, 4.01195, 9.52345]
+  },
+  "volume": {
+    "source": "McBride-Wright, Maitland and Trusler, J. Chem. Eng. Data 60 (2015) 171–180, Eq. (16) and Table 6",
+    "url": "https://doi.org/10.1021/je5009125",
+    "source_notice": "ACS publication. Only attributed numerical coefficients and source facts are transcribed.",
+    "basis": "V in cm^3/mol CO2, temperature in K, pressure in MPa. Rows are powers of pressure 0 and 1, each ordered by powers of temperature 0, 1 and 2.",
+    "fit_scope": "Direct compressed-liquid density data at CO2 mole fractions 0.0086, 0.0168 and 0.0271, about 295–449 K plus a density isotherm near 274.7 K, at nominal pressures 15–100 MPa. Use below 15 MPa and toward infinite dilution is a screening assumption.",
+    "coefficients": [
+      [51.19, -0.15575, 0.00032955],
+      [-0.060708, 0.00055026, -0.0000012114]
+    ]
+  }
+}

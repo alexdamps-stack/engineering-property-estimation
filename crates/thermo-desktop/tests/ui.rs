@@ -2425,6 +2425,45 @@ fn pure_refrigerants_can_be_selected_by_number() {
 }
 
 #[test]
+fn reactive_mea_can_be_selected_for_a_flowsheet() {
+    use egui::accesskit::Role;
+    use flowsheet_project::PackageChoice;
+    use property_packages::ReactiveMeaPackage;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
+    h.get_by_label("New").click();
+    h.run();
+    for id in ReactiveMeaPackage::COMPONENTS {
+        h.get_by_role_and_label(Role::TextInput, "Filter components")
+            .focus();
+        h.step();
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(id.into()));
+        h.step();
+        h.get_by_label(id).click();
+        h.run();
+    }
+    h.get_by_label("Choose property package").click();
+    h.run();
+    let choice = PackageChoice::ReactiveMea;
+    select_setup_package(&mut h, choice.descriptor().display_name);
+    h.get_by_label("PH search interval");
+    h.get_by_label("Create").click();
+    h.run();
+    let project = h.state().editor().to_project().unwrap();
+    assert_eq!(project.package.variant, choice);
+    assert!(ReactiveMeaPackage::accepts_roster(
+        &project.package.components
+    ));
+    project
+        .package
+        .build()
+        .unwrap()
+        .require_flowsheet_equilibrium()
+        .unwrap();
+}
+
+#[test]
 fn property_package_picker_groups_descriptors_and_keeps_incompatible_packages_reachable() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -2471,6 +2510,7 @@ fn property_package_picker_groups_descriptors_and_keeps_incompatible_packages_re
             "SRK",
             "GERG-2008",
             "Gas mixtures",
+            "CO₂ water knockout",
             "Pure refrigerant (R744 or R717)",
             "Methanol–water (NRTL)",
         ] {

@@ -144,6 +144,13 @@ engineering liquid density and pseudo-component characterisation are unsupported
 | Dry crystalline KCl properties | Shomate sensible enthalpy and heat capacity with the same 298.15 K datum as the liquid |
 | Other operations listed above | Unsupported |
 
+| Operation | [Reactive-MEA](aqueous-amine-status.md#package-work) | [EOS-CG-2021-Water](eos-cg-water-status.md) |
+|---|---|---|
+| TP and PH | Speciated liquid and ideal vapor with insoluble N₂ and O₂ | Molecular vapor–liquid equilibrium of CO₂ and fresh water |
+| Homogeneous properties and ln φ | Bounded liquid and vapor branch evaluations | Bounded liquid and gas branch evaluations |
+| Speciation | True species amounts, log activities and loading per apparent liquid state | Unsupported |
+| PS, K-values, saturation searches, formation properties, three-phase flash, transport and independent engineering liquid density | Unsupported | Unsupported |
+
 Since #226 these operations are `FlowsheetPackage` methods (`ps`,
 `homogeneous`, `ln_fugacity_coefficients`, `k_values`,
 `saturation_temperature_interval`, `saturation_pressure`,
