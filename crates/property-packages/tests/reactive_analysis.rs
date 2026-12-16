@@ -217,3 +217,24 @@ fn solvent_composition_round_trips_in_project_order_with_each_envelope() {
     assert!(reactive.mole_fractions(90.0, 0.35).is_err());
     assert!(reactive.mole_fractions(30.0, 1.01).is_err());
 }
+
+#[test]
+fn capture_solvent_round_trips_in_package_order() {
+    let roster = [
+        "oxygen",
+        "monoethanolamine",
+        "nitrogen",
+        "carbon-dioxide",
+        "water",
+    ]
+    .map(String::from);
+    let basis =
+        SolventBasis::for_roster(PackageChoice::ReactiveMea.descriptor(), &roster, None).unwrap();
+    let x = basis.mole_fractions(30.0, 0.2).unwrap();
+    assert_eq!(x.len(), 5);
+    assert_eq!([x[0], x[2]], [0.0; 2]);
+    assert!((x[3] / x[1] - 0.2).abs() < 1e-14);
+    let [wt, loading] = basis.unloaded_inputs(&x).unwrap();
+    assert!((wt - 30.0).abs() < 1e-12 && (loading - 0.2).abs() < 1e-14);
+    assert!(basis.mole_fractions(30.0, 1.0).is_err());
+}

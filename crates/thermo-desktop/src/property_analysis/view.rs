@@ -454,6 +454,7 @@ impl Draft {
                     basis,
                     fractions.as_deref(),
                     self.total_flow,
+                    self.fractions.iter().map(|x| x.unwrap_or_default()),
                 )
             })
             .inner;

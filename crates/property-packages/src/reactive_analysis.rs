@@ -306,6 +306,7 @@ fn validate_fractions(fractions: &[f64], count: usize) -> Result<(), Calculation
 
 #[derive(Clone, Copy)]
 pub struct SolventBasis {
+    count: usize,
     indices: [usize; 3],
     molar_masses: [f64; 2],
     envelope: SolventEnvelope,
@@ -319,9 +320,6 @@ impl SolventBasis {
         components: &[String],
         reactive: Option<&ReactiveAnalysisDescriptor>,
     ) -> Option<Self> {
-        if components.len() != 3 {
-            return None;
-        }
         let model = reactive.or_else(|| PackageDescriptor::reactive_analysis(components));
         let (envelope, roles) = if reactive.is_none()
             && let Some(envelope) = package.solvent_envelope
@@ -345,6 +343,7 @@ impl SolventBasis {
         .ok()?;
         let molar_masses = mea_chemistry().ok()?.solvent_molar_masses_kg_per_mol();
         Some(Self {
+            count: components.len(),
             indices,
             molar_masses,
             envelope,
@@ -390,15 +389,20 @@ impl SolventBasis {
         };
         let carbon = loading * amine;
         let total = water + amine + carbon;
-        let mut fractions = vec![0.0; 3];
+        let mut fractions = vec![0.0; self.count];
         for (index, moles) in self.indices.into_iter().zip([water, amine, carbon]) {
             fractions[index] = moles / total;
         }
         Ok(fractions)
     }
 
+    /// The capture roster adds insoluble carriers to the three solvent roles.
+    pub fn is_carrier(self, index: usize) -> bool {
+        index < self.count && !self.indices.contains(&index)
+    }
+
     pub fn unloaded_inputs(self, fractions: &[f64]) -> Option<[f64; 2]> {
-        validate_fractions(fractions, 3).ok()?;
+        validate_fractions(fractions, self.count).ok()?;
         let [water, amine, carbon] = self.indices.map(|index| fractions[index]);
         let [water_mass, amine_mass] = self.molar_masses;
         if amine <= 0.0 {

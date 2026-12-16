@@ -175,3 +175,59 @@ fn eligibility_explains_unsolved_stale_failed_and_unsupported_states() {
 fn reason(ed: &mut Editor, id: StreamId, fps: &Fingerprints) -> String {
     ed.stream_phase_source(id, fps).err().expect("unavailable")
 }
+
+#[test]
+fn cutter_outlet_eligibility_follows_the_solved_package() {
+    use PackageChoice::{PengRobinson, SoaveRedlichKwong};
+    use flowsheet_project::{LibraryPackage, PackageId};
+    for (default, target) in [
+        (SoaveRedlichKwong, PengRobinson),
+        (PengRobinson, SoaveRedlichKwong),
+    ] {
+        let selection = |variant| {
+            let mut s = PackageSelection::zero_interactions(
+                variant,
+                vec!["methane".into(), "propane".into()],
+                "Test",
+            );
+            s.ph_minimum_temperature_k = 250.0;
+            s
+        };
+        let (mut ed, _, _, outlet) = feed_project(selection(default), vec![0.5, 0.5], true);
+        let id = PackageId(2);
+        ed.package_library.insert(
+            id,
+            LibraryPackage {
+                name: None,
+                selection: selection(target),
+            },
+        );
+        let cutter = ed.fs.stream(outlet).unwrap().from.unit;
+        ed.fs.set_spec(
+            cutter,
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+                destination: Some(CutterDestination::Package(id)),
+            })),
+        );
+        solve(&mut ed);
+        let fps = ed.fingerprints();
+        if target == PengRobinson {
+            let source = ed
+                .stream_phase_source(outlet, &fps)
+                .unwrap_or_else(|e| panic!("{e}"));
+            for branch in trace(&source.package, &source.key.fractions, source.bounds) {
+                assert!(!branch.unwrap().points.is_empty());
+            }
+        } else {
+            assert!(reason(&mut ed, outlet, &fps).contains(target.descriptor().display_name));
+        }
+        ed.results
+            .as_mut()
+            .unwrap()
+            .streams
+            .get_mut(&outlet)
+            .unwrap()
+            .state = None;
+        assert!(reason(&mut ed, outlet, &fps).contains("absent phase"));
+    }
+}

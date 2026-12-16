@@ -13541,6 +13541,11 @@ fn package_capabilities_mark_palette_and_canvas_before_solving() {
             .add_unit_at(UnitKind::Decanter, egui::pos2(-140.0, 0.0));
         let mut h = harness(app, theme.base());
         for (query, kind, reason) in [
+            (
+                "Shortcut",
+                UnitKind::ShortcutColumn,
+                "This unit needs bubble/dew temperatures, which KCl brine does not provide.",
+            ),
             ("Decanter", UnitKind::Decanter, vlle),
             ("Pressure change", UnitKind::Compressor, ps),
         ] {
@@ -15790,8 +15795,13 @@ fn kinetic_editor_keeps_both_rate_law_variants() {
     h.run();
     h.get_by_label("mol/(kg·s)");
     h.get_by_label("Forward K (1)");
+    let missing = rate(&h);
     h.get_by_role_and_label(Role::Button, "Enter k0")
         .click_accesskit();
+    h.run();
+    assert_eq!(rate(&h), missing);
+    key(&mut h, Key::Escape);
+    assert_eq!(rate(&h), missing);
     h.get_by_role_and_label(Role::Button, "Add adsorption term")
         .click_accesskit();
     h.run();
@@ -25528,4 +25538,233 @@ fn subflowsheet_block_settings_and_report_work_through_accesskit() {
         }
     }
     snapshots.unwrap();
+}
+
+#[test]
+fn automatic_set_name_skips_surviving_names_after_deletion() {
+    use flowsheet_core::ReactionKind;
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let mut library = ed.fs.reactions().clone();
+    let first = library
+        .add_set("Reaction set 1".into(), ReactionKind::Kinetic)
+        .unwrap();
+    library
+        .add_set("Reaction set 2".into(), ReactionKind::Kinetic)
+        .unwrap();
+    library.remove_set(first);
+    ed.fs.set_reactions(library);
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Properties")
+        .click();
+    h.run();
+    select_property_section(&mut h, "Reactions");
+    for button in ["New reaction set", "Create set"] {
+        h.get_by_label(button).click_accesskit();
+        h.run();
+    }
+    let names = h
+        .state()
+        .editor()
+        .fs
+        .reactions()
+        .sets()
+        .values()
+        .map(|s| &s.name)
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1]);
+}
+
+#[test]
+fn required_k0_accepts_only_explicit_decimal_comma_entries() {
+    use egui::accesskit::Role;
+    use flowsheet_core::{RateLaw, ReactionDefinition};
+
+    let mut h = kinetic_editor(egui::Theme::Light, None, true);
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    h.get_by_label("Close").click_accesskit();
+    h.run();
+    for (index, label) in ["forward k0", "reverse k0", "k0"].into_iter().enumerate() {
+        if index == 2 {
+            h.get_by_role_and_label(Role::RadioButton, "LHHW")
+                .click_accesskit();
+        } else {
+            h.get_all_by_role_and_label(Role::Button, "Clear k0")
+                .nth(index)
+                .unwrap()
+                .click_accesskit();
+        }
+        h.run();
+        let before = h.state().editor().fs.reactions().clone();
+        for action in [Key::Escape, Key::Tab, Key::Enter] {
+            h.get_by_role_and_label(Role::Button, &format!("Enter {label}"))
+                .click_accesskit();
+            h.run();
+            assert!(h.get_by_role_and_label(Role::TextInput, label).is_focused());
+            assert_eq!(h.state().editor().fs.reactions(), &before);
+            if action == Key::Enter {
+                h.event(Event::Text("2,5e-3".into()));
+                h.run();
+                assert_eq!(h.state().editor().fs.reactions(), &before);
+            }
+            key(&mut h, action);
+            if action != Key::Enter {
+                assert_eq!(h.state().editor().fs.reactions(), &before);
+                assert!(!h.state().editor().is_solving());
+            }
+        }
+        let ed = h.state_mut().editor_mut();
+        let ReactionDefinition::Kinetic(r) = &ed
+            .fs
+            .reactions()
+            .reactions()
+            .values()
+            .next()
+            .unwrap()
+            .definition
+        else {
+            unreachable!()
+        };
+        let constant = match &r.rate {
+            RateLaw::PowerLaw { forward, reverse } => {
+                if index == 0 {
+                    &forward.constant
+                } else {
+                    &reverse.as_ref().unwrap().constant
+                }
+            }
+            RateLaw::Lhhw { kinetic, .. } => kinetic,
+        };
+        assert_eq!(constant.pre_exponential, Some(0.0025));
+        assert!(ed.undo());
+        assert_eq!(ed.fs.reactions(), &before);
+        assert!(ed.redo());
+        h.run();
+    }
+}
+
+#[test]
+fn capture_solvent_requires_a_decision_on_carriers_and_undo_restores_feed() {
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+    let roster = [
+        "oxygen",
+        "monoethanolamine",
+        "nitrogen",
+        "carbon-dioxide",
+        "water",
+    ];
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::default_for(
+        PackageChoice::ReactiveMea,
+        roster.map(String::from).into(),
+        "Test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::Pos2::ZERO);
+    ed.feeds.insert(feed, vec![0.1, 0.1, 0.2, 0.02, 0.58]);
+    let before = ed.to_project().unwrap();
+    let fill = |h: &mut Harness<FlowsheetApp>| {
+        h.get_by_label("Solvent composition helper").focus();
+        h.run();
+        key(h, Key::Enter);
+        enter_analysis_text(h, "Unloaded MEA (wt%)", "30");
+        enter_analysis_text(h, "CO₂ loading (mol CO₂/mol MEA)", "0.2");
+        enter_analysis_text(h, "Total molar flow (kmol/h)", "36");
+    };
+    let mut h = harness(app, egui::Theme::Dark);
+    fill(&mut h);
+    assert!(
+        h.get_by_label("Apply solvent composition")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label("Replace existing nitrogen and oxygen with zero")
+        .click_accesskit();
+    h.run();
+    h.get_by_label("Apply solvent composition")
+        .click_accesskit();
+    h.run();
+    let ed = h.state_mut().editor_mut();
+    let x = &ed.feeds[&feed];
+    assert_eq!([x[0], x[2]], [0.0; 2]);
+    assert!((x[3] / x[1] - 0.2).abs() < 1e-14);
+    assert!(matches!(
+        ed.fs.unit(feed).unwrap().spec,
+        flowsheet_core::UnitSpec::Feed {
+            molar_flow_mol_s: Some(10.0),
+            ..
+        }
+    ));
+    assert!(ed.undo());
+    assert_eq!(ed.feeds, before.feeds);
+    assert_eq!(ed.fs.unit(feed), before.flowsheet.unit(feed));
+
+    let mut h = property_analysis_harness(PackageChoice::ReactiveMea, &roster, egui::Theme::Light);
+    fill(&mut h);
+    h.get_by_label("Apply solvent composition")
+        .click_accesskit();
+    h.run();
+    h.get_by_label_contains("Sum 100 mol%");
+    for gas in ["nitrogen", "oxygen"] {
+        let label = format!("{gas} mole fraction (mol%)");
+        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &label);
+        assert_eq!(field.accesskit_node().data().numeric_value(), Some(0.0));
+    }
+}
+
+#[test]
+fn reactor_picker_distinguishes_legacy_sets_and_rename_keeps_the_assignment() {
+    use egui::accesskit::Role;
+    use flowsheet_core::ReactionKind;
+    let (mut app, reactor) = reactor_flowsheet();
+    let ed = app.editor_mut();
+    let mut library = ed.fs.reactions().clone();
+    let assigned = ed
+        .fs
+        .unit(reactor)
+        .unwrap()
+        .spec
+        .reaction_set()
+        .unwrap()
+        .1
+        .unwrap();
+    let other = library
+        .add_set("Combustion".into(), ReactionKind::Conversion)
+        .unwrap();
+    let blank = library
+        .add_set("  ".into(), ReactionKind::Conversion)
+        .unwrap();
+    ed.fs.set_reactions(library);
+    ed.select(Some(Selection::Unit(reactor)));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_label("Jump to Reactions").click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Reaction set")
+        .click_accesskit();
+    h.run();
+    for (name, id) in [
+        ("Combustion", assigned),
+        ("Combustion", other),
+        ("Unnamed set", blank),
+    ] {
+        h.get_by_label(&format!("{name} (ID {})", id.0));
+    }
+    key(&mut h, Key::Escape);
+    open_reaction_properties(&mut h);
+    enter_analysis_text(&mut h, "Set name", "Renamed");
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(ed.fs.reactions().sets()[&assigned].name, "Renamed");
+    assert_eq!(
+        ed.fs.unit(reactor).unwrap().spec.reaction_set().unwrap().1,
+        Some(assigned)
+    );
+    assert!(ed.undo());
+    assert_eq!(ed.fs.reactions().sets()[&assigned].name, "Combustion");
+    assert_eq!(
+        ed.fs.unit(reactor).unwrap().spec.reaction_set().unwrap().1,
+        Some(assigned)
+    );
 }

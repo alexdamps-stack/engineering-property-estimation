@@ -228,11 +228,13 @@ the hydrogen-ion equilibrium needed to determine pH.
 [CO₂–water scope](aqueous-speciation.md#temperature-dependent-reactive-co₂water-tp-and-ph-equilibrium) ·
 [Reduced MEA scope](mixed-enrtl-status.md#reduced-mea-capture-screening-model)
 
-For water/MEA/CO₂, the **Solvent composition helper** in the Feed inspector
-and Property analysis accepts unloaded wt% MEA, mol CO₂/mol MEA, and total
-molar flow. Applying it converts the solvent inputs to apparent mole
-fractions. The helper shows limits for the active calculation. In reactive
-analysis, a specified flow gives the species amount column in flow units.
+The **Solvent composition helper** in the Feed inspector and Property analysis
+accepts unloaded wt% MEA, mol CO₂/mol MEA, and total molar flow. It shows
+limits for the active calculation and converts these inputs to apparent mole
+fractions in package order. For **Aqueous MEA capture**, fresh solvent has
+zero nitrogen and oxygen. If either gas is present, confirm its removal before
+applying the composition. Undo restores both the feed composition and flow.
+In reactive analysis, a specified flow gives the species amount column in flow units.
 
 Select **MEA CO₂ pressure screen** for a water/MEA/CO₂ project and
 open **Properties → Property analysis** to evaluate equilibrium CO₂ partial

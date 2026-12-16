@@ -9,7 +9,7 @@ use flowsheet_core::units::{ColumnSpec, HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{CalculationStatus, PackageId, UnitKind, UnitSpec};
 use flowsheet_project::{
     FeedFractions, InventoryControlStudy, PackageChoice, PackageSelection, PreparedPackage,
-    PreparedPackageLibrary, SubflowsheetTree, input_issues_for,
+    PreparedPackageLibrary, SubflowsheetTree,
 };
 
 use crate::editor::Editor;
@@ -107,15 +107,16 @@ impl ModelChange {
         self.check_cutters(ed, current, prepared);
         self.prerequisites
             .extend(ed.fs.recycle_diagnostics().into_iter().map(|d| d.message));
-        let tree = SubflowsheetTree::new(&ed.subflowsheets);
-        let input_issues = input_issues_for(&ed.fs, &ed.feeds, |id| {
-            tree.package_for_unit(id, &self.proposed, &ed.package_library)
-        });
+        let checks = ed.unit_checks(Some(&self.proposed));
+        let input_issues = checks.issues;
         let units_with_input_issues: HashSet<_> =
             input_issues.iter().map(|issue| issue.unit).collect();
         let package = prepared.package();
         for unit in ed.fs.units() {
-            if tree.package_id_for_unit(unit.id) != PackageId::DEFAULT {
+            if let Some(reason) = checks.warnings.get(&unit.id) {
+                self.prerequisites.push(format!("{}: {reason}", unit.name));
+            }
+            if checks.assigned[&unit.id] != PackageId::DEFAULT {
                 continue;
             }
             if unit.kind == UnitKind::Feed
@@ -132,30 +133,14 @@ impl ModelChange {
             if let Err(error) = ed.fs.check_reactor_package(unit, package) {
                 self.prerequisites.push(format!("{}: {error}", unit.name));
             }
-            if matches!(
-                unit.kind,
-                UnitKind::ShortcutColumn
-                    | UnitKind::DistillationColumn
-                    | UnitKind::PetroleumFractionator
-            ) && let Err(error) = package.saturation_temperature_interval()
+            // A capable model can still lack bounds for this particular mixture.
+            if crate::unit_availability::requires_saturation(unit.kind)
+                && self.proposed.variant.descriptor().capabilities.saturation
+                && let Err(error) = package.saturation_temperature_interval()
             {
                 self.prerequisites.push(format!(
                     "{} requires bubble/dew temperatures. {error}",
                     unit.name
-                ));
-            }
-            if matches!(
-                unit.kind,
-                UnitKind::ThreePhaseSeparator
-                    | UnitKind::Decanter
-                    | UnitKind::ThreePhaseColumn
-                    | UnitKind::LiquidExtractor
-            ) && !package.supports_multiphase_flash()
-            {
-                self.prerequisites.push(format!(
-                    "{} requires a multiphase flash for flowing inputs. {} does not provide it.",
-                    unit.name,
-                    self.proposed.variant.descriptor().display_name
                 ));
             }
             if !package.supports_engineering_liquid_density() {
@@ -430,6 +415,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn knockout_review_checks_ps_and_saturation() {
+        let mut ed = Editor::default();
+        ed.new_project(PackageSelection::default_for(
+            PackageChoice::PengRobinson,
+            vec!["carbon-dioxide".into(), "water".into()],
+            "Test",
+        ));
+        let compressor = ed.add_unit_at(UnitKind::Compressor, eframe::egui::Pos2::ZERO);
+        let column = ed.add_unit_at(UnitKind::ShortcutColumn, eframe::egui::Pos2::ZERO);
+        let review = ModelChange::preview(&ed, PackageChoice::EosCg2021Water).unwrap();
+        for (id, need) in [(compressor, "(PS)"), (column, "bubble/dew")] {
+            assert!(
+                review
+                    .prerequisites
+                    .iter()
+                    .any(|issue| issue.contains(&ed.fs.unit(id).unwrap().name)
+                        && issue.contains(need)),
+                "{:?}",
+                review.prerequisites
+            );
+        }
+    }
+
+    #[test]
     fn embedded_model_review_reports_the_actual_unit_requirements() {
         let mut ed = Editor::default();
         ed.new_project(PackageSelection::default_for(
@@ -449,8 +458,8 @@ mod tests {
         let review = ModelChange::preview(&ed, PackageChoice::EosCg2021).unwrap();
         assert!(review.blockers.is_empty(), "{:?}", review.blockers);
         for requirement in [
-            "SHORTCUT requires bubble/dew temperatures",
-            "VESSEL requires a multiphase flash for flowing inputs",
+            "SHORTCUT: This unit needs bubble/dew temperatures",
+            "VESSEL: This unit needs vapor–liquid–liquid equilibrium",
             "REACTOR: unsupported: reactors need the ideal-gas formation basis",
             "PIPE needs engineering liquid density in its current mode",
         ] {
