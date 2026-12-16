@@ -216,7 +216,42 @@ inverse uses a `1e-10` scaled energy residual limit.
 The [homogeneous liquid](../examples/reactive-mea-liquid.json) and
 [wet flue gas flash](../examples/reactive-mea-flue-gas-tp.json) run in the CLI.
 
-The remaining gates concern broader qualification.
+#### Desktop pilot benchmarks
+
+Mongstad CHP C3-4 and Lysekil A-004f and C-001a are pending a complete
+flowsheet solve with the experimental **Aqueous MEA capture** package.
+The [pilot comparisons above](#temperature-specified-shortcut-across-two-pilot-plants)
+use temperature-specified contacts and a regenerator balance. The desktop
+KPI comparison needs capture, reboiler duty, specific duty, and both
+solvent loadings from a solved absorber and stripper. Specific duty is in
+GJ/t CO₂, numerically equivalent to the MJ/kg CO₂ used above.
+
+- Both [equilibrium-stage column solvers](a17-columns-stages.md) ask the
+  property package for its saturation temperature interval before stage
+  initialization. Reactive-MEA returns `UnsupportedCapability` for that
+  request. The absorber also needs stage equations that allow exactly zero
+  liquid nitrogen and oxygen. Its current equilibrium residuals use the
+  logarithms of each active component's mole fractions in both phases.
+- The reboiled stripper additionally needs bubble-point initialization and
+  a supported overhead condensation and reflux calculation. Reactive-MEA
+  has neither a bubble-point search nor amine-free water condensation.
+  At Mongstad's reported reboiler solution temperature of 125.1 °C, the
+  existing C3-4 rich-feed flash test also encounters the 40 wt% unloaded
+  MEA limit as water vaporizes.
+  [Faramarzi et al., Appendix C, Table 12](https://gassnova.no/app/uploads/sites/5/2022/04/Appendix.pdf#page=3)
+  [#287 tracks equilibrium-stage absorber and stripper qualification](https://github.com/alexdamps-stack/engineering-property-estimation/issues/287).
+- Lysekil A-004f and C-001a report rich stripper inlet pressures of 1.45
+  and 1.36 barg, about 246 and 237 kPa absolute at 101.325 kPa ambient.
+  Both are above the package ceiling of 210 kPa. The reported stripper
+  pressure itself is about 191 kPa absolute. A model using a boundary at
+  column pressure needs to document where it represents the rich feed.
+  C-001a has no published lean or rich loading. Show those measurements as
+  unavailable when a calculated comparison is possible.
+  [Biermann et al., Supporting Information, Tables S.3–S.4](https://acs.figshare.com/articles/journal_contribution/21133109)
+- Use an **equilibrium-stage absorber** label for the eventual desktop
+  cases while [#288 tracks reactive mass transfer in packed columns](https://github.com/alexdamps-stack/engineering-property-estimation/issues/288).
+
+#### Broader package qualification
 
 1. Choose a matched liquid/vapor formulation and license-clear versioned dataset. A faithful Zhang reproduction requires mixed-solvent multielectrolyte eNRTL, its standard-state conversion and full interactions, and PC-SAFT vapor. An alternative source candidate is Akula et al. with modified symmetric eNRTL, simplified chemistry, a separate Henry mixing rule and analytical excess enthalpy. Its values and fitting set belong together. Match the method, parameterization and standard states before comparing or implementing mixing and reaction calorics. [Akula et al. and supporting appendices A–E](https://doi.org/10.1002/aic.17935)
 2. Verify activity derivatives, Gibbs–Duhem, enthalpy from the same potential, neutral gas and solvent standard states across phase transfer, and a full apparent-to-true inventory map. Extend TP with phase stability and a shared closed-reactive liquid solver inside the flash. Extend PH over the qualified T interval and a common phase enthalpy reference. Finish non-amine checks and held-out MEA VLE, calorimetry and speciation with tolerances fixed before comparison.
