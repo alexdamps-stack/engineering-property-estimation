@@ -62,6 +62,66 @@ fn enter(window: &mut Harness<FlowsheetApp>, field: &str, value: &str) {
 }
 
 #[test]
+fn review_comment_drafts_follow_requests() {
+    use egui_kittest::kittest::NodeT;
+    let scratch = Scratch::new();
+    let path = scratch.0.join("requests.flowsheet.json");
+    let project = demonstration(PackageChoice::PengRobinson);
+    project.save(&path).unwrap();
+    let store = RevisionStore::for_project(&path).unwrap();
+    let revision = store
+        .save_revision(None, &project, "Author", "Initial design", None)
+        .unwrap();
+    let feedback = ReviewStore::new(&store);
+    for actor in ["First engineer", "Second engineer"] {
+        feedback
+            .append(
+                actor,
+                ReviewAction::Request {
+                    revision: revision.number,
+                    snapshot: revision.snapshot.clone(),
+                    message: "Check duty".into(),
+                },
+            )
+            .unwrap();
+    }
+    let mut h = harness(FlowsheetApp::with_file(path), egui::Theme::Light);
+    open_review(&mut h);
+    button(&mut h, "New comment");
+    let select = |h: &mut Harness<FlowsheetApp>, actor: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Review request")
+            .click();
+        h.run();
+        h.get_by_label_contains(actor).click();
+        h.run();
+    };
+    let comment = |h: &Harness<FlowsheetApp>| {
+        h.get_by_role_and_label(Role::MultilineTextInput, "Review comment")
+            .accesskit_node()
+            .data()
+            .value()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    enter(&mut h, "Creator", "Reviewer");
+    enter(&mut h, "Review comment", "Second draft");
+    select(&mut h, "First engineer");
+    assert!(comment(&h).is_empty());
+    enter(&mut h, "Review comment", "First draft");
+    select(&mut h, "Second engineer");
+    assert_eq!(comment(&h), "Second draft");
+    button(&mut h, "Post comment");
+    assert!(comment(&h).is_empty());
+    select(&mut h, "First engineer");
+    assert_eq!(comment(&h), "First draft");
+    let events = feedback.events().unwrap();
+    assert!(
+        matches!(&events[2].action, ReviewAction::Comment {request_id, message, ..}
+        if request_id == &events[1].id && message == "Second draft")
+    );
+}
+
+#[test]
 fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
     let scratch = Scratch::new();
     let project_path = scratch.0.join("author.flowsheet.json");
@@ -125,6 +185,9 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
     );
     button(&mut review, "Post comment");
     review.get_by_label("Review comments · 1 open");
+    enter(&mut review, "Creator", "Reviewer");
+    enter(&mut review, "Review comment", "Check flow.");
+    button(&mut review, "Post comment");
 
     let feedback_file = scratch.0.join("feedback.flowfeedback");
     let reviewer_feedback = ReviewStore::new(&copy_store);
@@ -132,7 +195,7 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         .export_revision_feedback(second.number, &feedback_file)
         .unwrap();
     let feedback = ReviewStore::new(&store);
-    assert_eq!(feedback.import_feedback(&feedback_file).unwrap(), 1);
+    assert_eq!(feedback.import_feedback(&feedback_file).unwrap(), 2);
     assert_eq!(feedback.import_feedback(&feedback_file).unwrap(), 0);
 
     let mut author = harness(FlowsheetApp::with_file(project_path), egui::Theme::Light);
@@ -160,7 +223,30 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         .get_by_label_contains(" · Flowsheet solve · Completed")
         .click();
     author.run();
+    let select_thread = |h: &mut Harness<FlowsheetApp>, message: &str| {
+        h.get_by_label_contains(&format!("Open · Reviewer · {message}"))
+            .click();
+        h.run();
+        button(h, "Reply");
+    };
+    let draft = |h: &Harness<FlowsheetApp>| {
+        use egui_kittest::kittest::NodeT;
+        h.get_by_role_and_label(Role::MultilineTextInput, "Reply or resolution note")
+            .accesskit_node()
+            .data()
+            .value()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    select_thread(&mut author, "Check flow.");
+    assert!(draft(&author).is_empty());
+    enter(&mut author, "Reply or resolution note", "Flow draft");
+    select_thread(&mut author, "Confirm the condenser");
+    assert_eq!(draft(&author), "Reviewed the limit against the cited run.");
     button(&mut author, "Post reply");
+    assert!(draft(&author).is_empty());
+    select_thread(&mut author, "Check flow.");
+    assert_eq!(draft(&author), "Flow draft");
 
     let reply_file = scratch.0.join("reply.flowfeedback");
     feedback
@@ -168,6 +254,10 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         .unwrap();
     assert_eq!(reviewer_feedback.import_feedback(&reply_file).unwrap(), 1);
     button(&mut review, "Refresh review comments");
+    review
+        .get_by_label_contains("Open · Reviewer · Confirm the condenser")
+        .click();
+    review.run();
     review.get_by_label_contains("Reviewed the limit against the cited run.");
     button(&mut review, "Reply");
     enter(&mut review, "Creator", "Reviewer");
@@ -183,16 +273,16 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         .unwrap();
     assert_eq!(feedback.import_feedback(&resolution_file).unwrap(), 1);
     button(&mut author, "Refresh review comments");
-    author.get_by_label("Review comments · 0 open");
+    author.get_by_label("Review comments · 1 open");
     author.get_by_label_contains("Resolved · Reviewer · Confirm the condenser duty limit.");
     let events = feedback.events().unwrap();
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 5);
     assert!(matches!(
-        &events[2].action,
-        ReviewAction::Reply { addressed_run: Some(id), .. } if id == run_id
+        &events[3].action,
+        ReviewAction::Reply { addressed_run: Some(id), comment_id, .. } if id == run_id && comment_id == &events[1].id
     ));
     assert!(matches!(
-        events[3].action,
+        events[4].action,
         ReviewAction::Resolve { resolved: true, .. }
     ));
     assert_eq!(
@@ -200,6 +290,10 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         Some(second.number)
     );
 
+    author
+        .get_by_label_contains("Resolved · Reviewer · Confirm the condenser")
+        .click();
+    author.run();
     button(&mut author, "Reply");
     author.get_by_role_and_label(Role::Button, "Reopen comment");
 }

@@ -2749,6 +2749,13 @@ fn desktop_pi_inventory_edits_share_the_topology_history() {
     redo(&mut h);
     assert_eq!(study(&h), advanced);
 
+    type_number(&mut h, "Setpoint (mol)", "101,5");
+    h.get_by_label_contains("Enter a value from 0");
+    assert_eq!(study(&h), advanced);
+    type_number(&mut h, "Setpoint (mol)", "45,5");
+    assert_eq!(study(&h).unwrap().spec().setpoint_mol.mol(), 45.5);
+    undo(&mut h);
+    assert_eq!(study(&h), advanced);
     let setpoint = h
         .get_by_role_and_label(Role::SpinButton, "Setpoint (mol)")
         .rect()
@@ -7489,6 +7496,74 @@ fn module_builder_guides_the_first_heater_in_each_theme() {
     h.run();
     h.get_by_label(relation);
     h.get_by_label("Exposed parameters");
+}
+
+#[test]
+fn module_parameters_reject_out_of_bounds_drafts_and_undo_one_commit() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::UserUnitSpec;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 170.0));
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(1600.0, 940.0));
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    h.get_by_label("Close").click();
+    h.run();
+    for label in [
+        "Open model builder",
+        "Load starter heater",
+        "Select Heat-transfer law",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    let spec = |h: &Harness<FlowsheetApp>| h.state().editor().fs.unit(unit).unwrap().spec.clone();
+    let original = spec(&h);
+    for (field, invalid, valid) in [
+        ("UA", "-5", "125,5 W/K"),
+        ("dp", "1e11", "1,5 kPa"),
+        ("Heat-transfer law · UA", "-5", "125,5 W/K"),
+    ] {
+        if field != "UA" {
+            h.get_by_label(if field == "dp" {
+                "Select Outlet properties"
+            } else {
+                "Back to flowsheet"
+            })
+            .click();
+            h.run();
+        }
+        type_number(&mut h, field, invalid);
+        assert_eq!(spec(&h), original);
+        h.get_by_label_contains("Enter a value from");
+        type_number(&mut h, field, valid);
+        let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+            assembly,
+        ))) = spec(&h)
+        else {
+            panic!("expected starter assembly");
+        };
+        if field == "dp" {
+            assert_eq!(assembly.modules[3].parameter("dp"), Some(1500.0));
+        } else {
+            assert_eq!(assembly.modules[1].parameter("UA"), Some(125.5));
+        }
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        assert_eq!(spec(&h), original);
+    }
+}
+
+fn type_number(h: &mut Harness<FlowsheetApp>, field: &str, text: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, field)
+        .click();
+    h.run();
+    key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text(text.into()));
+    h.run();
+    key(h, Key::Enter);
 }
 
 #[test]

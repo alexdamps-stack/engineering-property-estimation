@@ -1968,6 +1968,9 @@ impl ResultSet {
     ) {
         let count = self.units.len() + self.streams.len() + self.energy_streams.len();
         self.units.retain(|id, result| {
+            if old.valve_sizing.get(id) != new.valve_sizing.get(id) {
+                result.control_valve_sizing = None;
+            }
             old.units.get(id) == Some(&result.fingerprint)
                 || new.units.get(id) != Some(&result.fingerprint)
         });

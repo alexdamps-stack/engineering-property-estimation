@@ -48,7 +48,7 @@ pub(crate) use spec::columns::{
     catalog_reason as column_catalog_reason, open_catalog as open_column_catalog,
 };
 pub(crate) use spec::quantity_edit::{
-    QuantityText, committed_quantity_focused, composition_fraction,
+    BoundedInput, QuantityText, bounded_input, committed_quantity_focused, composition_fraction,
 };
 pub(crate) use spec::spreadsheet::{
     command_reason as worksheet_command_reason, execute_command as execute_worksheet_command,

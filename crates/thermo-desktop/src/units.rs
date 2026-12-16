@@ -315,7 +315,22 @@ impl UnitDisplay {
     }
 
     pub(crate) fn validate_quantity(self, quantity: Quantity, text: &str) -> Result<f64, String> {
-        let symbol = self.symbol(quantity);
+        self.validate_bounded(
+            quantity,
+            text,
+            self.display_min(quantity)..=self.display_max(quantity),
+            None,
+        )
+    }
+
+    pub(crate) fn validate_bounded(
+        self,
+        quantity: Quantity,
+        text: &str,
+        bounds: std::ops::RangeInclusive<f64>,
+        fixed_symbol: Option<&str>,
+    ) -> Result<f64, String> {
+        let symbol = fixed_symbol.unwrap_or_else(|| self.symbol(quantity));
         let expected = match quantity {
             Quantity::Fraction | Quantity::FiredHeaterEfficiency | Quantity::DutyMargin => {
                 "Enter a fraction or percentage.".to_owned()
@@ -323,13 +338,18 @@ impl UnitDisplay {
             _ if symbol == "–" => "Enter a number without a unit.".to_owned(),
             _ => format!("Enter a number in {symbol} or a compatible unit."),
         };
-        let si = self.parse_quantity_si(quantity, text).ok_or(expected)?;
+        let si = if let Some(unit) = fixed_symbol {
+            self.decimal()
+                .parse(text.trim().strip_suffix(unit).unwrap_or(text))
+        } else {
+            self.parse_quantity_si(quantity, text)
+        }
+        .ok_or(expected)?;
         let shown = self.si_to_display(quantity, si);
         if !shown.is_finite() {
             return Err("Enter a smaller value.".into());
         }
-        let min = self.display_min(quantity);
-        let max = self.display_max(quantity);
+        let (min, max) = bounds.into_inner();
         let bound = |value: f64| {
             let value = self.decimal().format(value.to_string());
             if symbol == "–" {

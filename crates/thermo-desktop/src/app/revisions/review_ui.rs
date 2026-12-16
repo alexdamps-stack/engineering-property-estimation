@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use eframe::egui::{self, ScrollArea, Ui};
@@ -19,14 +20,26 @@ pub(super) struct FeedbackUi {
     request: Option<String>,
     comment: Option<String>,
     comparison: Option<u64>,
-    anchor: usize,
-    anchor_search: String,
     mode: Option<ComposerMode>,
     actor: String,
-    drafts: [String; 3],
+    drafts: BTreeMap<DraftKey, ReviewDraft>,
+    notice: Option<(bool, String)>,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+enum DraftKey {
+    Request,
+    Comment(String),
+    Reply { request: String, comment: String },
+}
+
+#[derive(Default)]
+struct ReviewDraft {
+    text: String,
+    anchor: Option<ReviewAnchor>,
+    anchor_search: String,
     addressed_revision: Option<u64>,
     addressed_run: Option<String>,
-    notice: Option<(bool, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -280,8 +293,6 @@ impl FeedbackUi {
                     self.comment = None;
                     self.mode = None;
                     self.drafts = Default::default();
-                    self.addressed_revision = None;
-                    self.addressed_run = None;
                     self.notice = None;
                     self.comparison = data
                         .history
@@ -297,8 +308,6 @@ impl FeedbackUi {
                                 .find(|other| other.number != revision)
                                 .map(|other| other.number)
                         });
-                    self.anchor = 0;
-                    self.anchor_search.clear();
                     if let Err(error) = data.refresh_anchors(ui.ctx(), self.comparison) {
                         self.notice = Some((true, error));
                     }
@@ -340,14 +349,11 @@ impl FeedbackUi {
             &data.history,
             Some(data.revision),
         );
-        if previous != self.comparison {
-            match data.refresh_anchors(ui.ctx(), self.comparison) {
-                Ok(()) => self.anchor = 0,
-                Err(error) => {
-                    self.comparison = previous;
-                    self.notice = Some((true, error));
-                }
-            }
+        if previous != self.comparison
+            && let Err(error) = data.refresh_anchors(ui.ctx(), self.comparison)
+        {
+            self.comparison = previous;
+            self.notice = Some((true, error));
         }
 
         let requests: Vec<_> = data.events.iter().rev().filter(|event| matches!(
@@ -394,7 +400,6 @@ impl FeedbackUi {
         }
         if self.request != previous_request {
             self.clear_thread();
-            self.drafts[ComposerMode::Comment as usize].clear();
         }
         if let Some(request) = requests
             .iter()
@@ -498,16 +503,6 @@ impl FeedbackUi {
             let refreshed =
                 ReviewData::load(data.store.clone(), data.revision).and_then(|mut refreshed| {
                     refreshed.refresh_anchors(ui.ctx(), self.comparison)?;
-                    self.anchor = data
-                        .anchors
-                        .get(self.anchor)
-                        .and_then(|selection| {
-                            refreshed
-                                .anchors
-                                .iter()
-                                .position(|choice| choice.anchor == selection.anchor)
-                        })
-                        .unwrap_or_default();
                     *data = refreshed;
                     Ok("Review comments refreshed.".into())
                 });
@@ -570,9 +565,6 @@ impl FeedbackUi {
 
     fn clear_thread(&mut self) {
         self.comment = None;
-        self.drafts[ComposerMode::Reply as usize].clear();
-        self.addressed_revision = None;
-        self.addressed_run = None;
         if self.mode == Some(ComposerMode::Reply) {
             self.mode = None;
         }
@@ -778,6 +770,23 @@ impl FeedbackUi {
         let Some(mode) = self.mode else {
             return;
         };
+        let key = match mode {
+            ComposerMode::Request => DraftKey::Request,
+            ComposerMode::Comment => {
+                let Some(request) = &self.request else { return };
+                DraftKey::Comment(request.clone())
+            }
+            ComposerMode::Reply => {
+                let (Some(request), Some(comment)) = (&self.request, &self.comment) else {
+                    return;
+                };
+                DraftKey::Reply {
+                    request: request.clone(),
+                    comment: comment.clone(),
+                }
+            }
+        };
+        let draft = self.drafts.entry(key.clone()).or_default();
         ui.heading(mode.label().trim_end_matches('…'));
         ui.horizontal(|ui| {
             super::forms::text_field(ui, "Creator", &mut self.actor, true, 200.0);
@@ -786,27 +795,26 @@ impl FeedbackUi {
             choose_revision(
                 ui,
                 "Addressed in revision",
-                &mut self.addressed_revision,
+                &mut draft.addressed_revision,
                 &data.history,
                 None,
             );
-            self.choose_response_run(ui, data);
+            draft.choose_response_run(ui, data);
         } else if mode == ComposerMode::Comment {
-            self.choose_anchor(ui, &data.anchors);
+            draft.choose_anchor(ui, &data.anchors);
         }
-        let draft = &mut self.drafts[mode as usize];
         ui.add(
-            egui::TextEdit::multiline(draft)
-                .id_salt(mode.label())
+            egui::TextEdit::multiline(&mut draft.text)
+                .id_salt(&key)
                 .desired_rows(2)
                 .desired_width(f32::INFINITY)
                 .hint_text(mode.message_label()),
         )
         .accessible_name(mode.message_label());
-        let enabled = !self.actor.trim().is_empty() && !draft.trim().is_empty();
-        let message = || draft.trim().to_owned();
-        let action = match mode {
-            ComposerMode::Request => ui
+        let enabled = !self.actor.trim().is_empty() && !draft.text.trim().is_empty();
+        let message = || draft.text.trim().to_owned();
+        let action = match &key {
+            DraftKey::Request => ui
                 .add_enabled(enabled, egui::Button::new("Save request"))
                 .clicked()
                 .then(|| ReviewAction::Request {
@@ -814,14 +822,8 @@ impl FeedbackUi {
                     snapshot: data.snapshot.clone(),
                     message: message(),
                 }),
-            ComposerMode::Comment => {
-                let Some(request) = &self.request else {
-                    return;
-                };
-                let anchor = data
-                    .anchors
-                    .get(self.anchor)
-                    .map_or(ReviewAnchor::Revision, |choice| choice.anchor.clone());
+            DraftKey::Comment(request) => {
+                let anchor = draft.anchor.clone().unwrap_or(ReviewAnchor::Revision);
                 ui.add_enabled(enabled, egui::Button::new("Post comment"))
                     .clicked()
                     .then(|| ReviewAction::Comment {
@@ -830,10 +832,7 @@ impl FeedbackUi {
                         message: message(),
                     })
             }
-            ComposerMode::Reply => {
-                let Some(comment) = &self.comment else {
-                    return;
-                };
+            DraftKey::Reply { comment, .. } => {
                 let resolved = data.is_resolved(comment);
                 ui.horizontal_wrapped(|ui| {
                     let reply = ui
@@ -853,8 +852,8 @@ impl FeedbackUi {
                         Some(ReviewAction::Reply {
                             comment_id: comment.clone(),
                             message: message(),
-                            addressed_revision: self.addressed_revision,
-                            addressed_run: self.addressed_run.clone(),
+                            addressed_revision: draft.addressed_revision,
+                            addressed_run: draft.addressed_run.clone(),
                         })
                     } else {
                         resolve.then(|| ReviewAction::Resolve {
@@ -871,10 +870,9 @@ impl FeedbackUi {
             let created = ReviewStore::new(&data.store).append(self.actor.trim(), action);
             let notice = match created {
                 Ok(event) => {
-                    draft.clear();
+                    self.drafts.remove(&key);
                     if matches!(event.action, ReviewAction::Request { .. }) {
                         self.clear_thread();
-                        self.drafts[ComposerMode::Comment as usize].clear();
                         self.request = Some(event.id.clone());
                         self.mode = None;
                     }
@@ -884,8 +882,6 @@ impl FeedbackUi {
                     }
                     data.events.push(event);
                     self.actor = app.preferences.your_name();
-                    self.addressed_revision = None;
-                    self.addressed_run = None;
                     Ok("Review saved.".into())
                 }
                 Err(error) => Err(error.to_string()),
@@ -893,14 +889,21 @@ impl FeedbackUi {
             self.set_notice(notice);
         }
     }
+}
 
+impl ReviewDraft {
     fn choose_anchor(&mut self, ui: &mut Ui, anchors: &[AnchorChoice]) {
         const LABEL: &str = "Comment anchor";
         ui.horizontal_wrapped(|ui| {
             let label = ui.label(LABEL);
             let was_open = egui::ComboBox::is_open(ui.ctx(), ui.make_persistent_id(LABEL));
             let height = (ui.ctx().content_rect().height() * 0.30).min(220.0);
-            let current = &anchors[self.anchor];
+            let selected_index = anchors
+                .iter()
+                .position(|choice| Some(&choice.anchor) == self.anchor.as_ref())
+                .unwrap_or_default();
+            let current = &anchors[selected_index];
+            self.anchor = Some(current.anchor.clone());
             let response = egui::ComboBox::from_id_salt(LABEL)
                 .selected_text(&current.label)
                 .width(ui.available_width().clamp(100.0, 420.0))
@@ -958,7 +961,7 @@ impl FeedbackUi {
                                     let row = choice.show_utc(
                                         ui.add(
                                             egui::Button::selectable(
-                                                index == self.anchor,
+                                                index == selected_index,
                                                 &choice.label,
                                             )
                                             .wrap(),
@@ -988,7 +991,7 @@ impl FeedbackUi {
                 });
             let response_button = current.show_utc(response.response.labelled_by(label.id));
             if let Some(index) = response.inner.flatten() {
-                self.anchor = index;
+                self.anchor = Some(anchors[index].anchor.clone());
                 self.anchor_search.clear();
                 response_button.request_focus();
             }
@@ -1039,7 +1042,9 @@ impl FeedbackUi {
             response.on_hover_text(format_utc(run.started_at_unix_s));
         }
     }
+}
 
+impl FeedbackUi {
     fn set_notice(&mut self, result: Result<String, String>) {
         self.notice = Some(match result {
             Ok(message) => (false, message),

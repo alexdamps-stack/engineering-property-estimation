@@ -94,9 +94,30 @@ pub struct Fingerprints {
     pub package: Option<Fingerprint>,
     /// Per-unit fingerprints.
     pub units: BTreeMap<UnitId, Fingerprint>,
+    /// Post-solve estimates depend on the basis without changing the solved balances.
+    pub(crate) valve_sizing: BTreeMap<UnitId, Fingerprint>,
 }
 
 impl Fingerprints {
+    /// Include sizing in solve attempts while preserving unit and stream currency.
+    pub fn with_control_valve_sizing(
+        mut self,
+        sizing: &BTreeMap<UnitId, crate::ControlValveSizingBasis>,
+    ) -> Self {
+        self.valve_sizing = sizing
+            .iter()
+            .map(|(&id, basis)| {
+                let mut hash = Fnv::new();
+                hash.field(&basis.reference);
+                for value in basis.numbers() {
+                    hash.number(value.to_bits());
+                }
+                (id, hash.finish())
+            })
+            .collect();
+        self
+    }
+
     /// Includes the project's recycle method without changing legacy Wegstein fingerprints.
     pub fn with_recycle_solver(mut self, solver: RecycleSolver) -> Self {
         let method = match solver {
@@ -298,6 +319,7 @@ impl Fingerprints {
         let mut fingerprints = Self {
             package: package_fp,
             units,
+            valve_sizing: BTreeMap::new(),
         };
         if package_fp.is_some() {
             for u in fs.units() {
@@ -373,6 +395,9 @@ impl Fingerprints {
         }
         for (id, fp) in &self.units {
             h.number(id.0).number(fp.0);
+        }
+        for (id, fp) in &self.valve_sizing {
+            h.field("control-valve-sizing").number(id.0).number(fp.0);
         }
         h.finish()
     }

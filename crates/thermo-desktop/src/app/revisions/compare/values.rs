@@ -169,6 +169,9 @@ fn field_units(key: &str) -> Option<(&str, FieldUnit)> {
         ("_mol", Fixed("mol")),
     ];
     let exact = match key {
+        "low_flow_total_pressure_pa" | "high_flow_total_pressure_pa" => {
+            Some(("_pa", Project(PressureDrop)))
+        }
         "approach_k" | "difference_k" => Some(("_k", Project(TemperatureDifference))),
         "activation_energy_j_mol" => Some(("_j_mol", Project(ActivationEnergy))),
         "fuel_heating_value_j_kg" => Some(("_j_kg", Project(FuelHeatingValue))),
@@ -200,6 +203,44 @@ mod tests {
     use super::*;
     use crate::units::DisplayUnits;
     use serde_json::json;
+
+    #[test]
+    fn fan_curve_rises_ignore_the_gauge_reference() {
+        use crate::units::{DisplayOptions, UnitOverride};
+        let curve = json!({
+            "low_flow_total_pressure_pa": 500,
+            "high_flow_total_pressure_pa": 250
+        });
+        for reference in [101_325.0, 98_000.0] {
+            let units = UnitDisplay {
+                set: DisplayUnits::ProcessMetric,
+                options: DisplayOptions::new(
+                    &[(Quantity::Pressure, UnitOverride::BarGauge)].into(),
+                    reference,
+                    Default::default(),
+                    5,
+                ),
+            };
+            for (key, expected) in [
+                ("low_flow_total_pressure_pa", "0.005 bar"),
+                ("high_flow_total_pressure_pa", "0.0025 bar"),
+            ] {
+                assert_eq!(
+                    display_value(key, &curve[key], units).as_deref(),
+                    Some(expected)
+                );
+                assert!(
+                    display_value("curve", &curve, units)
+                        .unwrap()
+                        .contains(expected)
+                );
+            }
+            assert_eq!(
+                display_value("ambient_pressure_pa", &json!(reference), units).as_deref(),
+                Some("0 bar(g)")
+            );
+        }
+    }
 
     #[test]
     fn converts_quantities_inside_a_changed_record() {
