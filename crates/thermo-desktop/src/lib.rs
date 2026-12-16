@@ -39,6 +39,7 @@ mod stream_overlay;
 mod stream_phase;
 #[doc(hidden)]
 pub mod study;
+mod subflowsheet_solve;
 pub mod symbols;
 mod ui_style;
 mod unit_availability;

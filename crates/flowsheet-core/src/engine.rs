@@ -241,6 +241,8 @@ pub struct Calculation {
     pub units: BTreeMap<UnitId, UnitCalculation>,
     /// Tear-stream closure for a successful recycle calculation.
     pub recycle: Option<crate::RecycleConvergence>,
+    /// Convergence on the last invocation of each enabled block.
+    pub block_recycles: BTreeMap<u64, crate::BlockConvergence>,
     /// Solve-local diagnostics. The project result set does not include them.
     pub performance: crate::SolvePerformance,
 }
@@ -487,7 +489,14 @@ impl Flowsheet {
     }
 
     fn order_units(&self, edges: impl IntoIterator<Item = (UnitId, UnitId)>) -> Vec<UnitId> {
-        let mut incoming: BTreeMap<_, usize> = self.units().map(|u| (u.id, 0)).collect();
+        Self::order_nodes(self.units().map(|u| u.id), edges)
+    }
+
+    pub(crate) fn order_nodes(
+        nodes: impl IntoIterator<Item = UnitId>,
+        edges: impl IntoIterator<Item = (UnitId, UnitId)>,
+    ) -> Vec<UnitId> {
+        let mut incoming: BTreeMap<_, usize> = nodes.into_iter().map(|id| (id, 0)).collect();
         let mut successors = BTreeMap::<UnitId, Vec<UnitId>>::new();
         for (from, to) in edges {
             *incoming.get_mut(&to).expect("checked topology") += 1;
@@ -636,7 +645,7 @@ impl Flowsheet {
         })
     }
 
-    fn check_cutter_cycle(&self) -> Result<(), SolveError> {
+    pub(crate) fn check_cutter_cycle(&self) -> Result<(), SolveError> {
         if self.find_cycle().is_some() {
             return Err(SolveError {
                 unit: self
@@ -770,7 +779,18 @@ impl Flowsheet {
         inputs: PassInputs<'_>,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        let mut report = Calculation {
+        let mut report = Self::new_calculation(saved, regions, feeds, order.len());
+        self.execute_units(&mut report, regions, feeds, order, inputs, progress)?;
+        Ok(report)
+    }
+
+    pub(crate) fn new_calculation(
+        saved: &Flowsheet,
+        regions: &PackageRegions<'_>,
+        feeds: &FeedCompositions,
+        capacity: usize,
+    ) -> Calculation {
+        Calculation {
             saved_topology: saved.clone(),
             feeds: feeds.clone(),
             package_identity: regions.project.identity().clone(),
@@ -781,15 +801,14 @@ impl Flowsheet {
                 .collect(),
             unit_packages: regions.units.clone(),
             linked_units: BTreeMap::new(),
-            order: Vec::with_capacity(order.len()),
+            order: Vec::with_capacity(capacity),
             streams: BTreeMap::new(),
             energy_streams: BTreeMap::new(),
             units: BTreeMap::new(),
             recycle: None,
+            block_recycles: BTreeMap::new(),
             performance: crate::SolvePerformance::default(),
-        };
-        self.execute_units(&mut report, regions, feeds, order, inputs, progress)?;
-        Ok(report)
+        }
     }
 
     /// Append a topologically ordered block to a pass with known boundary inputs.

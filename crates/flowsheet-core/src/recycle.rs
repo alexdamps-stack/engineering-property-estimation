@@ -16,7 +16,10 @@ use std::ops::ControlFlow;
 
 mod broyden;
 mod reduction;
+mod scopes;
 use broyden::BroydenUpdate;
+pub use scopes::{BlockConvergence, BlockSolveOptions, SolveBlock};
+use scopes::{NetworkRun, ScopedPass};
 
 /// Inlets and Set dependencies. An inlet on a cut edge reads a tear guess.
 type SeedInputs = BTreeMap<UnitId, Vec<(UnitId, Option<StreamId>)>>;
@@ -113,6 +116,21 @@ impl Default for RecycleOptions {
     }
 }
 
+impl RecycleOptions {
+    pub fn validate(self) -> Result<(), SolveError> {
+        if self.maximum_iterations == 0
+            || !self.tolerance.is_finite()
+            || self.tolerance <= 0.0
+            || self.tolerance > 1e-8
+        {
+            return Err(error(
+                "Recycle options require positive iterations and a finite tolerance in (0, 1e-8].",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Closure evidence; final unit balances use the actual connected stream values.
 #[derive(Debug, Clone)]
 pub struct RecycleConvergence {
@@ -140,6 +158,8 @@ pub struct RecycleFailure {
     pub solver: RecycleSolver,
     pub fallbacks: Vec<RecycleSolver>,
     pub tears: Vec<StreamId>,
+    /// Tag of the block that failed, if the failure occurred inside a block.
+    pub block: Option<u64>,
 }
 
 type TearStates = BTreeMap<StreamId, MaterialStream>;
@@ -436,7 +456,7 @@ impl Flowsheet {
         spec: &UnitSpec,
         composition: Option<&thermo_types::Composition>,
         package: &dyn FlowsheetPackage,
-        progress: &mut impl FnMut(SolveProgress) -> ControlFlow<()>,
+        progress: &mut (impl FnMut(SolveProgress) -> ControlFlow<()> + ?Sized),
     ) -> Result<MaterialStream, SolveError> {
         let id = stream.id;
         if let UnitSpec::ParticleFeed(feed) = spec {
@@ -557,15 +577,31 @@ impl Flowsheet {
         options: RecycleOptions,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        if options.maximum_iterations == 0
-            || !options.tolerance.is_finite()
-            || options.tolerance <= 0.0
-            || options.tolerance > 1e-8
-        {
-            return Err(error(
-                "Recycle options require positive iterations and a finite tolerance in (0, 1e-8].",
-            ));
+        let regions = PackageRegions::single(package);
+        NetworkRun {
+            flowsheet: self,
+            saved,
+            regions: &regions,
+            feeds,
+            seeds: guesses,
         }
+        .converge(guesses, options, None, &mut progress)
+    }
+}
+
+impl NetworkRun<'_> {
+    fn converge(
+        &self,
+        guesses: &TearStates,
+        options: RecycleOptions,
+        scope: Option<ScopedPass<'_>>,
+        progress: &mut dyn FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        let fs = self.flowsheet;
+        let regions = self.regions;
+        let package = regions.project;
+        let feeds = self.feeds;
+        options.validate()?;
         let mut broyden =
             matches!(options.method, RecycleMethod::Broyden).then(BroydenUpdate::default);
         let bounds = match options.method {
@@ -590,27 +626,31 @@ impl Flowsheet {
             restarted: false,
         });
         let ids = guesses.keys().copied().collect();
-        let order = self.tear_order(&ids)?;
+        let order = match &scope {
+            Some(scope) => scope.plan.unit_order.clone(),
+            None => fs.tear_order(&ids)?,
+        };
         if let Some(id) = guesses
             .keys()
-            .find(|id| self.stream_medium(**id) == Some(PortMedium::Energy))
+            .find(|id| fs.stream_medium(**id) == Some(PortMedium::Energy))
         {
             return Err(error(format!(
                 "{id} is an energy stream; tear a material stream of the loop instead."
             )));
         }
         if guesses.is_empty() {
-            return self.solve_acyclic(saved, package, feeds, progress);
+            return fs.solve_acyclic(self.saved, package, feeds, progress);
         }
-        let regions = PackageRegions::single(package);
-        self.validate_inputs(&regions, feeds)?;
+        if scope.is_none() {
+            fs.validate_inputs(regions, feeds)?;
+        }
         let mut tears = BTreeMap::new();
         for (&id, guess) in guesses {
             if progress(SolveProgress {
                 iteration: 0,
                 completed: 0,
                 total: order.len(),
-                unit: self.stream(id).expect("tear stream").to.unit,
+                unit: fs.stream(id).expect("tear stream").to.unit,
             })
             .is_break()
             {
@@ -621,6 +661,7 @@ impl Flowsheet {
                     "{id}: tear flow must be finite and nonnegative"
                 )));
             }
+            let package = regions.for_unit(fs.stream(id).expect("tear stream").from.unit);
             let check_reference = guess.has_flowing_particles() && guess.molar_flow_mol_s > 0.0;
             let validate_reference =
                 |carrier: &property_packages::EquilibriumState| -> Result<(), SolveError> {
@@ -684,15 +725,16 @@ impl Flowsheet {
                 },
             );
         }
-        let invariant = self.recycle_invariants(&ids);
+        let invariant = fs.recycle_invariants(&ids);
         let automatic = matches!(options.method, RecycleMethod::Automatic);
-        let (active, deferred) = if automatic {
-            self.recycle_blocks(&order, &ids)
+        let (active, deferred) = if automatic && scope.is_none() {
+            fs.recycle_blocks(&order, &ids)
         } else {
             (Vec::new(), Vec::new())
         };
         let pass_order = if deferred.is_empty() { &order } else { &active };
-        let mut cache = (!invariant.is_empty()).then(|| RecyclePassCache::new(invariant.clone()));
+        let mut cache = (scope.is_none() && !invariant.is_empty())
+            .then(|| RecyclePassCache::new(invariant.clone()));
         let mut prediction = None;
         let mut separator_attempt = None;
         let mut warm_starts = WarmStarts::new();
@@ -708,19 +750,26 @@ impl Flowsheet {
         let mut acceleration_started = false;
         let mut fallbacks = Vec::new();
         let recycle_failure = |mut error: SolveError, solver, fallbacks| {
-            if !error.cancelled {
+            if !error.cancelled && error.recycle.as_ref().is_none_or(|r| r.block.is_none()) {
                 error.recycle = Some(Box::new(RecycleFailure {
                     requested,
                     solver,
                     fallbacks,
                     tears: ids.iter().copied().collect(),
+                    block: scope.as_ref().and_then(|scope| scope.plan.tag()),
                 }));
             }
             error
         };
         let count = package.component_ids().len();
+        let block_tag = scope.as_ref().and_then(|scope| scope.plan.tag());
+        let mut history = Vec::new();
+        let mut last_residuals = BTreeMap::new();
         for iteration in 1..=options.maximum_iterations {
             final_solver = solver;
+            if block_tag.is_some() {
+                history.push(None);
+            }
             let _timer = crate::performance::RecyclePassTimer::start(iteration);
             // Keep the first direct iterate, its cache and warm starts intact
             // until the proposed tear has passed the ordinary acceptance tests.
@@ -733,10 +782,21 @@ impl Flowsheet {
                 p.total = order.len();
                 progress(p)
             };
-            let result = self
-                .solve_pass(
-                    saved,
-                    &regions,
+            let pass = if let Some(scope) = &scope {
+                self.scoped_pass(
+                    scope,
+                    pass_tears,
+                    Some(if candidate.is_some() {
+                        &mut trial_starts
+                    } else {
+                        &mut warm_starts
+                    }),
+                    &mut step,
+                )
+            } else {
+                fs.solve_pass(
+                    self.saved,
+                    regions,
                     feeds,
                     pass_order,
                     PassInputs {
@@ -754,35 +814,37 @@ impl Flowsheet {
                     },
                     &mut step,
                 )
-                .and_then(|mut report| {
-                    let residuals: BTreeMap<_, _> = pass_tears
+            };
+            let result = pass.and_then(|mut report| {
+                let residuals: BTreeMap<_, _> = pass_tears
+                    .iter()
+                    .map(|(&id, old)| (id, mismatch(old, &report.streams[&id], count)))
+                    .collect();
+                let closure = residuals.values().copied().fold(0.0_f64, f64::max);
+                if !deferred.is_empty() && closure <= options.tolerance {
+                    fs.execute_units(
+                        &mut report,
+                        regions,
+                        feeds,
+                        &deferred,
+                        PassInputs {
+                            tears: pass_tears,
+                            cache: None,
+                            warm_starts: None,
+                        },
+                        &mut step,
+                    )?;
+                    report.order = order
                         .iter()
-                        .map(|(&id, old)| (id, mismatch(old, &report.streams[&id], count)))
+                        .copied()
+                        .filter(|id| report.units.contains_key(id))
                         .collect();
-                    let closure = residuals.values().copied().fold(0.0_f64, f64::max);
-                    if !deferred.is_empty() && closure <= options.tolerance {
-                        self.execute_units(
-                            &mut report,
-                            &regions,
-                            feeds,
-                            &deferred,
-                            PassInputs {
-                                tears: pass_tears,
-                                cache: None,
-                                warm_starts: None,
-                            },
-                            &mut step,
-                        )?;
-                        report.order = order
-                            .iter()
-                            .copied()
-                            .filter(|id| report.units.contains_key(id))
-                            .collect();
-                    }
-                    Ok((report, residuals, closure))
-                });
+                }
+                Ok((report, residuals, closure))
+            });
             let (mut report, residuals, closure) = match result {
                 Ok(report) => report,
+                Err(e) if e.recycle.as_ref().is_some_and(|r| r.block.is_some()) => return Err(e),
                 Err(e) if !e.cancelled && candidate.is_some() => continue,
                 Err(e) if !e.cancelled && broyden_retry.is_some() => {
                     broyden = None;
@@ -803,14 +865,21 @@ impl Flowsheet {
                     record_fallback(&mut fallbacks, solver);
                     continue;
                 }
-                Err(e) => return Err(recycle_failure(e, solver, fallbacks)),
+                Err(e) => {
+                    let e = Self::add_last_residuals(e, &scope, &last_residuals);
+                    return Err(recycle_failure(e, solver, fallbacks));
+                }
             };
+            if let Some(residual) = history.last_mut() {
+                *residual = closure.is_finite().then_some(closure);
+                last_residuals.clone_from(&residuals);
+            }
             let previous_residual = last;
             last = closure;
             if last <= options.tolerance {
-                match self.close_balances(&mut report, package) {
+                match fs.close_balances(&mut report, regions, scope.as_ref()) {
                     Ok(None) => {
-                        report.recycle = Some(RecycleConvergence {
+                        let convergence = RecycleConvergence {
                             iterations: iteration,
                             max_scaled_residual: last,
                             tear_residuals: residuals,
@@ -826,9 +895,18 @@ impl Flowsheet {
                                 && !acceleration_started,
                             solver,
                             fallbacks,
-                        });
-                        self.audit_balances(&mut report, count, progress)?;
-                        report.evaluate_spreadsheets();
+                        };
+                        if let Some(tag) = block_tag {
+                            report
+                                .block_recycles
+                                .insert(tag, BlockConvergence::from_recycle(convergence, history));
+                        } else {
+                            report.recycle = Some(convergence);
+                        }
+                        if scope.is_none() {
+                            fs.audit_balances(&mut report, count, progress)?;
+                            report.evaluate_spreadsheets();
+                        }
                         return Ok(report);
                     }
                     Ok(Some(_)) | Err(_)
@@ -836,7 +914,10 @@ impl Flowsheet {
                             || direct_fallback.is_some()
                             || broyden_retry.is_some() => {}
                     Ok(Some(e)) => balance_failure = Some(e),
-                    Err(e) => return Err(recycle_failure(e, solver, fallbacks)),
+                    Err(e) => {
+                        let e = Self::add_last_residuals(e, &scope, &last_residuals);
+                        return Err(recycle_failure(e, solver, fallbacks));
+                    }
                 }
             }
             if candidate.is_some() {
@@ -844,6 +925,9 @@ impl Flowsheet {
                 continue;
             }
             if automatic
+                && scope.as_ref().is_none_or(|scope| {
+                    scope.plan.children.is_empty() && scope.inherited.is_empty()
+                })
                 && iteration == 1
                 && options.maximum_iterations >= 3
                 && last > options.tolerance
@@ -852,8 +936,8 @@ impl Flowsheet {
                     .all(|s| s.molar_flow_mol_s == 0.0 && s.particles.is_empty())
             {
                 prediction = reduction::RecycleRun {
-                    flowsheet: self,
-                    regions: &regions,
+                    flowsheet: fs,
+                    regions,
                     order: pass_order,
                     components: count,
                     total: order.len(),
@@ -863,7 +947,7 @@ impl Flowsheet {
                     &invariant,
                     &report,
                     options.tolerance,
-                    &mut progress,
+                    progress,
                     &mut separator_attempt,
                 )?;
             }
@@ -949,20 +1033,47 @@ impl Flowsheet {
                 cache.previous = Some(report);
             }
         }
+        let failure = error(format!(
+            "Recycle did not converge after {} iterations. Maximum scaled tear residual {last:.6e} (target {:.6e}). {}No results were produced.",
+            options.maximum_iterations,
+            options.tolerance,
+            balance_failure.map_or_else(String::new, |e| format!(
+                "Final connected-stream balance: {e}. "
+            ))
+        ));
         Err(recycle_failure(
-            error(format!(
-                "Recycle did not converge after {} iterations. Maximum scaled tear residual {last:.6e} (target {:.6e}). {}No results were produced.",
-                options.maximum_iterations,
-                options.tolerance,
-                balance_failure.map_or_else(String::new, |e| format!(
-                    "Final connected-stream balance: {e}. "
-                ))
-            )),
+            Self::add_last_residuals(failure, &scope, &last_residuals),
             final_solver,
             fallbacks,
         ))
     }
 
+    fn add_last_residuals(
+        mut failure: SolveError,
+        scope: &Option<ScopedPass<'_>>,
+        residuals: &BTreeMap<StreamId, f64>,
+    ) -> SolveError {
+        if !failure.cancelled
+            && scope
+                .as_ref()
+                .is_some_and(|scope| scope.plan.tag().is_some())
+        {
+            let last = residuals
+                .iter()
+                .map(|(id, r)| format!("{id} {r:.6e}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !last.is_empty() {
+                failure
+                    .message
+                    .push_str(&format!(" Last scaled tear residuals: {last}."));
+            }
+        }
+        failure
+    }
+}
+
+impl Flowsheet {
     // Reverse reachability on the cut graph. Every dependency of a tear
     // producer must run before testing closure, including energy sources.
     // Keep the existing scheduler for cross-unit specification writes.
@@ -1078,10 +1189,12 @@ impl Flowsheet {
     fn close_balances(
         &self,
         report: &mut Calculation,
-        package: &dyn FlowsheetPackage,
+        regions: &PackageRegions<'_>,
+        scope: Option<&ScopedPass<'_>>,
     ) -> Result<Option<String>, SolveError> {
         for u in self.units().filter(|u| {
-            !u.kind.is_boundary()
+            scope.is_none_or(|scope| scope.plan.units.contains(&u.id))
+                && !u.kind.is_boundary()
                 && u.kind != UnitKind::Balance
                 && crate::units::simple_logical::SpreadsheetSpec::for_report(&u.spec).is_none()
         }) {
@@ -1094,9 +1207,18 @@ impl Flowsheet {
             if ports.material_outlets.iter().any(Option::is_none) {
                 continue;
             }
-            let inputs: Vec<_> = ports.material_inlets.iter().map(stream).collect();
+            let inputs: Vec<_> = ports
+                .material_inlets
+                .iter()
+                .map(|s| {
+                    s.and_then(|id| scope.and_then(|scope| scope.inherited.get(&id)))
+                        .cloned()
+                        .unwrap_or_else(|| stream(s))
+                })
+                .collect();
             let outputs: Vec<_> = ports.material_outlets.iter().map(stream).collect();
             let unit = report.units.get_mut(&u.id).expect("calculated unit");
+            let package = regions.for_unit(u.id);
             let terms = unit
                 .balance
                 .as_ref()

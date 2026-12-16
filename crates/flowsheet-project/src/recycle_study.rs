@@ -69,7 +69,12 @@ fn supported_tears(project: &Project) -> Result<BTreeSet<StreamId>, String> {
     if project.package.variant == PackageChoice::Amine {
         return Err("Ordered Continuation requires a package with flowsheet equilibrium.".into());
     }
-    let tears = fs.automatic_tears();
+    let blocks = crate::SubflowsheetTree::new(&project.subflowsheets).solve_blocks();
+    let tears = if blocks.is_empty() {
+        fs.automatic_tears()
+    } else {
+        fs.block_tears(&blocks).map_err(|e| e.message)?
+    };
     if tears.is_empty() {
         return Err("Ordered Continuation requires a material recycle.".into());
     }
@@ -121,7 +126,7 @@ pub fn solve_project_with_recycle_seed(
     solved_at_unix_s: u64,
 ) -> Result<(ResultSet, Option<RecycleStudySeed>), SolveFailure> {
     let ids = supported_tears(project).map_err(failure)?;
-    let layout = recycle_study_layout(&project.flowsheet, &ids);
+    let layout = recycle_study_layout(&project.flowsheet, &ids, &project.subflowsheets);
     let package_id = package.fingerprint();
     if let Some(seed) = seed {
         if seed.package != package_id {
@@ -142,8 +147,17 @@ pub fn solve_project_with_recycle_seed(
         progress,
         solved_at_unix_s,
         |calc, _| {
-            let closure = calc.recycle.as_ref()?;
-            if !closure.tear_residuals.keys().eq(ids.iter()) {
+            let solved: BTreeSet<_> = calc
+                .recycle
+                .iter()
+                .flat_map(|r| r.tear_residuals.keys().copied())
+                .chain(
+                    calc.block_recycles
+                        .values()
+                        .flat_map(|r| r.tears.iter().map(|(id, _)| StreamId(*id))),
+                )
+                .collect();
+            if solved != ids {
                 return None;
             }
             let tears = ids

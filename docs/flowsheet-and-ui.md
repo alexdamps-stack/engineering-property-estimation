@@ -91,7 +91,7 @@ Empty streams can pass through thermal units with a warning. A final result requ
 
 ### 2.6 Project file — *implemented*
 
-Project files use JSON with a top-level `format_version`. Projects with nested sub-flowsheets or additional property packages use version 7. Other projects use version 6 with flat sub-flowsheets and version 5 without them. Readers accept versions 1 through 7, including older version-5 files with flat sub-flowsheets. Version 5 stores project reactions and ordered sets for conversion, equilibrium and kinetic reactors. Readers migrate each format-4 reactor with inline chemistry to its own set, named after the reactor tag, and preserve the reaction order. Version 4 added energy connections and A17 units, including reactor specifications and results. Projects declaring versions 1 through 3 cannot contain A17 unit kinds. A project stores the components, default property package and any additional packages, reaction library, units, streams, specifications, canvas layout, and display settings. Results include their engine, model, and data provenance. Results with incompatible provenance are shown as stale until recalculated.
+Project files use JSON with a top-level `format_version`. Projects with nested sub-flowsheets, block solve settings or additional property packages use version 7. Other projects use version 6 with flat sub-flowsheets and version 5 without them. Readers accept versions 1 through 7, including older version-5 files with flat sub-flowsheets. Version 5 stores project reactions and ordered sets for conversion, equilibrium and kinetic reactors. Readers migrate each format-4 reactor with inline chemistry to its own set, named after the reactor tag, and preserve the reaction order. Version 4 added energy connections and A17 units, including reactor specifications and results. Projects declaring versions 1 through 3 cannot contain A17 unit kinds. A project stores the components, default property package and any additional packages, reaction library, units, streams, specifications, canvas layout, and display settings. Results include their engine, model, and data provenance. Results with incompatible provenance are shown as stale until recalculated.
 
 Reading and writing support up to 64 MiB, 10,000 units, and 20,000 streams. New identifiers stay within the range of integers that JSON readers can exchange exactly. Duplicate layout entries and stored compositions that have the wrong number of components are rejected. Both the editor and the project API save through an atomic replacement of the destination file.
 
@@ -422,6 +422,26 @@ the tree. Each unit belongs directly to at most one window. The windows
 share the flowsheet calculation, and the project saves each window's parent
 tag, direct members, minimized state, tag, and name.
 
+#### Block solving
+
+Use **Sub-flowsheet solve settings** in the Flowsheet menu or the window's
+context menu. Turn on **Solve as block** when a group of units has internal
+recycles that should close together before its outlets are used by the rest
+of the flowsheet. Leave the option off to use the enclosing solve sequence.
+
+The parent treats the block as one node when ordering units and selecting
+tears. Whenever the parent reaches the block, the solver holds the current
+inlets fixed and closes the internal tears. If the block contains another
+enabled block, that inner block closes each time it is reached. A loop that
+leaves the block and returns to it is closed by the enclosing scope.
+
+Each block has its own Direct substitution, Wegstein or Broyden method,
+scaled tear tolerance and iteration limit. Its convergence report shows
+the iterations, tear streams, final residuals and residual history from
+the last invocation. Reports are available with the block settings and
+in Messages. A failed inner loop stops the solve and reports the block,
+its tears and the last available residuals.
+
 #### Dialogs and tool windows
 
 Use a modal for revisions and tasks that need a decision before work can
@@ -608,7 +628,7 @@ Sections 3 and 4 describe the current desktop layout and workflow.
 | Splitter in first version | Include one inlet, two outlets and one split fraction, including 0 and 1 | A8; arbitrary port counts are deferred |
 | Additional prototype exchanger | Hot/cold outlet temperature or transferred duty; independent side pressure drops; no terminal crossover | A8; pumps/compressors/expanders require PS and remain unsupported |
 | Separator phase endpoints | Preserve existing phases for unchanged adiabatic conditions; absent outlet has zero flow, no state, and a warning | A8; a single supercritical fluid uses the vapor port by routing convention and retains its actual label |
-| Project file format | Versioned JSON with integer `format_version`, package/component/input/layout selections and result provenance; unknown versions fail; incompatible results load stale | `flowsheet-project` writes version 7 for nested sub-flowsheets or additional property packages. Other projects use version 6 with flat sub-flowsheets and version 5 without them. It reads versions 1–7. Version 2 added recycle results, version 3 added heat-exchanger transferred duty (#152), version 4 added energy connections and A17 units, and version 5 added the reaction library. The A8 example JSON is a calculation report. |
+| Project file format | Versioned JSON with integer `format_version`, package/component/input/layout selections and result provenance; unknown versions fail; incompatible results load stale | `flowsheet-project` writes version 7 for nested sub-flowsheets, block solve settings or additional property packages. Other projects use version 6 with flat sub-flowsheets and version 5 without them. It reads versions 1–7. Version 2 added recycle results, version 3 added heat-exchanger transferred duty (#152), version 4 added energy connections and A17 units, and version 5 added the reaction library. The A8 example JSON is a calculation report. |
 | Result invalidation | Compare full topology/specification snapshot, feed compositions and immutable package identity; a failed solve returns no partially current result | A8 API; A9 adds per-unit input fingerprints (unit, feed composition, package/provenance and all upstream units) so only affected results turn stale, plus background solve and cancel |
 | Default unit set | Process metric display, SI calculations | Existing prototype; A9 |
 | Interface language | English first; German localization deferred | Existing prototype; A9 |

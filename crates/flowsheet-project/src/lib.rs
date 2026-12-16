@@ -102,9 +102,9 @@ pub use package_library::{
     package_is_used,
 };
 pub use project::{
-    DisplayUnitSet, FORMAT_VERSION, FeedFractions, InputIssue, InputTarget, MAX_PROJECT_FILE_BYTES,
-    MAX_STREAMS, MAX_UNITS, OLDEST_READABLE_FORMAT_VERSION, Project, SolveFailure, Subflowsheet,
-    input_issues, solve_project, write_atomically,
+    BlockSolveSettings, DisplayUnitSet, FORMAT_VERSION, FeedFractions, InputIssue, InputTarget,
+    MAX_PROJECT_FILE_BYTES, MAX_STREAMS, MAX_UNITS, OLDEST_READABLE_FORMAT_VERSION, Project,
+    SolveFailure, Subflowsheet, input_issues, solve_project, write_atomically,
 };
 pub use pump_sizing::{PumpSizingBasis, PumpSizingEstimate};
 pub use records::particles::{DryConstituentRecord, ParticlePopulationRecord};

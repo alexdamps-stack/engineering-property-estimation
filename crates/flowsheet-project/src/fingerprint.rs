@@ -113,6 +113,21 @@ impl Fingerprints {
         self
     }
 
+    /// Block boundaries can change the parent tear layout as well as local
+    /// convergence, so enabled blocks participate in every unit fingerprint.
+    pub fn with_solve_blocks(mut self, windows: &[crate::Subflowsheet]) -> Self {
+        if let Some(blocks) = solve_block_fingerprint(windows) {
+            for fingerprint in self.units.values_mut() {
+                *fingerprint = Fnv::new()
+                    .field("solve-blocks")
+                    .number(blocks.0)
+                    .number(fingerprint.0)
+                    .finish();
+            }
+        }
+        self
+    }
+
     /// Computes fingerprints for the given inputs.
     pub fn compute(fs: &Flowsheet, feeds: &FeedFractions, package: &PackageSelection) -> Self {
         Self::compute_prepared(fs, feeds, package.prepare().ok().as_ref())
@@ -309,8 +324,46 @@ pub(crate) fn package_fingerprint(package: &PackageSelection, prov: &Provenance)
 
 /// Dependency identity for a starting guess. Preserve references, operating
 /// modes and unset inputs while allowing the study's scalar edits.
-pub(crate) fn recycle_study_layout(fs: &Flowsheet, tears: &BTreeSet<StreamId>) -> Fingerprint {
+fn solve_block_fingerprint(windows: &[crate::Subflowsheet]) -> Option<Fingerprint> {
+    let active: BTreeMap<_, _> = windows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| Some((w.tag, (i, w.solve_as_block?))))
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    let tree = crate::SubflowsheetTree::new(windows);
+    let mut hash = Fnv::new();
+    hash.field("solve-blocks").number(active.len() as u64);
+    for (tag, (index, settings)) in active {
+        let parent = tree
+            .ancestors(index)
+            .map(|i| &windows[i])
+            .find(|w| w.solve_as_block.is_some());
+        let members: BTreeSet<_> = tree.units(index).collect();
+        hash.number(tag)
+            .number(parent.map_or(0, |w| w.tag))
+            .field(settings.method.label())
+            .number(settings.tolerance.to_bits())
+            .number(settings.maximum_iterations as u64)
+            .number(members.len() as u64);
+        for id in members {
+            hash.number(id.0);
+        }
+    }
+    Some(hash.finish())
+}
+
+pub(crate) fn recycle_study_layout(
+    fs: &Flowsheet,
+    tears: &BTreeSet<StreamId>,
+    windows: &[crate::Subflowsheet],
+) -> Fingerprint {
     let mut h = Fnv::new();
+    if let Some(blocks) = solve_block_fingerprint(windows) {
+        h.field("solve-blocks").number(blocks.0);
+    }
     h.field("ordered-recycle-study-v1").field(
         &serde_json::to_string(&ReactionLibraryRecord::from(fs.reactions()))
             .expect("serializable reaction library"),

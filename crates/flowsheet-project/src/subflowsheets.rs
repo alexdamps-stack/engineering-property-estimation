@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flowsheet_core::{Flowsheet, Stream, UnitId};
+use flowsheet_core::{Flowsheet, SolveBlock, Stream, UnitId};
 
 use crate::{ProjectError, Subflowsheet};
 
@@ -95,6 +95,38 @@ impl<'a> SubflowsheetTree<'a> {
             .flat_map(|i| self.windows[i].units.iter().copied())
     }
 
+    /// The enabled scopes only. A window with block solving off passes its
+    /// descendant blocks through to the nearest enabled ancestor.
+    pub fn solve_blocks(&self) -> Vec<SolveBlock> {
+        fn append(tree: &SubflowsheetTree<'_>, index: usize, blocks: &mut Vec<SolveBlock>) {
+            let window = &tree.windows[index];
+            if let Some(settings) = window.solve_as_block {
+                let mut children = Vec::new();
+                for &child in tree.children(index) {
+                    append(tree, child, &mut children);
+                }
+                blocks.push(SolveBlock {
+                    tag: window.tag,
+                    name: tree.path(index),
+                    units: tree.units(index).collect(),
+                    options: settings.options(),
+                    children,
+                });
+            } else {
+                for &child in tree.children(index) {
+                    append(tree, child, blocks);
+                }
+            }
+        }
+        let mut blocks = Vec::new();
+        for (i, w) in self.windows.iter().enumerate() {
+            if w.parent.is_none() {
+                append(self, i, &mut blocks);
+            }
+        }
+        blocks
+    }
+
     pub fn boundary_streams<'b>(
         &self,
         index: usize,
@@ -128,6 +160,12 @@ pub(crate) fn validate_windows(
     }
     let mut assigned = BTreeSet::new();
     for (i, window) in windows.iter().enumerate() {
+        if let Some(settings) = window.solve_as_block {
+            settings
+                .options()
+                .validate()
+                .map_err(|e| ProjectError::Invalid(format!("{}: {}", window.title(), e.message)))?;
+        }
         if window.parent.is_some() && tree.parent(i).is_none() {
             return Err(ProjectError::Invalid(
                 "A sub-flowsheet refers to a missing parent.".into(),

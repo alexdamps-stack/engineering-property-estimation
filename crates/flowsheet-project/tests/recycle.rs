@@ -382,3 +382,219 @@ fn project_cancellation_and_failed_loop_return_no_new_results() {
         Currency::Stale
     );
 }
+
+fn recycle_window(project: &Project) -> flowsheet_project::Subflowsheet {
+    flowsheet_project::Subflowsheet {
+        units: project
+            .flowsheet
+            .units()
+            .filter(|u| {
+                matches!(
+                    u.kind,
+                    UnitKind::Mixer | UnitKind::Heater | UnitKind::Splitter
+                )
+            })
+            .map(|u| u.id)
+            .collect(),
+        minimized: false,
+        tag: 1,
+        name: Some("Local loop".into()),
+        parent: None,
+        solve_as_block: None,
+    }
+}
+
+fn assert_equivalent(flat: &flowsheet_project::ResultSet, blocked: &flowsheet_project::ResultSet) {
+    let tolerance = flowsheet_core::RecycleOptions::default().tolerance;
+    let close = |a: f64, b: f64| (a - b).abs() <= tolerance * a.abs().max(b.abs()).max(1.0);
+    assert_eq!(flat.streams.len(), blocked.streams.len());
+    for (id, a) in &flat.streams {
+        let b = &blocked.streams[id];
+        assert!(
+            close(a.molar_flow_mol_s, b.molar_flow_mol_s),
+            "{id} molar flow"
+        );
+        assert!(close(a.mass_flow_kg_s, b.mass_flow_kg_s), "{id} mass flow");
+        match (&a.state, &b.state) {
+            (Some(a), Some(b)) => {
+                assert!(close(a.temperature_k, b.temperature_k), "{id} temperature");
+                assert!(close(a.pressure_pa, b.pressure_pa), "{id} pressure");
+                assert!(
+                    a.mole_fractions
+                        .iter()
+                        .zip(&b.mole_fractions)
+                        .all(|(&x, &y)| (x - y).abs() <= tolerance)
+                );
+            }
+            (None, None) => {}
+            _ => panic!("{id} phase state differs"),
+        }
+    }
+}
+
+#[test]
+fn optional_block_solves_the_recycle_examples_and_round_trips() {
+    use flowsheet_project::BlockSolveSettings;
+
+    for mut project in [
+        Project::from_json(include_str!("../../../examples/recycle.flowsheet.json")).unwrap(),
+        recycle_demonstration(CubicVariantChoice::PengRobinson),
+        recycle_demonstration(CubicVariantChoice::PengRobinsonBostonMathias),
+    ] {
+        let flat_fingerprints = project.fingerprints();
+        let flat = solve(&project);
+        project.subflowsheets.push(recycle_window(&project));
+        assert_eq!(project.fingerprints(), flat_fingerprints);
+        assert_eq!(
+            serde_json::to_string(&solve(&project)).unwrap(),
+            serde_json::to_string(&flat).unwrap(),
+        );
+        let saved: serde_json::Value = serde_json::from_str(&project.to_json().unwrap()).unwrap();
+        assert_eq!(saved["format_version"], 6);
+        assert!(saved["subflowsheets"][0].get("solve_as_block").is_none());
+
+        for method in RecycleSolver::ALL {
+            project.subflowsheets[0].solve_as_block = Some(BlockSolveSettings {
+                method,
+                ..BlockSolveSettings::default()
+            });
+            assert_ne!(project.fingerprints(), flat_fingerprints);
+            let block = solve(&project);
+            assert_equivalent(&flat, &block);
+            assert!(block.recycle.is_none());
+            let convergence = &block.block_recycles[&1];
+            assert_eq!(convergence.method, method);
+            assert_eq!(
+                convergence.tears[0].0,
+                flat.recycle.as_ref().unwrap().tears[0].0
+            );
+            assert!(
+                convergence.residual_history.last().unwrap().unwrap()
+                    <= BlockSolveSettings::default().tolerance
+            );
+            assert_eq!(convergence.iterations, convergence.residual_history.len());
+            project.results = Some(block);
+            let json = project.to_json().unwrap();
+            let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(saved["format_version"], 7);
+            let reopened = Project::from_json(&json).unwrap();
+            assert_eq!(reopened.subflowsheets, project.subflowsheets);
+            assert_eq!(reopened.results, project.results);
+            let mut older = saved.clone();
+            older["format_version"] = 6.into();
+            assert!(Project::from_json(&older.to_string()).is_err());
+        }
+    }
+}
+
+#[test]
+fn nested_block_converges_before_the_enclosing_recycle_closes() {
+    use flowsheet_project::{BlockSolveSettings, Subflowsheet};
+
+    let mut project = recycle_demonstration(CubicVariantChoice::PengRobinson);
+    let fs = &mut project.flowsheet;
+    let fresh = fs.streams().find(|s| s.name == "fresh").unwrap().id;
+    let product = fs.streams().find(|s| s.name == "product").unwrap().id;
+    let fresh = fs.disconnect(fresh).unwrap();
+    let product = fs.disconnect(product).unwrap();
+    let mixer = fs.add_unit(UnitKind::Mixer);
+    let splitter = fs.add_unit(UnitKind::Splitter);
+    fs.set_spec(
+        splitter,
+        UnitSpec::Splitter {
+            fraction_to_first: Some(0.25),
+        },
+    );
+    fs.connect(fresh.from, PortRef::new(mixer, 0)).unwrap();
+    fs.connect(PortRef::new(mixer, 2), fresh.to).unwrap();
+    fs.connect(product.from, PortRef::new(splitter, 0)).unwrap();
+    fs.connect(PortRef::new(splitter, 2), product.to).unwrap();
+    let recycle = fs.add_unit(UnitKind::RecycleBlock);
+    fs.connect(PortRef::new(splitter, 1), PortRef::new(recycle, 0))
+        .unwrap();
+    let outer_tear = fs
+        .connect(PortRef::new(recycle, 1), PortRef::new(mixer, 1))
+        .unwrap();
+
+    let flat = solve(&project);
+    let mut inner = recycle_window(&project);
+    inner.units.retain(|id| *id != mixer && *id != splitter);
+    inner.solve_as_block = Some(BlockSolveSettings {
+        method: RecycleSolver::DirectSubstitution,
+        tolerance: 1e-12,
+        ..BlockSolveSettings::default()
+    });
+    project.subflowsheets.push(inner);
+    let blocked = solve(&project);
+    assert_eq!(blocked.recycle.as_ref().unwrap().tears[0].0, outer_tear.0);
+    assert_eq!(blocked.block_recycles[&1].tears.len(), 1);
+    assert_equivalent(&flat, &blocked);
+
+    project.subflowsheets[0].parent = Some(2);
+    project.subflowsheets.push(Subflowsheet {
+        units: vec![mixer, splitter, recycle],
+        minimized: false,
+        tag: 2,
+        name: Some("Enclosing loop".into()),
+        parent: None,
+        solve_as_block: Some(BlockSolveSettings {
+            method: RecycleSolver::Broyden,
+            tolerance: 1e-12,
+            ..BlockSolveSettings::default()
+        }),
+    });
+    let nested = solve(&project);
+    assert!(nested.recycle.is_none());
+    assert_eq!(nested.block_recycles[&2].tears[0].0, outer_tear.0);
+    assert!(nested.block_recycles[&2].iterations > 1);
+    assert!(nested.block_recycles[&1].iterations > 1);
+    assert_equivalent(&flat, &nested);
+
+    let package = project.package.prepare().unwrap();
+    let progress = |_| ControlFlow::Continue(());
+    let (_, seed) = solve_project_with_recycle_seed(&project, &package, None, progress, 1).unwrap();
+    let seed = seed.expect("continuation records both levels of tears");
+    let (warm, _) =
+        solve_project_with_recycle_seed(&project, &package, Some(&seed), progress, 2).unwrap();
+    assert_equivalent(&nested, &warm);
+    assert_eq!(warm.block_recycles[&1].iterations, 1);
+    assert_eq!(warm.block_recycles[&2].iterations, 1);
+
+    // An inner failure returns before the enclosing splitter can calculate.
+    project.subflowsheets[0]
+        .solve_as_block
+        .as_mut()
+        .unwrap()
+        .maximum_iterations = 1;
+    let tear = project
+        .flowsheet
+        .streams()
+        .find(|s| s.name == "recycle")
+        .unwrap()
+        .id;
+    let failure = solve_project(
+        &project,
+        &project.package.prepare().unwrap(),
+        |p| {
+            assert_ne!(p.unit, splitter);
+            ControlFlow::Continue(())
+        },
+        0,
+    )
+    .unwrap_err();
+    assert!(failure.message.contains("Enclosing loop"));
+    assert!(failure.message.contains("Local loop"));
+    assert!(
+        failure
+            .message
+            .contains("did not converge after 1 iterations")
+    );
+    assert!(
+        failure
+            .message
+            .contains(&format!("Last scaled tear residuals: {tear}"))
+    );
+    let context = failure.recycle.unwrap();
+    assert_eq!(context.block, Some(1));
+    assert_eq!(context.tears, [tear]);
+}

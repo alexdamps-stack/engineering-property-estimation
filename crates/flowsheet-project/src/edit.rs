@@ -117,6 +117,7 @@ impl EditInputs {
                 tag: tags[&w.tag],
                 name: w.name.clone(),
                 parent: w.parent.and_then(|tag| tags.get(&tag).copied()),
+                solve_as_block: w.solve_as_block,
             }));
         Ok(units)
     }

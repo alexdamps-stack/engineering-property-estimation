@@ -1614,6 +1614,8 @@ pub struct ResultSet {
     /// Closure evidence for cyclic networks; absent for older or acyclic results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recycle: Option<RecycleResult>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub block_recycles: BTreeMap<u64, flowsheet_core::BlockConvergence>,
     /// Engine, model and data identity that produced the values.
     pub provenance: Provenance,
     /// Completion time, seconds since the Unix epoch (UTC).
@@ -1829,6 +1831,7 @@ impl ResultSet {
                 reduced_start: r.reduced_start,
                 separator_recovery: r.separator_recovery,
             }),
+            block_recycles: calc.block_recycles.clone(),
             provenance,
             solved_at_unix_s,
             order: calc.order.clone(),
@@ -1971,6 +1974,7 @@ impl ResultSet {
             .retain(|&id, result| retain_stream(id, result.fingerprint));
         if self.units.len() + self.streams.len() + self.energy_streams.len() != count {
             self.recycle = None;
+            self.block_recycles.clear();
         }
     }
 
@@ -2013,6 +2017,12 @@ impl ResultSet {
             && (bad(r.max_scaled_residual) || r.tears.iter().any(|(_, v)| bad(*v)))
         {
             return Some("recycle closure result".into());
+        }
+        if self.block_recycles.values().any(|r| {
+            r.tears.iter().any(|(_, v)| bad(*v))
+                || r.residual_history.iter().flatten().copied().any(bad)
+        }) {
+            return Some("block recycle closure result".into());
         }
         for (id, u) in &self.units {
             if bad(u.duty_w)
