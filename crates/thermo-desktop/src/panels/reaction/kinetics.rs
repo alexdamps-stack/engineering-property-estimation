@@ -164,8 +164,69 @@ pub(super) fn unit_label(dimensions: KineticUnits, units: UnitDisplay) -> String
     }
 }
 
+/// Opening a required constant must never supply a rate to the solver.
+fn missing_k0(ui: &mut Ui, id: egui::Id, units: UnitDisplay, name: &str) -> Option<f64> {
+    let draft_id = id.with(name);
+    let Some((mut text, opening)) = ui.data_mut(|d| d.remove_temp::<(String, bool)>(draft_id))
+    else {
+        let button = fields::empty_field(
+            ui,
+            ValueRole::Required,
+            crate::ui_style::NUMBER_WIDTH,
+            "Enter value",
+        )
+        .accessible_name(format!("Enter {name}"));
+        Theme::for_ui(ui).focus_outline(ui, &button, -1.0);
+        if button.clicked() {
+            ui.data_mut(|d| d.insert_temp(draft_id, (String::new(), true)));
+            ui.request_repaint();
+        }
+        return None;
+    };
+    let role = if text.is_empty() {
+        ValueRole::Required
+    } else {
+        ValueRole::Specified
+    };
+    let response = fields::number_edit(
+        ui,
+        role,
+        egui::TextEdit::singleline(&mut text)
+            .id(draft_id.with("input"))
+            .desired_width(crate::ui_style::NUMBER_WIDTH),
+    )
+    .accessible_name(name);
+    if opening {
+        response.request_focus();
+    }
+    let parsed = units.decimal().parse(&text).filter(|&v| v >= 0.0);
+    let error = !text.is_empty() && parsed.is_none();
+    let hint = if error {
+        "Enter a finite, nonnegative number."
+    } else {
+        "Press Enter to accept."
+    };
+    fields::describe(ui, &response, role, Some(hint));
+    ui.label(RichText::new(hint).small());
+    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        return parsed;
+    }
+    if response.has_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.data_mut(|d| d.insert_temp(draft_id, (text, false)));
+    } else {
+        ui.request_repaint();
+    }
+    None
+}
+
 /// Arrhenius parameters as grid rows.
-fn arrhenius_rows(ui: &mut Ui, k: &mut Arrhenius, dimensions: KineticUnits, units: UnitDisplay) {
+fn arrhenius_rows(
+    ui: &mut Ui,
+    k: &mut Arrhenius,
+    dimensions: KineticUnits,
+    units: UnitDisplay,
+    name: &str,
+) {
     let k0 = ui.label("k0").on_hover_text("Pre-exponential factor");
     let symbol = unit_label(dimensions, units);
     ui.horizontal_wrapped(|ui| {
@@ -179,15 +240,7 @@ fn arrhenius_rows(ui: &mut Ui, k: &mut Arrhenius, dimensions: KineticUnits, unit
                 }
             }
             None => {
-                let warning = Theme::for_ui(ui).warning;
-                ui.label(RichText::new("required").italics().color(warning));
-                if ui
-                    .small_button("Enter value")
-                    .accessible_name("Enter k0")
-                    .clicked()
-                {
-                    k.pre_exponential = Some(1.0);
-                }
+                k.pre_exponential = missing_k0(ui, k0.id, units, name);
             }
         }
         ui.label(RichText::new(symbol).weak());
@@ -336,7 +389,7 @@ pub(super) fn show(
             ui.label(RichText::new("Forward").strong());
             ui.end_row();
             let dimensions = power_units(forward, forward_order);
-            arrhenius_rows(ui, &mut forward.constant, dimensions, units);
+            arrhenius_rows(ui, &mut forward.constant, dimensions, units, "forward k0");
             if !from_stoichiometry {
                 entry_rows(
                     ui,
@@ -356,7 +409,7 @@ pub(super) fn show(
                 ui.label(RichText::new("Reverse").strong());
                 ui.end_row();
                 let dimensions = power_units(rev, reverse_order);
-                arrhenius_rows(ui, &mut rev.constant, dimensions, units);
+                arrhenius_rows(ui, &mut rev.constant, dimensions, units, "reverse k0");
                 if !from_stoichiometry {
                     entry_rows(
                         ui,
@@ -379,7 +432,7 @@ pub(super) fn show(
                 .on_hover_text("Each driving and adsorption term is dimensionless after multiplying by the basis powers.");
             ui.end_row();
             let dimensions = KineticUnits::lhhw_kinetic(r.rate_basis, kinetic);
-            arrhenius_rows(ui, kinetic, dimensions, units);
+            arrhenius_rows(ui, kinetic, dimensions, units, "k0");
             ui.label(RichText::new("Driving force").strong());
             ui.end_row();
             lhhw_term(
