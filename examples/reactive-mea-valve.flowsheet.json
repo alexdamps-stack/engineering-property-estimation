@@ -1,0 +1,39 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "Reactive-MEA",
+    "components": ["carbon-dioxide", "nitrogen", "oxygen", "water", "monoethanolamine"],
+    "ph_minimum_temperature_k": 305.0,
+    "ph_maximum_temperature_k": 330.0
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Lean MEA",
+      "spec": {"type": "feed", "temperature_k": 310.15, "pressure_pa": 102300, "molar_flow_mol_s": 45}
+    },
+    {
+      "id": 2,
+      "kind": "valve",
+      "tag": "Lean solvent pressure adjustment",
+      "spec": {"type": "valve", "pressure": {"outlet_pressure_pa": 100000}}
+    },
+    {"id": 3, "kind": "product", "tag": "Lean outlet", "spec": {"type": "product"}}
+  ],
+  "streams": [
+    {"id": 1, "name": "Lean inlet", "from": {"unit": 1, "port": 0}, "to": {"unit": 2, "port": 0}},
+    {"id": 2, "name": "Lean outlet", "from": {"unit": 2, "port": 1}, "to": {"unit": 3, "port": 0}}
+  ],
+  "feeds": [
+    {"unit": 1, "mole_fractions": [0.021950401319961965, 0, 0, 0.8682975920802282, 0.10975200659980983]}
+  ],
+  "layout": [
+    {"unit": 1, "x": 0, "y": 0},
+    {"unit": 2, "x": 290, "y": 0},
+    {"unit": 3, "x": 580, "y": 0}
+  ],
+  "display": {"unit_set": "process_metric"},
+  "results": null
+}

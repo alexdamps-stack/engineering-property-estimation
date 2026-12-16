@@ -147,8 +147,9 @@ liquid and explicitly rejects trials outside its supported loading range.
 Single-liquid states are available for solvent feeds. For two-phase states
 it brackets dissolved apparent CO₂ and closes water and MEA partitioning
 at each trial. The fixed-pressure enthalpy solve uses the same TP state
-and a caller-provided temperature bracket. Packed-column operation and a
-registered flowsheet package remain open.
+and a caller-provided temperature bracket. The [experimental flowsheet
+package](aqueous-amine-status.md#package-work) adds bounded TP and PH with a
+separate liquid pressure potential. Packed-column operation remains open.
 [Mongstad process comparison](aqueous-amine-status.md#first-mea-process-benchmark)
 
 The adapter's native A/B-consistent standards are pure liquid for water
@@ -204,6 +205,6 @@ measurements. The next gate is a licensed, versioned parameterization with
 case-level agreement on activities, reaction constants and phase fugacity
 before comparing Moioli, NMR and independent calorimetry. Reactive TP/PH,
 phase appearance, energy and material closure and project reload remain
-required before package registration. Hosted Windows and Ubuntu Rust CI
+required for broader qualification. Hosted Windows and Ubuntu Rust CI
 and the Julia 1.11.7 Clapeyron standard check must run on this change.
 [Property model requirements](property-model-requirements.md)

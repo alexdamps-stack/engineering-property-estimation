@@ -1,16 +1,26 @@
 use thermo_data::enrtl::mixed::{
     reduced_mea_reaction_terms, reduced_mea_volatility_terms, reduced_mea_water_pdh,
 };
-use thermo_data::{ComponentDatabase, LiquidDatabase, PureLiquid};
+use thermo_data::{
+    ComponentDatabase, LiquidDatabase, PureLiquid, REFERENCE_TEMPERATURE,
+    reactive_mea::MEA_IDEAL_CP,
+};
 use thermo_models::MixedEnrtlModel;
 use thermo_types::{
-    CalculationError, DataMetadata, InputError, MOLAR_GAS_CONSTANT, Pressure, Temperature,
+    COMPOSITION_SUM_TOLERANCE, CalculationError, DataMetadata, InputError, MOLAR_GAS_CONSTANT,
+    Pressure, Temperature,
 };
 
 use super::{
     MeaEquilibriumConstants, MeaLiquidPhase, MeaLiquidStandards, MeaVolatilityStandard,
     ReducedMeaEnrtl,
 };
+
+mod bounded_flash;
+mod dew;
+mod pressure_potential;
+
+use pressure_potential::LiquidPressurePotential;
 
 /// Reduced, unqualified liquid equilibrium and caloric screen for loaded MEA.
 /// The calculator returns fugacity rather than vapor composition or pressure.
@@ -52,10 +62,12 @@ impl MeaCaptureStage {
             }
         }
         let t = self.temperature.value();
-        let datum = 298.15_f64;
-        let mea_h = 9.311 * (t - datum) + 0.3009 / 2.0 * (t.powi(2) - datum.powi(2))
-            - 0.0001818 / 3.0 * (t.powi(3) - datum.powi(3))
-            + 4.656e-8 / 4.0 * (t.powi(4) - datum.powi(4));
+        let datum = REFERENCE_TEMPERATURE;
+        let [a, b, c, d] = MEA_IDEAL_CP;
+        let mea_h = a * (t - datum)
+            + b / 2.0 * (t.powi(2) - datum.powi(2))
+            + c / 3.0 * (t.powi(3) - datum.powi(3))
+            + d / 4.0 * (t.powi(4) - datum.powi(4));
         Ok(h + (self.vapor_moles[1] + self.liquid_moles[1]) * mea_h)
     }
 }
@@ -75,13 +87,25 @@ impl MeaCaptureScreen {
         temperature: Temperature,
         pressure: Pressure,
     ) -> Result<MeaLiquidPhase, CalculationError> {
+        self.liquid_with_standard(feed_moles, temperature, pressure, true)
+    }
+
+    fn liquid_with_standard(
+        &self,
+        feed_moles: [f64; 3],
+        temperature: Temperature,
+        pressure: Pressure,
+        pilot_poynting: bool,
+    ) -> Result<MeaLiquidPhase, CalculationError> {
         let water = self.water.vapor_pressure(temperature)?;
         let [mea, mut co2] = reduced_mea_volatility_terms(temperature);
         let t = temperature.value();
-        let multiplier = 34.0e-6 / (MOLAR_GAS_CONSTANT * t);
-        let pressure_shift = pressure.value() - water.pressure;
-        co2[0] += multiplier * pressure_shift;
-        co2[1] -= multiplier * (water.pressure * water.d_ln_pressure_dt + pressure_shift / t);
+        if pilot_poynting {
+            let multiplier = 34.0e-6 / (MOLAR_GAS_CONSTANT * t);
+            let pressure_shift = pressure.value() - water.pressure;
+            co2[0] += multiplier * pressure_shift;
+            co2[1] -= multiplier * (water.pressure * water.d_ln_pressure_dt + pressure_shift / t);
+        }
         let reactions = reduced_mea_reaction_terms(temperature);
         let standards = MeaLiquidStandards {
             equilibrium: MeaEquilibriumConstants {
@@ -105,10 +129,108 @@ impl MeaCaptureScreen {
             volatility_data: DataMetadata {
                 identifier: "reduced-mea-molecular-transfer".into(),
                 version: "1.0.0".into(),
-                source: "Embedded water saturation, Wanderley et al. (2021) Table A1 MEA, Carroll CO₂ Henry with DWSIM guide Poynting correction".into(),
+                    source: if pilot_poynting {
+                        "Embedded water saturation, Wanderley et al. (2021) Table A1 MEA, Carroll CO₂ Henry with DWSIM guide Poynting correction"
+                    } else {
+                        "Embedded water saturation, Wanderley et al. (2021) Table A1 MEA, and Carroll CO₂ Henry on the base pressure standard"
+                    }.into(),
             },
         };
         ReducedMeaEnrtl::new(&self.model)?.liquid_phase(feed_moles, &standards)
+    }
+
+    pub const LIQUID_TEMPERATURE_RANGE_K: [f64; 2] = [303.15, 403.15];
+    pub const LIQUID_PRESSURE_RANGE_PA: [f64; 2] = [7_000.0, 210_000.0];
+    pub const UNLOADED_MEA_MASS_FRACTION: [f64; 2] = [0.20, 0.40];
+    pub const LIQUID_CO2_LOADING: [f64; 2] = [0.0, 0.60];
+    pub const MEA_MOLAR_MASS_KG_MOL: f64 = 0.061_083;
+    const WATER_MOLAR_MASS_KG_MOL: f64 = 0.018_015_28;
+
+    /// Apparent water/MEA/CO₂ liquid on the bounded flowsheet pressure potential.
+    /// The returned volume is in m³ per apparent mole.
+    pub fn bounded_liquid_phase(
+        &self,
+        amounts: [f64; 3],
+        temperature: Temperature,
+        pressure: Pressure,
+    ) -> Result<(MeaLiquidPhase, f64), CalculationError> {
+        Self::validate_bounded_liquid(amounts)?;
+        self.liquid_at_pressure_potential(amounts, temperature, pressure)
+    }
+
+    pub fn validate_bounded_liquid(amounts: [f64; 3]) -> Result<(), CalculationError> {
+        if amounts.iter().any(|n| !n.is_finite()) {
+            return Err(InputError::NonFinite("Reactive MEA liquid amount").into());
+        }
+        if amounts.iter().any(|&n| n < 0.0) {
+            return Err(InputError::Negative("Reactive MEA liquid amount").into());
+        }
+        let [water, mea, carbon] = amounts;
+        let water_mass = water * Self::WATER_MOLAR_MASS_KG_MOL;
+        let mea_mass = mea * Self::MEA_MOLAR_MASS_KG_MOL;
+        let mass_fraction = mea_mass / (water_mass + mea_mass);
+        let [lo, hi] = Self::UNLOADED_MEA_MASS_FRACTION;
+        let max_loading = Self::LIQUID_CO2_LOADING[1];
+        if !(lo - 1e-12..=hi + 1e-12).contains(&mass_fraction)
+            || !(0.0..=max_loading + 1e-12).contains(&(carbon / mea))
+        {
+            return Err(CalculationError::OutsideValidityDomain(format!(
+                "Reactive MEA liquid requires {:.0}–{:.0} wt% unloaded MEA and 0–{max_loading:.2} mol CO₂/mol MEA. Trial liquid: {:.3} wt%, {:.5} mol/mol",
+                100.0 * lo,
+                100.0 * hi,
+                100.0 * mass_fraction,
+                carbon / mea,
+            )));
+        }
+        Ok(())
+    }
+
+    fn liquid_at_pressure_potential(
+        &self,
+        amounts: [f64; 3],
+        temperature: Temperature,
+        pressure: Pressure,
+    ) -> Result<(MeaLiquidPhase, f64), CalculationError> {
+        let mut liquid = self.liquid_with_standard(amounts, temperature, pressure, false)?;
+        let water = self.water.vapor_pressure(temperature)?;
+        let t = temperature.value();
+        let potential = LiquidPressurePotential::new(temperature, amounts);
+        let delta_p = pressure.value() - water.pressure;
+        let dp_sat_dt = water.pressure * water.d_ln_pressure_dt;
+        for (fugacity, partial_volume) in liquid
+            .ln_fugacity_pa
+            .iter_mut()
+            .zip(potential.partial_molar_volume)
+        {
+            if let Some(ln_f) = fugacity {
+                *ln_f += delta_p * partial_volume / (MOLAR_GAS_CONSTANT * t);
+            }
+        }
+        let gibbs = delta_p * potential.volume;
+        liquid.gibbs_departure_j_mol_apparent += gibbs;
+        liquid.enthalpy_departure_j_mol_apparent +=
+            gibbs - t * (delta_p * potential.d_volume_dt - dp_sat_dt * potential.volume);
+        Ok((liquid, potential.volume))
+    }
+
+    pub fn water_saturation_pressure(
+        &self,
+        temperature: Temperature,
+    ) -> Result<f64, CalculationError> {
+        Ok(self.water.vapor_pressure(temperature)?.pressure)
+    }
+
+    fn validate_bounded_feed(feed: [f64; 5]) -> Result<(), CalculationError> {
+        if feed.iter().any(|n| !n.is_finite()) {
+            return Err(InputError::NonFinite("Reactive MEA apparent mole fraction").into());
+        }
+        if feed.iter().any(|&n| n < 0.0) {
+            return Err(InputError::Negative("Reactive MEA apparent mole fraction").into());
+        }
+        if (feed.iter().sum::<f64>() - 1.0).abs() > COMPOSITION_SUM_TOLERANCE {
+            return Err(InputError::NotNormalized.into());
+        }
+        Ok(())
     }
 
     /// Bounded water-rich TP stage. N₂ and O₂ are insoluble, and the vapor

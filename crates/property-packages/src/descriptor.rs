@@ -10,8 +10,8 @@ use crate::reactive_analysis::ReactiveModel;
 
 use crate::{
     AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage,
-    KclBrinePackage, NrtlPackage, PackageBuildError, PackageChoice, RefrigerantPackage,
-    available_components,
+    KclBrinePackage, NrtlPackage, PackageBuildError, PackageChoice, ReactiveMeaPackage,
+    RefrigerantPackage, available_components,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,6 +465,38 @@ impl PackageChoice {
                 analysis_only: None,
                 legacy_label: None,
             },
+            Self::ReactiveMea => &PackageDescriptor {
+                display_name: "Aqueous MEA capture",
+                short_code: "Reactive-MEA",
+                family: Electrolyte,
+                maturity: Experimental,
+                capabilities: PackageCapabilities {
+                    ps: false,
+                    transport: false,
+                    speciation: true,
+                    ..FLASH
+                },
+                envelope: PackageEnvelope {
+                    temperature_k: ReactiveMeaPackage::TEMPERATURE_RANGE_K,
+                    pressure_pa: Some(ReactiveMeaPackage::PRESSURE_RANGE_PA),
+                },
+                roster_rule: RosterRule::Exact(&ReactiveMeaPackage::COMPONENTS),
+                roster_message: ReactiveMeaPackage::ROSTER_REQUIREMENT,
+                limitations: "Reactive liquid is limited to 303.15–403.15 K. Nitrogen and oxygen are insoluble. The reduced chemistry does not calculate pH.",
+                embedded_data: "Reduced six-species eNRTL, molecular volatility and liquid volume correlations",
+                interactions: InteractionData::Embedded,
+                reference_details: Some(ReactiveMeaPackage::caloric_reference),
+                component_roles: Some(ComponentRoles {
+                    entries: MEA_ROLES.entries,
+                    default: Some(Solute),
+                }),
+                solvent_envelope: Some(SolventEnvelope {
+                    unloaded_amine_wt_percent: Some(ReactiveMeaPackage::UNLOADED_MEA_WT_PERCENT),
+                    loading: ReactiveMeaPackage::LIQUID_CO2_LOADING,
+                }),
+                analysis_only: None,
+                legacy_label: None,
+            },
             Self::Amine => &PackageDescriptor {
                 display_name: "MEA CO₂ pressure screen",
                 short_code: "Amine",
@@ -546,6 +578,7 @@ mod tests {
                 PackageChoice::NrtlIdealGas => Some(ACTIVITY_PRESSURE_RANGE_PA),
                 PackageChoice::AqueousHenryIdealGas => Some(HENRY_PRESSURE_RANGE_PA),
                 PackageChoice::KclBrine => Some(KclBrinePackage::PRESSURE_RANGE_PA),
+                PackageChoice::ReactiveMea => Some(ReactiveMeaPackage::PRESSURE_RANGE_PA),
                 PackageChoice::Amine | PackageChoice::Refrigerant => None,
             };
             if let Some(limit) = pressure_limit {

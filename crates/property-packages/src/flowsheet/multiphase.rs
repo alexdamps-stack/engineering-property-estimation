@@ -96,6 +96,7 @@ fn cubic_phase(
     p: MultiphasePhase<thermo_models::HomogeneousState>,
 ) -> Result<EquilibriumPhase, CalculationError> {
     Ok(EquilibriumPhase {
+        speciation: None,
         phase: p.phase,
         phase_fraction: p.phase_fraction,
         composition: p.composition,

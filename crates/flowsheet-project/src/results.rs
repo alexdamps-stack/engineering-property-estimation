@@ -19,7 +19,7 @@ use flowsheet_core::{
     BatchPeakSource, BatchSizingResult, Calculation, Flowsheet, MaterialStream, PortRef, StreamId,
     UnitId, UnitSpec,
 };
-use property_packages::FlowsheetPackage;
+use property_packages::{FlowsheetPackage, LiquidSpeciation};
 use serde::{Deserialize, Serialize};
 use thermo_types::{DiagnosticSeverity, Phase, ValidityStatus};
 
@@ -49,6 +49,9 @@ pub struct PhaseResult {
     pub fraction: f64,
     /// Phase mole fractions in package component order.
     pub mole_fractions: Vec<f64>,
+    /// True species and loading, for packages with reactive liquid equilibrium.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speciation: Option<LiquidSpeciation>,
     /// Mass density, kg/m³.
     pub density_kg_m3: f64,
     /// Compressibility factor.
@@ -2375,6 +2378,7 @@ fn stream_result(s: &MaterialStream, fingerprint: Fingerprint) -> StreamResult {
                     label: label(p.phase).into(),
                     fraction: p.phase_fraction,
                     mole_fractions: p.composition.clone(),
+                    speciation: p.speciation.clone(),
                     density_kg_m3: p.state.mass_density,
                     compressibility: p.state.compressibility,
                     enthalpy_j_mol: p.state.enthalpy,

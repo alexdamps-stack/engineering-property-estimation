@@ -37,6 +37,7 @@ pub use terminal::{
     TerminalIdealGasReference,
 };
 pub mod mea_pressure_screen;
+pub mod reactive_mea;
 pub use local_catalog::{
     CatalogConcentrationBasis, CatalogEquilibrium, CatalogKinetics, CatalogRateBasis,
     CatalogRateTerm, CatalogReactingPhase, CatalogReaction, LocalCatalog, LocalCatalogHealth,

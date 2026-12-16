@@ -113,6 +113,7 @@ fn supports_transport(package: &dyn FlowsheetPackage) -> bool {
     // and roster data independently of whether a particular flash converges.
     let count = package.component_ids().len();
     let phase = EquilibriumPhase {
+        speciation: None,
         phase: Phase::Vapor,
         phase_fraction: 1.0,
         composition: vec![1.0 / count as f64; count],

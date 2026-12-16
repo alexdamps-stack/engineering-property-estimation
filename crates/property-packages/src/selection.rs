@@ -17,7 +17,7 @@ use thermo_types::{ComponentId, Composition, CompositionBasis, DataMetadata, Nor
 
 use crate::{
     AminePackage, CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage,
-    KclBrinePackage, NrtlPackage, RefrigerantPackage,
+    KclBrinePackage, NrtlPackage, ReactiveMeaPackage, RefrigerantPackage,
 };
 
 /// Property model available to the Engineering Tools applications.
@@ -44,12 +44,14 @@ pub enum PackageChoice {
     /// Experimental aqueous MEA equilibrium CO₂ partial-pressure estimate.
     #[serde(rename = "Amine")]
     Amine,
+    #[serde(rename = "Reactive-MEA")]
+    ReactiveMea,
     #[serde(rename = "Pure-Refrigerant")]
     Refrigerant,
 }
 
 impl PackageChoice {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::PengRobinsonBostonMathias,
         Self::PengRobinson,
         Self::SoaveRedlichKwong,
@@ -59,6 +61,7 @@ impl PackageChoice {
         Self::AqueousHenryIdealGas,
         Self::KclBrine,
         Self::Amine,
+        Self::ReactiveMea,
         Self::Refrigerant,
     ];
 
@@ -77,6 +80,7 @@ impl PackageChoice {
             Self::AqueousHenryIdealGas => HENRY_TEMPERATURE_RANGE_K,
             Self::KclBrine => KclBrinePackage::TEMPERATURE_RANGE_K,
             Self::Amine => AminePackage::TEMPERATURE_RANGE_K,
+            Self::ReactiveMea => ReactiveMeaPackage::TEMPERATURE_RANGE_K,
             Self::Refrigerant => RefrigerantPackage::TEMPERATURE_RANGE_K,
             _ => CUBIC_TEMPERATURE_RANGE_K,
         }
@@ -93,6 +97,7 @@ impl PackageChoice {
             | Self::AqueousHenryIdealGas
             | Self::KclBrine
             | Self::Refrigerant
+            | Self::ReactiveMea
             | Self::Amine => None,
         }
     }
@@ -260,6 +265,22 @@ impl PackageInput<'_> {
                     "{} uses embedded interactions. Clear the cubic matrix and source.",
                     self.variant.label()
                 )));
+            }
+            if self.variant == PackageChoice::ReactiveMea {
+                let mea = ReactiveMeaPackage::new(self.components.to_vec(), [lo, hi])
+                    .map_err(|e| package(&e))?;
+                let model = ReactiveMeaPackage::model_metadata();
+                let data = ReactiveMeaPackage::data_metadata();
+                return Ok((
+                    Arc::new(mea),
+                    PackageMetadata {
+                        model: model.identifier,
+                        model_version: model.implementation_version,
+                        data: data.identifier,
+                        data_version: data.version,
+                        caloric_reference: Some(ReactiveMeaPackage::REFERENCE.into()),
+                    },
+                ));
             }
             if self.variant == PackageChoice::Refrigerant {
                 let model =

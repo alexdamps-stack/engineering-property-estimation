@@ -1162,6 +1162,7 @@ fn product(
         Some(pair) => pair
             .into_iter()
             .map(|(phase_fraction, composition, state)| EquilibriumPhase {
+                speciation: None,
                 phase: Phase::Liquid,
                 phase_fraction,
                 composition,
@@ -1169,6 +1170,7 @@ fn product(
             })
             .collect(),
         None => vec![EquilibriumPhase {
+            speciation: None,
             phase: Phase::Liquid,
             phase_fraction: 1.0,
             composition: composition.clone(),

@@ -156,6 +156,7 @@ impl KclBrinePackage {
             pressure_pa,
             mole_fractions: fractions.to_vec(),
             phases: vec![EquilibriumPhase {
+                speciation: None,
                 phase: Phase::Liquid,
                 phase_fraction: 1.0,
                 composition: fractions.to_vec(),

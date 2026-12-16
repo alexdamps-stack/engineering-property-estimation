@@ -83,6 +83,13 @@ unavailable for this package. [Amine scope and verification](mea-pressure-estima
 [KCl-Brine](kcl-brine-status.md) supplies TP and PH on a bounded binary
 liquid branch and a separate solid–liquid solubility operation.
 
+[Reactive-MEA](aqueous-amine-status.md#package-work) supplies bounded TP and
+PH with a speciated liquid and ideal vapor. Stream material balances use the
+apparent roster. Liquid phase results carry the true species amounts, native
+log activities and loading on an apparent liquid basis. The package supports
+homogeneous liquid and vapor fugacities within their respective bounds. PS,
+saturation, finite K-values for insoluble gases and transport are unavailable.
+
 ### 2.2 Returned states
 
 `EquilibriumState` and each `EquilibriumPhase` must carry:

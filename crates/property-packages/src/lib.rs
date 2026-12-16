@@ -15,6 +15,8 @@ pub mod utility_air;
 pub use eos_cg::EosCgPackage;
 mod kcl_brine;
 pub use kcl_brine::KclBrinePackage;
+mod reactive_mea;
+pub use reactive_mea::ReactiveMeaPackage;
 mod flowsheet;
 pub use flowsheet::{
     FlowsheetPackage, GergPackage, MultiphaseEquilibrium, NrtlPackage, PhaseRole, StreamCutterModel,
@@ -120,6 +122,7 @@ impl From<HomogeneousState> for PhaseProperties {
 #[derive(Debug, Clone)]
 pub struct EquilibriumPhase {
     pub phase: Phase,
+    pub speciation: Option<LiquidSpeciation>,
     pub phase_fraction: f64,
     pub composition: Vec<f64>,
     pub state: PhaseProperties,
@@ -129,11 +132,31 @@ impl From<FlashPhase> for EquilibriumPhase {
     fn from(p: FlashPhase) -> Self {
         Self {
             phase: p.phase,
+            speciation: None,
             phase_fraction: p.phase_fraction,
             composition: p.composition,
             state: p.state.into(),
         }
     }
+}
+
+/// True species in an equilibrium liquid. The apparent composition remains the
+/// basis for stream flow and material balances.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LiquidSpeciation {
+    pub species: Vec<LiquidSpecies>,
+    /// Moles of apparent dissolved CO₂ per mole of apparent MEA.
+    pub co2_loading_mol_per_mol_mea: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LiquidSpecies {
+    pub id: String,
+    /// Moles of true species per mole of apparent liquid.
+    pub mol_per_mol_apparent_liquid: f64,
+    /// Natural log activity on the model's native standard state. Absent for
+    /// species with zero inventory.
+    pub ln_activity: Option<f64>,
 }
 
 /// Equilibrium state in package component order. Phase states retain model,

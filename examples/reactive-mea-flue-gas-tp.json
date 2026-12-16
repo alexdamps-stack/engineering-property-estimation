@@ -1,0 +1,9 @@
+{
+  "id": "reactive-mea-solvent-and-wet-flue-gas",
+  "model": "Reactive-MEA",
+  "calculation": "tp-flash",
+  "components": ["water", "monoethanolamine", "carbon-dioxide", "nitrogen", "oxygen"],
+  "mole_fractions": [0.38910505836575876, 0.048638132295719845, 0.03696498054474708, 0.4377431906614786, 0.08754863813229573],
+  "temperature_K": 310.15,
+  "pressure_Pa": 102300
+}

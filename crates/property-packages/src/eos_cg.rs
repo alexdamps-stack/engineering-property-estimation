@@ -103,6 +103,7 @@ impl EosCgPackage {
             pressure_pa: p,
             mole_fractions: fractions.to_vec(),
             phases: vec![EquilibriumPhase {
+                speciation: None,
                 phase: Phase::Vapor,
                 phase_fraction: 1.0,
                 composition: fractions.to_vec(),
