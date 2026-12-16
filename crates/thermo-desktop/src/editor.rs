@@ -650,6 +650,7 @@ impl Editor {
                         inputs.layout.remove(&id);
                         inputs.module_layout.remove(&id);
                         inputs.feeds.remove(&id);
+                        inputs.control_valve_sizing.remove(&id);
                     }
                     Selection::Stream(id) => {
                         inputs.flowsheet.disconnect(id);

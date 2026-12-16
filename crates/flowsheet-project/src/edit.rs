@@ -19,6 +19,7 @@ pub struct EditInputs {
     pub package_library: crate::ProjectPackageLibrary,
     pub recycle_solver: RecycleSolver,
     pub feeds: FeedFractions,
+    pub control_valve_sizing: BTreeMap<UnitId, crate::ControlValveSizingBasis>,
     pub layout: BTreeMap<UnitId, [f32; 2]>,
     pub subflowsheets: Vec<crate::Subflowsheet>,
     pub module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
@@ -29,6 +30,7 @@ pub struct EditInputs {
 #[derive(Clone)]
 pub struct ProjectClipboard {
     graph: UnitClipboard,
+    control_valve_sizing: BTreeMap<UnitId, crate::ControlValveSizingBasis>,
     feeds: BTreeMap<UnitId, (Vec<String>, Vec<f64>)>,
     layout: BTreeMap<UnitId, [f32; 2]>,
     subflowsheets: Vec<crate::Subflowsheet>,
@@ -85,6 +87,10 @@ impl EditInputs {
             .collect();
         Some(ProjectClipboard {
             graph,
+            control_valve_sizing: units
+                .iter()
+                .filter_map(|id| Some((*id, self.control_valve_sizing.get(id)?.clone())))
+                .collect(),
             feeds,
             layout,
             subflowsheets: windows
@@ -104,6 +110,9 @@ impl EditInputs {
         for (&old, &new) in &units {
             let [x, y] = clipboard.layout[&old];
             self.layout.insert(new, [x + offset[0], y + offset[1]]);
+            if let Some(basis) = clipboard.control_valve_sizing.get(&old) {
+                self.control_valve_sizing.insert(new, basis.clone());
+            }
             if let Some(module_layout) = clipboard.module_layout.get(&old) {
                 self.module_layout.insert(new, module_layout.clone());
             }
@@ -229,6 +238,7 @@ mod tests {
             layout: BTreeMap::new(),
             subflowsheets: Vec::new(),
             module_layout: BTreeMap::new(),
+            control_valve_sizing: BTreeMap::new(),
             utilities: UtilityCatalog::default(),
             inventory_control: None,
         };

@@ -86,6 +86,7 @@ impl SubflowsheetTemplate {
             layout: BTreeMap::new(),
             subflowsheets: Vec::new(),
             module_layout: BTreeMap::new(),
+            control_valve_sizing: BTreeMap::new(),
             utilities: Default::default(),
             inventory_control: None,
         };
@@ -125,6 +126,7 @@ impl SubflowsheetTemplate {
         project.layout = detached.layout;
         project.subflowsheets = detached.subflowsheets;
         project.module_layout = detached.module_layout;
+        project.control_valve_sizing = detached.control_valve_sizing;
         // Validate the portable representation, including only the referenced packages.
         Self::from_file(Self(project).to_file()?)
     }
@@ -367,6 +369,7 @@ impl SubflowsheetTemplate {
             layout: source.layout.clone(),
             subflowsheets: source.subflowsheets.clone(),
             module_layout: source.module_layout.clone(),
+            control_valve_sizing: source.control_valve_sizing.clone(),
             utilities: Default::default(),
             inventory_control: None,
         };
@@ -682,6 +685,7 @@ mod tests {
             layout: BTreeMap::new(),
             subflowsheets: Vec::new(),
             module_layout: BTreeMap::new(),
+            control_valve_sizing: BTreeMap::new(),
             utilities: Default::default(),
             inventory_control: None,
         }

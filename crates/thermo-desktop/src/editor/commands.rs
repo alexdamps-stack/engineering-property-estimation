@@ -104,6 +104,7 @@ impl Editor {
                 .collect(),
             subflowsheets: self.subflowsheets.clone(),
             module_layout: self.module_layout.clone(),
+            control_valve_sizing: self.control_valve_sizing.clone(),
             utilities: self.utilities.clone(),
             inventory_control: self.inventory_control,
         }
@@ -155,6 +156,7 @@ impl Editor {
         self.utilities = inputs.utilities;
         self.subflowsheets = inputs.subflowsheets;
         self.module_layout = inputs.module_layout;
+        self.control_valve_sizing = inputs.control_valve_sizing;
         self.inventory_control = inputs.inventory_control;
         if from_history {
             self.inventory_control_session = Default::default();
@@ -542,4 +544,103 @@ impl Editor {
             }
         }
     }
+}
+
+#[test]
+fn valve_basis_follows_clipboard_history_and_template_ids() {
+    use flowsheet_core::{PortRef, PressureSpec, UnitKind, UnitSpec};
+    use flowsheet_project::{
+        ControlValveSizingBasis, PackageChoice, PackageSelection, Project, solve_project,
+    };
+    let mut project = Project::new(PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["propane".into()],
+        "Pure component test",
+    ));
+    let fs = &mut project.flowsheet;
+    let feed = fs.add_unit(UnitKind::Feed);
+    let valve = fs.add_unit(UnitKind::Valve);
+    let product = fs.add_unit(UnitKind::Product);
+    fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(280.0),
+            pressure_pa: Some(1e6),
+            molar_flow_mol_s: Some(50.0),
+        },
+    );
+    fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(9e5)),
+        },
+    );
+    fs.connect(PortRef::new(feed, 0), PortRef::new(valve, 0))
+        .unwrap();
+    fs.connect(PortRef::new(valve, 1), PortRef::new(product, 0))
+        .unwrap();
+    project.feeds.insert(feed, vec![1.0]);
+    let basis = ControlValveSizingBasis {
+        reference: "Synthetic factors".into(),
+        liquid_pressure_recovery_factor: 0.8,
+        incipient_cavitation_ratio: 0.5,
+        flow_margin_fraction: 0.2,
+        pressure_margin_pa: 1e4,
+    };
+    project.control_valve_sizing.insert(valve, basis.clone());
+    let estimate = |p: &Project, id| {
+        solve_project(
+            p,
+            &p.package.prepare().unwrap(),
+            |_| std::ops::ControlFlow::Continue(()),
+            0,
+        )
+        .unwrap()
+        .units[&id]
+            .control_valve_sizing
+            .clone()
+            .unwrap()
+            .outcome
+            .unwrap()
+    };
+    let expected = estimate(&project, valve);
+    let mut ed = Editor::default();
+    ed.load_project(project);
+    ed.selection = Some(Selection::Unit(valve));
+    let duplicate = ed.duplicate().unwrap();
+    assert_ne!(duplicate, valve);
+    assert_eq!(ed.control_valve_sizing[&duplicate], basis);
+    ed.delete_selection();
+    assert!(!ed.control_valve_sizing.contains_key(&duplicate));
+    assert!(ed.undo());
+    assert_eq!(ed.control_valve_sizing[&duplicate], basis);
+    assert!(ed.undo());
+    ed.select_all();
+    ed.create_window();
+    let template =
+        SubflowsheetTemplate::capture(&ed.edit_inputs(), ed.subflowsheets[0].tag).unwrap();
+    let template = SubflowsheetTemplate::from_json(&template.to_json().unwrap()).unwrap();
+    let mut inputs = ed.edit_inputs();
+    template.insert(&mut inputs, [200.0, 0.0]).unwrap();
+    assert_eq!(inputs.control_valve_sizing.len(), 2);
+    for u in inputs
+        .flowsheet
+        .units()
+        .filter(|u| u.kind == UnitKind::Valve)
+    {
+        assert_eq!(inputs.control_valve_sizing[&u.id], basis);
+    }
+    ed.cut().unwrap();
+    assert!(ed.control_valve_sizing.is_empty());
+    ed.paste().unwrap();
+    let reopened = Project::from_json(&ed.to_project().unwrap().to_json().unwrap()).unwrap();
+    let pasted = reopened
+        .flowsheet
+        .units()
+        .find(|u| u.kind == UnitKind::Valve)
+        .unwrap()
+        .id;
+    assert_ne!(pasted, valve);
+    assert_eq!(reopened.control_valve_sizing[&pasted], basis);
+    assert_eq!(estimate(&reopened, pasted), expected);
 }
