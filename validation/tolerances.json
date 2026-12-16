@@ -708,6 +708,18 @@
       "rationale": "Preserves the comparison budgets in the independent Clapeyron stream-cutter fixture for destination-package temperature, enthalpy and vapor fraction."
     },
     {
+      "fixture": "validation/fixtures/stream-cutter-pairs-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "composition": [2e-08, 0.0],
+        "h": [2e-05, 0.0],
+        "temperature": [2e-06, 0.0],
+        "fraction": [2e-08, 0.0]
+      },
+      "domain": "21 independent Clapeyron TP-to-PH transfers across PR, PR-BM, SRK and NRTL-IG boundaries, covering vapor, liquid and VLE, pure propane, binary and ternary mixtures, reordered rosters and zero-flow component omissions; docs/stream-cutter.md",
+      "rationale": "Uses the original stream-cutter temperature, enthalpy and phase-fraction budgets, with a matching absolute mole-fraction comparison for independently calculated phase compositions."
+    },
+    {
       "fixture": "validation/fixtures/petroleum-decant-v1.json",
       "budget_key": null,
       "budget_source": "crates/flowsheet-project/tests/multiphase_separator.rs::petroleum_decant_pr_reference_checks_cold_split_disappearance_and_duty",
