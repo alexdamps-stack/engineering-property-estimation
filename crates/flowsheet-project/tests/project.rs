@@ -506,6 +506,7 @@ fn subflowsheets_write_version_6_and_legacy_windows_get_tags_in_order() {
             tag: 9,
             name: Some("Separation".into()),
             parent: None,
+            solve_as_block: None,
         },
         flowsheet_project::Subflowsheet {
             units: units[..3].to_vec(),
@@ -513,6 +514,7 @@ fn subflowsheets_write_version_6_and_legacy_windows_get_tags_in_order() {
             tag: 3,
             name: None,
             parent: None,
+            solve_as_block: None,
         },
     ];
     let saved = project.to_json().unwrap();
@@ -556,6 +558,7 @@ fn nested_subflowsheets_round_trip_and_validate_the_tree() {
             tag: 3,
             name: None,
             parent: Some(1),
+            solve_as_block: None,
         },
         Subflowsheet {
             units: vec![units[2]],
@@ -563,6 +566,7 @@ fn nested_subflowsheets_round_trip_and_validate_the_tree() {
             tag: 1,
             name: None,
             parent: None,
+            solve_as_block: None,
         },
     ];
 
@@ -610,6 +614,7 @@ fn nested_subflowsheets_round_trip_and_validate_the_tree() {
             tag,
             name: None,
             parent: None,
+            solve_as_block: None,
         });
         assert_eq!(project.to_json().is_ok(), depth < MAX_SUBFLOWSHEET_DEPTH);
     }

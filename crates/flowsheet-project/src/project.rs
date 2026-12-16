@@ -8,9 +8,9 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::heat_transport::size_heat_exchanger;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    Calculation, DefaultSpecField, FeedCompositions, Flowsheet, MAX_IDENTIFIER, PortRef,
-    ReactionLibrary, RecycleOptions, RecycleSolver, SolveProgress, Stream, StreamId, Unit, UnitId,
-    UnitKind, UnitSpec, UtilityService,
+    BlockSolveOptions, Calculation, DefaultSpecField, FeedCompositions, Flowsheet, MAX_IDENTIFIER,
+    PortRef, ReactionLibrary, RecycleOptions, RecycleSolver, SolveProgress, Stream, StreamId, Unit,
+    UnitId, UnitKind, UnitSpec, UtilityService,
 };
 use serde::{Deserialize, Serialize};
 use thermo_types::{
@@ -26,8 +26,8 @@ use crate::{
 
 /// Latest project file format version supported by this program.
 ///
-/// Version 7 adds nested sub-flowsheet windows and explicit property package
-/// libraries. Other projects write version 6 with flat windows and version 5
+/// Version 7 adds nested sub-flowsheet windows, block solve settings and
+/// explicit property package libraries. Other projects write version 6 with flat windows and version 5
 /// without windows. Older version 5 files can also contain flat windows.
 ///
 /// Version 5 moves reactor chemistry into a project reaction library. Optional
@@ -189,10 +189,42 @@ struct SubflowsheetRecord {
     name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solve_as_block: Option<BlockSolveSettings>,
 }
 
-/// A presentation-only window over units in the same calculation graph.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Recycle settings used whenever the enclosing sequence reaches this block.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockSolveSettings {
+    pub method: RecycleSolver,
+    pub tolerance: f64,
+    pub maximum_iterations: usize,
+}
+
+impl Default for BlockSolveSettings {
+    fn default() -> Self {
+        let options = RecycleOptions::default();
+        Self {
+            method: RecycleSolver::default(),
+            tolerance: options.tolerance,
+            maximum_iterations: options.maximum_iterations,
+        }
+    }
+}
+
+impl BlockSolveSettings {
+    pub fn options(self) -> RecycleOptions {
+        RecycleOptions {
+            method: self.method.method(),
+            tolerance: self.tolerance,
+            maximum_iterations: self.maximum_iterations,
+        }
+    }
+}
+
+/// A window over units over units in the same calculation graph.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Subflowsheet {
     /// Direct members. Units of child windows are stored only in their innermost window.
     pub units: Vec<UnitId>,
@@ -202,6 +234,8 @@ pub struct Subflowsheet {
     pub name: Option<String>,
     /// The persistent tag of the parent window, if this window is nested.
     pub parent: Option<u64>,
+    /// Absent for windows that use the enclosing solve sequence.
+    pub solve_as_block: Option<BlockSolveSettings>,
 }
 
 impl Subflowsheet {
@@ -377,7 +411,10 @@ impl Project {
             port: p.port,
         };
         let format_version = if !self.package_library.is_empty()
-            || self.subflowsheets.iter().any(|w| w.parent.is_some())
+            || self
+                .subflowsheets
+                .iter()
+                .any(|w| w.parent.is_some() || w.solve_as_block.is_some())
         {
             FORMAT_VERSION
         } else if self.subflowsheets.is_empty() {
@@ -387,6 +424,11 @@ impl Project {
         };
         let results = results.cloned().map(|mut r| {
             r.retain_existing(fs);
+            r.block_recycles.retain(|tag, _| {
+                self.subflowsheets
+                    .iter()
+                    .any(|w| w.tag == *tag && w.solve_as_block.is_some())
+            });
             r.provenance.update_identifiers();
             if format_version < 7 {
                 // Older formats have no explicit ID field. Retain the model
@@ -466,6 +508,7 @@ impl Project {
                     tag: Some(w.tag),
                     name: w.name.clone(),
                     parent: w.parent,
+                    solve_as_block: w.solve_as_block,
                 })
                 .collect(),
             module_layout: self
@@ -736,6 +779,20 @@ impl Project {
                 "Nested sub-flowsheets require project format version 7.".into(),
             ));
         }
+        if version < 7
+            && (file
+                .subflowsheets
+                .iter()
+                .any(|w| w.solve_as_block.is_some())
+                || file
+                    .results
+                    .as_ref()
+                    .is_some_and(|r| !r.block_recycles.is_empty()))
+        {
+            return Err(ProjectError::Invalid(
+                "Block solves require project format version 7.".into(),
+            ));
+        }
         let tags = file.subflowsheets.iter().filter_map(|w| w.tag).collect();
         let mut free_tags = free_window_tags(&tags);
         let subflowsheets: Vec<_> = file
@@ -747,6 +804,7 @@ impl Project {
                 tag: w.tag.unwrap_or_else(|| free_tags.next().unwrap()),
                 name: w.name,
                 parent: w.parent,
+                solve_as_block: w.solve_as_block,
             })
             .collect();
         crate::subflowsheets::validate_windows(&subflowsheets, &flowsheet)?;
@@ -848,6 +906,7 @@ impl Project {
             &self.package_library,
         )
         .with_recycle_solver(self.recycle_solver)
+        .with_solve_blocks(&self.subflowsheets)
     }
 
     /// Input problems that depend on the selected package.
@@ -1227,26 +1286,45 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
         Some(package),
         &package_fingerprints,
     )
-    .with_recycle_solver(project.recycle_solver);
+    .with_recycle_solver(project.recycle_solver)
+    .with_solve_blocks(&project.subflowsheets);
     let recycle_options = RecycleOptions {
         method: project.recycle_solver.method(),
         ..RecycleOptions::default()
     };
-    let calc = match (cutter, seed) {
-        (Some(_), _) => project.flowsheet.solve_with_package_library(
+    let blocks = crate::SubflowsheetTree::new(&project.subflowsheets).solve_blocks();
+    let calc = match (blocks.is_empty(), cutter, seed) {
+        (false, _, seed) => {
+            let seeds = match seed {
+                Some(seed) => seed.guesses(project, package, &mut progress)?,
+                None => BTreeMap::new(),
+            };
+            project.flowsheet.solve_network_with_blocks(
+                package.package(),
+                &packages.models(),
+                &feeds,
+                BlockSolveOptions {
+                    blocks: &blocks,
+                    recycle: recycle_options,
+                    seeds: &seeds,
+                },
+                &mut progress,
+            )
+        }
+        (true, Some(_), _) => project.flowsheet.solve_with_package_library(
             package.package(),
             &packages.models(),
             &feeds,
             &mut progress,
         ),
-        (None, Some(seed)) => project.flowsheet.solve_recycles(
+        (true, None, Some(seed)) => project.flowsheet.solve_recycles(
             package.package(),
             &feeds,
             &seed.guesses(project, package, &mut progress)?,
             recycle_options,
             &mut progress,
         ),
-        (None, None) => project.flowsheet.solve_network_with_recycle_options(
+        (true, None, None) => project.flowsheet.solve_network_with_recycle_options(
             package.package(),
             &feeds,
             recycle_options,

@@ -14,6 +14,7 @@ use crate::canvas::stream_full_label;
 use crate::component_display::diagnostic_component_names;
 use crate::editor::{Editor, ItemStatus};
 use crate::solve::plain_diagnostic;
+use crate::subflowsheet_solve;
 use crate::symbols::Theme;
 
 /// One message in the list.
@@ -26,6 +27,7 @@ pub(crate) struct Message {
     currency: Option<Currency>,
     pub(crate) text: String,
     recovery: Option<&'static str>,
+    residual_history: Vec<String>,
     tears: Vec<(StreamId, String, bool)>,
 }
 
@@ -241,6 +243,10 @@ pub(crate) fn messages_tsv(items: &[Message], filter: MessageFilter) -> String {
             text.push_str(" Automatic solver recovery. ");
             text.push_str(detail);
         }
+        if !item.residual_history.is_empty() {
+            text.push_str(" Residual history. ");
+            text.push_str(&item.residual_history.join(" | "));
+        }
         write_delimited_row(
             &mut out,
             '\t',
@@ -375,6 +381,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 r.iterations,
                 r.max_scaled_residual,
             ),
+            residual_history: Vec::new(),
             recovery: (current && ed.failure.is_none() && r.separator_recovery).then_some(
                 if r.reduced_start {
                     "The combined recycle and phase equilibrium solve could not provide a verified starting point. The standard flash calculation supplied one. Recycle closure and balance checks passed."
@@ -384,6 +391,32 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             ),
             tears: tear_links(ed, r.tears.iter().map(|(id, _)| StreamId(*id))),
         });
+    }
+    if let Some(results) = &ed.results {
+        let tree = flowsheet_project::SubflowsheetTree::new(&ed.subflowsheets);
+        for (&tag, report) in &results.block_recycles {
+            let Some(index) = tree.by_tag(tag) else {
+                continue;
+            };
+            if ed.subflowsheets[index].solve_as_block.is_none() {
+                continue;
+            }
+            out.push(Message {
+                unit: None,
+                target: None,
+                module_target: None,
+                status: ItemStatus::Solved,
+                currency: Some(subflowsheet_solve::report_currency(ed, &fps, tag, report)),
+                text: format!(
+                    "{} \u{b7} {}",
+                    tree.path(index),
+                    subflowsheet_solve::report_summary(report)
+                ),
+                recovery: None,
+                residual_history: subflowsheet_solve::residual_lines(report),
+                tears: tear_links(ed, report.tears.iter().map(|(id, _)| StreamId(*id))),
+            });
+        }
     }
     if let Some(f) = &ed.failure {
         let currency = f.currency(&fps);
@@ -427,6 +460,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             currency: Some(currency),
             text,
             recovery: None,
+            residual_history: Vec::new(),
             tears,
         });
     }
@@ -436,6 +470,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             target: None,
             module_target: None,
             recovery: None,
+            residual_history: Vec::new(),
             tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
@@ -452,6 +487,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 currency: None,
                 text: format!("{} · {reason}", unit.name),
                 recovery: None,
+                residual_history: Vec::new(),
                 tears: Vec::new(),
             });
         }
@@ -475,6 +511,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 target: Some(MessageTarget::Specification(field)),
                 module_target: None,
                 recovery: None,
+                residual_history: Vec::new(),
                 tears: Vec::new(),
                 status: ItemStatus::Underspecified,
                 currency: None,
@@ -527,6 +564,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 _ => None,
             },
             recovery: None,
+            residual_history: Vec::new(),
             tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
@@ -546,6 +584,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 target: None,
                 module_target: None,
                 recovery: None,
+                residual_history: Vec::new(),
                 tears: Vec::new(),
                 status: ItemStatus::Warning,
                 currency: None,
@@ -563,6 +602,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 .then_some(MessageTarget::FeedComposition),
             module_target: None,
             recovery: None,
+            residual_history: Vec::new(),
             tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
@@ -576,6 +616,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 target: Some(MessageTarget::Specification(field)),
                 module_target: None,
                 recovery: None,
+                residual_history: Vec::new(),
                 tears: Vec::new(),
                 status: ItemStatus::Underspecified,
                 currency: None,
@@ -595,6 +636,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                     target: None,
                     module_target: None,
                     recovery: None,
+                    residual_history: Vec::new(),
                     tears: Vec::new(),
                     status: ItemStatus::Warning,
                     currency: Some(if current {
@@ -669,6 +711,11 @@ pub(super) fn messages(
                 if let Some(detail) = m.recovery {
                     ui.collapsing("Automatic solver recovery", |ui| {
                         ui.label(detail);
+                    });
+                }
+                if !m.residual_history.is_empty() {
+                    ui.push_id(&m.text, |ui| {
+                        subflowsheet_solve::residual_history(ui, &m.residual_history)
                     });
                 }
                 if !m.tears.is_empty() {

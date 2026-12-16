@@ -3088,6 +3088,7 @@ fn recycle_message_links_to_the_tagged_tear_stream() {
             solver: RecycleSolver::DirectSubstitution,
             fallbacks: vec![RecycleSolver::Wegstein, RecycleSolver::DirectSubstitution],
             tears: vec![tear],
+            block: None,
         })),
     });
     h.run();
@@ -5479,7 +5480,12 @@ fn command_search_filters_ranks_and_runs_a_shared_command_on_properties() {
         Some("Commands. Open the flowsheet first.")
     );
     search_for(&mut h, "SOLv");
-    let count = h.get_by_role_and_label(Role::Status, "2 results");
+    let count = h.get_by_role_and_label(Role::Status, "3 results");
+    assert!(
+        h.get_by_role_and_label(Role::ListItem, "Sub-flowsheet solve settings…")
+            .accesskit_node()
+            .is_disabled()
+    );
     assert_eq!(count.accesskit_node().data().live(), Some(Live::Polite));
     let solve = h.get_by_role_and_label(Role::ListItem, "Solve");
     assert_eq!(
@@ -10444,6 +10450,7 @@ fn subflowsheet_menu_moves_a_whole_window_into_a_nested_destination() {
             tag: 1,
             name: None,
             parent: None,
+            solve_as_block: None,
         },
         Subflowsheet {
             units: units[2..4].to_vec(),
@@ -10451,6 +10458,7 @@ fn subflowsheet_menu_moves_a_whole_window_into_a_nested_destination() {
             tag: 2,
             name: None,
             parent: Some(3),
+            solve_as_block: None,
         },
         Subflowsheet {
             units: vec![units[4]],
@@ -10458,6 +10466,7 @@ fn subflowsheet_menu_moves_a_whole_window_into_a_nested_destination() {
             tag: 3,
             name: None,
             parent: None,
+            solve_as_block: None,
         },
     ];
     let mut app = FlowsheetApp::with_demonstration();
@@ -10506,6 +10515,7 @@ fn snapshot_nested_subflowsheet_minimized_in_light_and_dark() {
             tag: 3,
             name: Some("Cooling".into()),
             parent: Some(1),
+            solve_as_block: None,
         },
         Subflowsheet {
             units: feeds,
@@ -10513,6 +10523,7 @@ fn snapshot_nested_subflowsheet_minimized_in_light_and_dark() {
             tag: 1,
             name: Some("Feed treatment".into()),
             parent: None,
+            solve_as_block: None,
         },
     ];
     let mut snapshots = SnapshotResults::new();
@@ -10586,6 +10597,7 @@ fn snapshot_subflowsheet_minimized(theme: egui::Theme, name: &str) {
         tag: 1,
         name: Some("Feed cooling".into()),
         parent: None,
+        solve_as_block: None,
     });
     let mut app = FlowsheetApp::with_demonstration();
     app.editor_mut().load_project(project);
@@ -24734,4 +24746,94 @@ fn rate_based_absorber_form_and_segment_results() {
         .click_accesskit();
     h.run();
     h.get_by_label("Top tray pressure");
+}
+
+#[test]
+fn subflowsheet_block_settings_and_report_work_through_accesskit() {
+    use egui::accesskit::Role;
+    use egui_kittest::SnapshotResults;
+    use engineering_desktop_style::theme::ThemePreset;
+
+    let mut snapshots = SnapshotResults::new();
+    for (preset, snapshot) in [
+        (
+            ThemePreset::LightClassic,
+            Some("subflowsheet_solve_settings_light"),
+        ),
+        (
+            ThemePreset::DarkClassic,
+            Some("subflowsheet_solve_settings_dark"),
+        ),
+        (ThemePreset::Blueprint, None),
+        (ThemePreset::DraftingPaper, None),
+        (ThemePreset::HighContrast, None),
+    ] {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{preset:?}"),
+        )]));
+        let app =
+            FlowsheetApp::with_recycle_demonstration().with_saved_workspace_layout(Some(&storage));
+        let mut h = harness_at_size(app, preset.base(), egui::vec2(1024.0, 700.0));
+        select_all_on_canvas(&mut h);
+        open_menu_path(&mut h, &["Flowsheet"]);
+        h.get_by_role_and_label(Role::MenuItem, "Create sub-flowsheet")
+            .click_accesskit();
+        h.run();
+
+        open_menu_path(&mut h, &["Flowsheet"]);
+        h.get_by_role_and_label(Role::MenuItem, "Sub-flowsheet solve settings…")
+            .click_accesskit();
+        h.run();
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Sub-flowsheet solve settings");
+        let checkbox = dialog.get_by_role_and_label(Role::CheckBox, "Solve as block");
+        assert!(checkbox.is_focused());
+        key(&mut h, Key::Space);
+        h.get_by_role_and_label(Role::TextInput, "Tolerance");
+        h.get_by_role_and_label(Role::SpinButton, "Iteration limit");
+        h.get_by_role_and_label(Role::ComboBox, "Method")
+            .click_accesskit();
+        h.run();
+        h.get_by_label("Broyden").click_accesskit();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Apply")
+            .click_accesskit();
+        h.run();
+        key(&mut h, Key::F5);
+        finish_solve(&mut h);
+        let results = h.state_mut().editor_mut().results.as_mut().unwrap();
+        assert!(results.block_recycles.contains_key(&1));
+        results.solved_at_unix_s = 1_794_150_131;
+        h.get_by_label_contains("Messages, ").click();
+        h.run();
+        h.get_by_label_contains("SF-01 · Block converged");
+        let tear = h
+            .state()
+            .editor()
+            .fs
+            .streams()
+            .find(|s| s.name == "recycle")
+            .unwrap()
+            .id;
+        h.get_by_role_and_label(Role::Link, &format!("Locate tear stream {tear} · recycle"));
+        h.get_by_label("Residual history").click_accesskit();
+        h.run();
+        h.get_by_label_contains("Pass 1");
+
+        h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+            .focus();
+        h.run();
+        key_with_modifiers(&mut h, Key::F10, Modifiers::SHIFT);
+        h.get_by_role_and_label(Role::MenuItem, "Sub-flowsheet solve settings…")
+            .click_accesskit();
+        h.run();
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Sub-flowsheet solve settings");
+        dialog.get_by_label("Block convergence");
+        dialog.get_by_label_contains("Requested method Broyden");
+        if let Some(name) = snapshot {
+            check_snapshot(&mut h, name);
+            snapshots.extend_harness(&mut h);
+        }
+    }
+    snapshots.unwrap();
 }

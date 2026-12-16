@@ -1043,19 +1043,26 @@ impl Flowsheet {
         for s in self.streams.values() {
             successors.entry(s.from.unit).or_default().insert(s.to.unit);
         }
+        Self::cycle_in(self.units.keys().copied(), &successors)
+    }
+
+    pub(crate) fn cycle_in(
+        nodes: impl IntoIterator<Item = UnitId>,
+        successors: &BTreeMap<UnitId, BTreeSet<UnitId>>,
+    ) -> Option<Vec<UnitId>> {
         #[derive(Clone, Copy, PartialEq)]
         enum Mark {
             Active,
             Done,
         }
         let mut marks: BTreeMap<UnitId, Mark> = BTreeMap::new();
-        for &start in self.units.keys() {
+        for start in nodes {
             if marks.contains_key(&start) {
                 continue;
             }
             // Iterative depth-first search; `path` holds the active chain.
             let mut path: Vec<UnitId> = vec![start];
-            let mut stack: Vec<Vec<UnitId>> = vec![Self::next_of(&successors, start)];
+            let mut stack: Vec<Vec<UnitId>> = vec![Self::next_of(successors, start)];
             marks.insert(start, Mark::Active);
             while let Some(pending) = stack.last_mut() {
                 match pending.pop() {
@@ -1068,7 +1075,7 @@ impl Flowsheet {
                         None => {
                             marks.insert(next, Mark::Active);
                             path.push(next);
-                            stack.push(Self::next_of(&successors, next));
+                            stack.push(Self::next_of(successors, next));
                         }
                     },
                     None => {

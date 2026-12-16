@@ -233,7 +233,7 @@ impl RecycleRun<'_> {
         invariant: &BTreeSet<UnitId>,
         first: &Calculation,
         tolerance: f64,
-        progress: &mut impl FnMut(SolveProgress) -> ControlFlow<()>,
+        progress: &mut (impl FnMut(SolveProgress) -> ControlFlow<()> + ?Sized),
         separator_attempt: &mut Option<crate::SeparatorPrediction>,
     ) -> Result<Option<Tears>, SolveError> {
         let Some(plan) = self.plan(ids, invariant, first) else {

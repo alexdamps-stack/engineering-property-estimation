@@ -233,6 +233,7 @@ struct FingerprintCache {
     package_library: ProjectPackageLibrary,
     recycle_solver: RecycleSolver,
     feeds: FeedFractions,
+    subflowsheets: Vec<flowsheet_project::Subflowsheet>,
     fingerprints: Fingerprints,
 }
 
@@ -1193,6 +1194,7 @@ impl Editor {
             && c.package_library == self.package_library
             && c.recycle_solver == self.recycle_solver
             && c.feeds == self.feeds
+            && c.subflowsheets == self.subflowsheets
         {
             return c.fingerprints.clone();
         }
@@ -1206,13 +1208,15 @@ impl Editor {
             package,
             &self.package_library,
         )
-        .with_recycle_solver(self.recycle_solver);
+        .with_recycle_solver(self.recycle_solver)
+        .with_solve_blocks(&self.subflowsheets);
         self.fingerprint_cache = Some(FingerprintCache {
             revision: self.fs.revision(),
             package: self.package.clone(),
             package_library: self.package_library.clone(),
             recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
+            subflowsheets: self.subflowsheets.clone(),
             fingerprints: fingerprints.clone(),
         });
         fingerprints

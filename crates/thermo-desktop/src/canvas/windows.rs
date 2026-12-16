@@ -34,6 +34,7 @@ impl Editor {
                 tag,
                 name: None,
                 parent,
+                solve_as_block: None,
             });
             inputs.prune_subflowsheets();
         });

@@ -140,6 +140,7 @@ command_ids! {
     CreateSubflowsheet,
     AddToSubflowsheet,
     ToggleSubflowsheet,
+    SubflowsheetSolveSettings,
     UngroupSubflowsheet,
     OpenInspector,
     OpenModelBuilder,
@@ -254,6 +255,7 @@ impl CommandId {
             Self::CreateSubflowsheet => ("Create sub-flowsheet", None),
             Self::AddToSubflowsheet => ("Add to sub-flowsheet", None),
             Self::ToggleSubflowsheet => ("Minimize sub-flowsheet", None),
+            Self::SubflowsheetSolveSettings => ("Sub-flowsheet solve settings\u{2026}", None),
             Self::UngroupSubflowsheet => ("Ungroup sub-flowsheet", None),
             Self::OpenInspector => ("Open inspector", plain(Enter)),
             Self::OpenModelBuilder => ("Open model builder", None),
@@ -533,7 +535,7 @@ impl Command {
                 let count = arrangement.minimum_units();
                 Some(format!("Select at least {count} units on the canvas."))
             }
-            CreateSubflowsheet | AddToSubflowsheet | ToggleSubflowsheet | UngroupSubflowsheet
+            CreateSubflowsheet | AddToSubflowsheet | ToggleSubflowsheet | SubflowsheetSolveSettings | UngroupSubflowsheet
                 if app.workspace_tab != WorkspaceTab::Flowsheet =>
             {
                 Some("Open the flowsheet first.".into())
@@ -549,7 +551,7 @@ impl Command {
                 "Select units or whole sub-flowsheets that can move into another sub-flowsheet."
                     .into(),
             ),
-            ToggleSubflowsheet | UngroupSubflowsheet if editor.window_for_command().is_none() => {
+            ToggleSubflowsheet | SubflowsheetSolveSettings | UngroupSubflowsheet if editor.window_for_command().is_none() => {
                 Some("Select a single sub-flowsheet or units within it.".into())
             }
             Rename if editor.selected_window().is_some() => None,
@@ -769,6 +771,14 @@ impl Command {
             }
             AddToSubflowsheet => {
                 app.command_dialog = Some(CommandDialog::add_to_subflowsheet(return_focus));
+            }
+            SubflowsheetSolveSettings => {
+                if let Some(index) = app.editor.window_for_command() {
+                    app.command_dialog = Some(CommandDialog::block_settings(
+                        &app.editor.subflowsheets[index],
+                        return_focus,
+                    ));
+                }
             }
             ToggleSubflowsheet | UngroupSubflowsheet => {
                 if let Some(index) = app.editor.window_for_command() {
@@ -1331,10 +1341,11 @@ fn show_items_at(
     }
 }
 
-pub(super) const SUBFLOWSHEET_COMMANDS: [CommandId; 4] = [
+pub(super) const SUBFLOWSHEET_COMMANDS: [CommandId; 5] = [
     CommandId::CreateSubflowsheet,
     CommandId::AddToSubflowsheet,
     CommandId::ToggleSubflowsheet,
+    CommandId::SubflowsheetSolveSettings,
     CommandId::UngroupSubflowsheet,
 ];
 

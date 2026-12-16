@@ -206,6 +206,7 @@ fn package_library_and_nested_windows_share_format_seven() {
             tag: 1,
             name: None,
             parent: None,
+            solve_as_block: None,
         },
         Subflowsheet {
             units: inner,
@@ -213,6 +214,7 @@ fn package_library_and_nested_windows_share_format_seven() {
             tag: 2,
             name: None,
             parent: Some(1),
+            solve_as_block: None,
         },
     ];
     let json = project.to_json().unwrap();

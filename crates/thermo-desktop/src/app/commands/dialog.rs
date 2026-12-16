@@ -8,6 +8,7 @@ use super::CommandId;
 use crate::{
     canvas,
     editor::{Editor, Selection},
+    subflowsheet_solve::{self, SettingsDraft},
 };
 
 pub(in crate::app) struct CommandDialog {
@@ -26,6 +27,7 @@ enum RenameTarget {
 enum Content {
     Rename { target: RenameTarget, name: String },
     AddToSubflowsheet,
+    BlockSettings { tag: u64, draft: SettingsDraft },
     Delete { count: usize, streams: Vec<String> },
     Shortcuts,
     Units,
@@ -68,6 +70,19 @@ impl CommandDialog {
 
     pub(super) fn add_to_subflowsheet(return_focus: Option<Id>) -> Self {
         Self::new(Content::AddToSubflowsheet, return_focus)
+    }
+
+    pub(super) fn block_settings(
+        window: &flowsheet_project::Subflowsheet,
+        return_focus: Option<Id>,
+    ) -> Self {
+        Self::new(
+            Content::BlockSettings {
+                tag: window.tag,
+                draft: SettingsDraft::new(window.solve_as_block),
+            },
+            return_focus,
+        )
     }
 
     pub(super) fn delete(ed: &Editor, return_focus: Option<Id>) -> Option<Self> {
@@ -125,6 +140,7 @@ impl CommandDialog {
             } => "Rename sub-flowsheet",
             Content::Rename { .. } => "Rename tag",
             Content::AddToSubflowsheet => "Add to sub-flowsheet",
+            Content::BlockSettings { .. } => "Sub-flowsheet solve settings",
             Content::Delete { .. } => "Delete selection",
             Content::Shortcuts => "Keyboard shortcuts",
             Content::Units => "Units and conventions",
@@ -160,6 +176,42 @@ impl CommandDialog {
                         return true;
                     }
                     return ui.button("Cancel").clicked();
+                }
+                Content::BlockSettings { tag, draft } => {
+                    let Some(window) = ed.subflowsheets.iter().find(|w| w.tag == *tag) else {
+                        return true;
+                    };
+                    ui.label(window.title());
+                    draft.controls(ui, entering);
+                    let settings = draft.settings();
+                    if let Err(message) = settings {
+                        ui.label(message);
+                    }
+                    subflowsheet_solve::show_report(ui, ed, *tag);
+                    return ui
+                        .horizontal(|ui| {
+                            let cancel = ui.button("Cancel").clicked();
+                            if ui
+                                .add_enabled(settings.is_ok(), egui::Button::new("Apply"))
+                                .clicked()
+                                && let Ok(settings) = settings
+                            {
+                                ed.edit_infallible(
+                                    "change sub-flowsheet solve settings".into(),
+                                    None,
+                                    |inputs| {
+                                        if let Some(window) =
+                                            inputs.subflowsheets.iter_mut().find(|w| w.tag == *tag)
+                                        {
+                                            window.solve_as_block = settings;
+                                        }
+                                    },
+                                );
+                                return true;
+                            }
+                            cancel
+                        })
+                        .inner;
                 }
                 Content::Delete { count, streams } => {
                     if *count == 1 {

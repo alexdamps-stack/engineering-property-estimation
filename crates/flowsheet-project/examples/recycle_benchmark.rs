@@ -297,3 +297,70 @@ fn sweep_command<T: std::fmt::Debug>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowsheet_project::{BlockSolveSettings, Subflowsheet};
+
+    #[test]
+    fn recycle_benchmarks_match_the_flat_solution_when_wrapped_in_blocks() {
+        for mut project in [case(true), solver_cases::distillation_recycle()] {
+            let package = project.package.prepare().unwrap();
+            let flat = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+            let members = project
+                .flowsheet
+                .units()
+                .filter(|u| {
+                    matches!(
+                        u.kind,
+                        UnitKind::Mixer
+                            | UnitKind::Splitter
+                            | UnitKind::DistillationColumn
+                            | UnitKind::RecycleBlock
+                    ) || (u.kind == UnitKind::Heater
+                        && project.flowsheet.streams().any(|s| {
+                            s.to.unit == u.id
+                                && project.flowsheet.unit(s.from.unit).unwrap().kind
+                                    == UnitKind::Mixer
+                        }))
+                })
+                .map(|u| u.id)
+                .collect();
+            project.subflowsheets.push(Subflowsheet {
+                units: members,
+                minimized: false,
+                tag: 1,
+                name: Some("Benchmark loop".into()),
+                parent: None,
+                solve_as_block: Some(BlockSolveSettings::default()),
+            });
+            let block =
+                solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+            assert!(block.recycle.is_none());
+            assert_eq!(
+                block.block_recycles[&1].tears[0].0,
+                flat.recycle.unwrap().tears[0].0
+            );
+            let tolerance = RecycleOptions::default().tolerance;
+            let close = |a: f64, b: f64| (a - b).abs() <= tolerance * a.abs().max(b.abs()).max(1.0);
+            for (id, a) in flat.streams {
+                let b = &block.streams[&id];
+                assert!(
+                    close(a.molar_flow_mol_s, b.molar_flow_mol_s),
+                    "{id} molar flow"
+                );
+                let (a, b) = (a.state.unwrap(), b.state.as_ref().unwrap());
+                assert!(close(a.temperature_k, b.temperature_k), "{id} temperature");
+                assert!(close(a.pressure_pa, b.pressure_pa), "{id} pressure");
+                assert!(
+                    a.mole_fractions
+                        .iter()
+                        .zip(&b.mole_fractions)
+                        .all(|(&x, &y)| (x - y).abs() <= tolerance),
+                    "{id} composition"
+                );
+            }
+        }
+    }
+}
