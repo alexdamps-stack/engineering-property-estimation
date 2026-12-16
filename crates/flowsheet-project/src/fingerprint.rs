@@ -8,7 +8,8 @@ use flowsheet_core::units::simple_logical::{
     SpreadsheetCell, SpreadsheetSpec,
 };
 use flowsheet_core::{
-    Flowsheet, PortDirection, PortMedium, PortRef, RecycleSolver, StreamId, UnitId, UnitKind,
+    Flowsheet, PackageScope, PortDirection, PortMedium, PortRef, RecycleSolver, StreamId, UnitId,
+    UnitKind,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -18,7 +19,7 @@ use crate::records::{
 };
 use crate::{
     FeedFractions, PackageId, PackageSelection, PreparedPackage, ProjectPackageLibrary, Provenance,
-    cutter_destination,
+    Subflowsheet, SubflowsheetTree, cutter_destination,
 };
 use flowsheet_core::units::simple_logical::CutterDestination;
 
@@ -149,11 +150,32 @@ impl Fingerprints {
         package: Option<&PreparedPackage>,
         library: &ProjectPackageLibrary,
     ) -> Self {
+        Self::compute_with_scopes(fs, feeds, package, library, &[])
+    }
+
+    pub fn compute_with_scopes(
+        fs: &Flowsheet,
+        feeds: &FeedFractions,
+        package: Option<&PreparedPackage>,
+        library: &ProjectPackageLibrary,
+        windows: &[Subflowsheet],
+    ) -> Self {
         let additional = library
             .iter()
             .filter_map(|(id, entry)| Some((*id, Self::package(&entry.selection)?)))
             .collect();
-        Self::compute_with_package_fingerprints(fs, feeds, package, &additional)
+        let assignments = package
+            .map(|default| {
+                SubflowsheetTree::new(windows).package_assignments(default.selection(), library)
+            })
+            .unwrap_or_default();
+        Self::compute_with_package_fingerprints(
+            fs,
+            feeds,
+            package,
+            &additional,
+            &assignments.scopes,
+        )
     }
 
     pub(crate) fn compute_with_package_fingerprints(
@@ -161,6 +183,7 @@ impl Fingerprints {
         feeds: &FeedFractions,
         package: Option<&PreparedPackage>,
         additional: &BTreeMap<PackageId, Fingerprint>,
+        scopes: &BTreeMap<UnitId, PackageScope>,
     ) -> Self {
         let alternate = crate::package_library::uses_legacy_cutter_packages(fs)
             .then(|| {
@@ -176,6 +199,7 @@ impl Fingerprints {
             package.map(PreparedPackage::fingerprint),
             alternate,
             additional,
+            scopes,
         )
     }
 
@@ -197,7 +221,14 @@ impl Fingerprints {
         feeds: &FeedFractions,
         package_fp: Option<Fingerprint>,
     ) -> Self {
-        Self::compute_with_cutters(fs, feeds, package_fp, None, &BTreeMap::new())
+        Self::compute_with_cutters(
+            fs,
+            feeds,
+            package_fp,
+            None,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
     }
 
     fn compute_with_cutters(
@@ -206,6 +237,7 @@ impl Fingerprints {
         package_fp: Option<Fingerprint>,
         alternate_fp: Option<Fingerprint>,
         additional: &BTreeMap<PackageId, Fingerprint>,
+        scopes: &BTreeMap<UnitId, PackageScope>,
     ) -> Self {
         let mut units = BTreeMap::new();
         if let Some(pfp) = package_fp {
@@ -221,6 +253,37 @@ impl Fingerprints {
                     )
                 })
                 .collect();
+            for (&unit, scope) in scopes {
+                let input = inputs.get_mut(&unit).expect("scope member");
+                input.fingerprint = hash_package_scope(
+                    Fnv::new()
+                        .field("property-package-scope")
+                        .number(input.fingerprint.0),
+                    Some(scope),
+                    additional,
+                )
+                .finish();
+            }
+            // A stream is reported on the receiving side. The producing
+            // unit's fingerprint also covers the connected receiving scope.
+            if !scopes.is_empty() {
+                for stream in fs.material_streams() {
+                    let source = scopes.get(&stream.from.unit);
+                    let destination = scopes.get(&stream.to.unit);
+                    if source.map(|s| s.tag) != destination.map(|s| s.tag) {
+                        let input = inputs.get_mut(&stream.from.unit).expect("stream producer");
+                        input.fingerprint = hash_package_scope(
+                            Fnv::new()
+                                .field("property-package-boundary")
+                                .number(input.fingerprint.0)
+                                .number(stream.from.port as u64),
+                            destination,
+                            additional,
+                        )
+                        .finish();
+                    }
+                }
+            }
             for u in fs.units() {
                 for (_, target) in SetSpec::writes(u) {
                     if let Some(node) = inputs.get_mut(&target.unit) {
@@ -425,6 +488,31 @@ pub(crate) fn recycle_study_layout(
     h.finish()
 }
 
+pub(crate) fn recycle_study_package_fingerprint(
+    project: &crate::Project,
+    default: &PreparedPackage,
+    tears: &BTreeSet<StreamId>,
+) -> Option<Fingerprint> {
+    let tree = SubflowsheetTree::new(&project.subflowsheets);
+    let mut hash = None;
+    for &id in tears {
+        let package = tree.package_id_for_unit(project.flowsheet.stream(id)?.from.unit);
+        if package != PackageId::DEFAULT {
+            let hash = hash.get_or_insert_with(|| {
+                let mut h = Fnv::new();
+                h.field("recycle-scope-packages")
+                    .number(default.fingerprint().0);
+                h
+            });
+            let selection = &project.package_library.get(&package)?.selection;
+            hash.number(id.0)
+                .number(package.0)
+                .number(Fingerprints::package(selection)?.0);
+        }
+    }
+    Some(hash.map_or_else(|| default.fingerprint(), |h| h.finish()))
+}
+
 struct InputNode {
     fingerprint: Fingerprint,
     upstream: Vec<UnitId>,
@@ -619,6 +707,20 @@ fn hash_sheet_binding(
         h.number(producer.0);
     }
     upstream.push(producer);
+}
+
+fn hash_package_scope<'a>(
+    hash: &'a mut Fnv,
+    scope: Option<&PackageScope>,
+    additional: &BTreeMap<PackageId, Fingerprint>,
+) -> &'a mut Fnv {
+    if let Some(scope) = scope {
+        hash.number(scope.tag).number(scope.package.0);
+        if let Some(fp) = additional.get(&scope.package) {
+            hash.number(fp.0);
+        }
+    }
+    hash
 }
 
 fn closure_fp(

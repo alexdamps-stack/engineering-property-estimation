@@ -10,17 +10,17 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::SpreadsheetSpec;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    ConnectError, EditHistory, Flowsheet, PortMedium, PortRef, RecycleSolver, SpecChangeError,
-    StreamId, UnitId, UnitKind, UnitSpec, UnitStatus,
+    ConnectError, EditHistory, Flowsheet, PackageId, PackageTransition, PortMedium, PortRef,
+    RecycleSolver, SpecChangeError, StreamId, UnitId, UnitKind, UnitSpec, UnitStatus,
 };
 use flowsheet_project::revisions::{RevisionStore, sha256};
 use flowsheet_project::study_run::RunCapture;
 use flowsheet_project::{
     ControlValveSizingBasis, CubicVariantChoice, Currency, EditInputs, EnergyStreamResult,
     FeedFractions, Fingerprint, Fingerprints, InputIssue, InventoryControlStudy, PackageSelection,
-    Project, ProjectClipboard, ProjectPackageLibrary, ResultSet, SpreadsheetCsvDialect,
-    StreamResult, UnitResult, UtilityCatalog, export_spreadsheet_csv_with_dialect,
-    write_atomically,
+    PreparedPackageLibrary, Project, ProjectClipboard, ProjectPackageLibrary, ResultSet,
+    SpreadsheetCsvDialect, StreamResult, Subflowsheet, SubflowsheetTree, UnitResult,
+    UtilityCatalog, export_spreadsheet_csv_with_dialect, write_atomically,
 };
 
 use crate::inventory_control::InventoryControlSession;
@@ -233,8 +233,9 @@ struct FingerprintCache {
     package_library: ProjectPackageLibrary,
     recycle_solver: RecycleSolver,
     feeds: FeedFractions,
-    subflowsheets: Vec<flowsheet_project::Subflowsheet>,
+    subflowsheets: Vec<Subflowsheet>,
     fingerprints: Fingerprints,
+    package_transitions: Result<BTreeMap<StreamId, PackageTransition>, String>,
 }
 
 /// Groups model changes from a focused text editor or a pointer drag.
@@ -1202,14 +1203,30 @@ impl Editor {
             Some(p) => self.package_cache.get(p).built.as_ref().ok(),
             None => None,
         };
-        let fingerprints = Fingerprints::compute_with_library(
+        let fingerprints = Fingerprints::compute_with_scopes(
             &self.fs,
             &self.feeds,
             package,
             &self.package_library,
+            &self.subflowsheets,
         )
         .with_recycle_solver(self.recycle_solver)
         .with_solve_blocks(&self.subflowsheets);
+        let package_transitions = if self.subflowsheets.iter().any(|w| w.package.is_some())
+            && let Some(package) = package
+        {
+            PreparedPackageLibrary::prepare(package, &self.package_library, &self.fs)
+                .map_err(|error| error.to_string())
+                .and_then(|library| {
+                    let assignments = SubflowsheetTree::new(&self.subflowsheets)
+                        .package_assignments(package.selection(), &self.package_library);
+                    self.fs
+                        .package_transitions(package.package(), &library.models(), &assignments)
+                        .map_err(|error| error.message)
+                })
+        } else {
+            Ok(BTreeMap::new())
+        };
         self.fingerprint_cache = Some(FingerprintCache {
             revision: self.fs.revision(),
             package: self.package.clone(),
@@ -1218,14 +1235,57 @@ impl Editor {
             feeds: self.feeds.clone(),
             subflowsheets: self.subflowsheets.clone(),
             fingerprints: fingerprints.clone(),
+            package_transitions,
         });
         fingerprints
+    }
+
+    pub(crate) fn package_transitions(
+        &self,
+    ) -> Result<&BTreeMap<StreamId, PackageTransition>, &str> {
+        self.fingerprint_cache
+            .as_ref()
+            .expect("fingerprints initialized")
+            .package_transitions
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    pub(crate) fn package_name(&self, id: PackageId) -> &str {
+        match id {
+            PackageId::DEFAULT => self
+                .package
+                .as_ref()
+                .map_or("Project package", |p| p.variant.descriptor().display_name),
+            PackageId::LEGACY_ALTERNATE => self
+                .package
+                .as_ref()
+                .and_then(PackageSelection::cutter_alternate_choice)
+                .map_or("Alternate package", |p| p.descriptor().display_name),
+            _ => self
+                .package_library
+                .get(&id)
+                .map_or("Unavailable package", |p| p.display_name()),
+        }
+    }
+
+    pub(crate) fn package_for_unit(&self, id: UnitId) -> Option<&PackageSelection> {
+        Some(SubflowsheetTree::new(&self.subflowsheets).package_for_unit(
+            id,
+            self.package.as_ref()?,
+            &self.package_library,
+        ))
     }
 
     /// Feed composition problems (missing package, missing or invalid fractions).
     pub fn input_issues(&self) -> Vec<InputIssue> {
         match &self.package {
-            Some(package) => flowsheet_project::input_issues(&self.fs, &self.feeds, package),
+            Some(package) => {
+                let tree = SubflowsheetTree::new(&self.subflowsheets);
+                flowsheet_project::input_issues_for(&self.fs, &self.feeds, |id| {
+                    tree.package_for_unit(id, package, &self.package_library)
+                })
+            }
             None => Vec::new(),
         }
     }

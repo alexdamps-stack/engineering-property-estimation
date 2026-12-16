@@ -72,7 +72,7 @@ pub use cooler_sizing::{
 pub use demonstration::{
     DEMONSTRATION_COMPONENTS, DEMONSTRATION_INTERACTIONS, demonstration, recycle_demonstration,
 };
-pub use edit::{EditInputs, ProjectClipboard};
+pub use edit::{EditInputs, ProjectClipboard, remap_feed_fractions};
 pub use equilibrium_reactor_sizing::{
     EquilibriumReactorSizing, EquilibriumReactorSizingError, EquilibriumReactorSizingInputs,
     EquilibriumReactorVolumeBasis, size_equilibrium_reactor,
@@ -104,7 +104,7 @@ pub use package_library::{
 pub use project::{
     BlockSolveSettings, DisplayUnitSet, FORMAT_VERSION, FeedFractions, InputIssue, InputTarget,
     MAX_PROJECT_FILE_BYTES, MAX_STREAMS, MAX_UNITS, OLDEST_READABLE_FORMAT_VERSION, Project,
-    SolveFailure, Subflowsheet, input_issues, solve_project, write_atomically,
+    SolveFailure, Subflowsheet, input_issues, input_issues_for, solve_project, write_atomically,
 };
 pub use pump_sizing::{PumpSizingBasis, PumpSizingEstimate};
 pub use records::particles::{DryConstituentRecord, ParticlePopulationRecord};

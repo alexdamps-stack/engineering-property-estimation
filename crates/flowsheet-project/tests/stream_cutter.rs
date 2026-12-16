@@ -400,7 +400,305 @@ fn a_second_cutter_can_return_to_the_default_but_cycles_are_rejected() {
     )
     .unwrap_err();
     assert_eq!(failure.unit, Some(cutter));
-    assert!(failure.message.contains("require an acyclic flowsheet"));
+    assert!(
+        failure
+            .message
+            .contains("recycle crosses a package boundary")
+    );
+}
+
+const SCOPE_PACKAGE: flowsheet_project::PackageId = flowsheet_project::PackageId(2);
+
+fn set_scope_package(project: &mut Project, units: Vec<UnitId>) {
+    use flowsheet_project::{LibraryPackage, Subflowsheet};
+
+    let selection = project
+        .package
+        .prepare()
+        .unwrap()
+        .cutter_alternate()
+        .unwrap()
+        .selection()
+        .clone();
+    project.package_library.insert(
+        SCOPE_PACKAGE,
+        LibraryPackage {
+            name: Some("Scope model".into()),
+            selection,
+        },
+    );
+    project.subflowsheets.push(Subflowsheet {
+        units,
+        minimized: false,
+        tag: 1,
+        name: Some("Cooling".into()),
+        parent: None,
+        solve_as_block: None,
+        package: Some(SCOPE_PACKAGE),
+    });
+}
+
+#[test]
+fn an_inherited_scope_keeps_single_package_results_and_the_legacy_format() {
+    let mut project = flowsheet_project::demonstration(PackageChoice::PengRobinson);
+    let package = project.package.prepare().unwrap();
+    let solve = |project: &Project| {
+        solve_project(project, &package, |_| ControlFlow::Continue(()), 0).unwrap()
+    };
+    let original = solve(&project);
+    let units = project
+        .flowsheet
+        .units()
+        .take(2)
+        .map(|unit| unit.id)
+        .collect();
+    project.subflowsheets.push(flowsheet_project::Subflowsheet {
+        units,
+        minimized: false,
+        tag: 1,
+        name: None,
+        parent: None,
+        solve_as_block: None,
+        package: None,
+    });
+    assert_eq!(solve(&project), original);
+    assert!(project.to_json().unwrap().contains("\"format_version\": 6"));
+    project.subflowsheets[0].package = Some(flowsheet_project::PackageId::DEFAULT);
+    let json = project.to_json().unwrap();
+    assert!(json.contains("\"format_version\": 7"));
+    assert_eq!(
+        Project::from_json(&json).unwrap().subflowsheets,
+        project.subflowsheets
+    );
+}
+
+#[test]
+fn nested_scope_reflashes_identically_to_both_explicit_cutter_fixtures() {
+    for case in references().cases {
+        let Network {
+            mut project,
+            feed,
+            cutter,
+            heater,
+            product,
+            outlet,
+            downstream,
+            ..
+        } = network(&case);
+        let package = project.package.prepare().unwrap();
+        let explicit = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+        project.flowsheet.remove_unit(cutter).unwrap();
+        let boundary = project
+            .flowsheet
+            .connect(PortRef::new(feed, 0), PortRef::new(heater, 0))
+            .unwrap();
+        set_scope_package(&mut project, vec![]);
+        project.subflowsheets.push(flowsheet_project::Subflowsheet {
+            units: vec![heater, product],
+            minimized: false,
+            tag: 2,
+            name: None,
+            parent: Some(1),
+            solve_as_block: None,
+            package: None,
+        });
+
+        let implicit = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+        assert_eq!(
+            explicit.streams[&outlet].state, implicit.streams[&boundary].state,
+            "{}",
+            case.id
+        );
+        assert_eq!(
+            explicit.streams[&downstream].state,
+            implicit.streams[&downstream].state
+        );
+        assert_eq!(
+            explicit.units[&heater].duty_w,
+            implicit.units[&heater].duty_w
+        );
+        let stream = &implicit.streams[&boundary];
+        assert_eq!(
+            stream.upstream_package_id,
+            Some(flowsheet_project::PackageId::DEFAULT)
+        );
+        assert_eq!(stream.package_id, Some(SCOPE_PACKAGE));
+        assert_eq!(implicit.units[&heater].package_id, Some(SCOPE_PACKAGE));
+
+        project.results = Some(implicit);
+        let json = project.to_json().unwrap();
+        assert!(json.contains("\"format_version\": 7"));
+        let loaded = Project::from_json(&json).unwrap();
+        assert_eq!(loaded.subflowsheets, project.subflowsheets);
+        assert_eq!(loaded.results, project.results);
+        let before = project.fingerprints_prepared(Some(&package));
+        project.subflowsheets[0].package = None;
+        let after = project.fingerprints_prepared(Some(&package));
+        assert_ne!(before.units[&feed], after.units[&feed]);
+        assert_ne!(before.units[&heater], after.units[&heater]);
+    }
+}
+
+#[test]
+fn cutter_destination_wins_inside_its_scope() {
+    let Network {
+        mut project,
+        feed,
+        cutter,
+        heater,
+        product,
+        inlet,
+        outlet,
+        ..
+    } = network(&references().cases[0]);
+    set_scope_package(&mut project, vec![feed, cutter, heater, product]);
+    assert!(
+        project
+            .flowsheet
+            .set_spec(cutter, spec(CutterDestination::Project))
+    );
+    let package = project.package.prepare().unwrap();
+    let result = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+    assert_eq!(result.units[&feed].package_id, Some(SCOPE_PACKAGE));
+    assert_eq!(result.streams[&inlet].package_id, Some(SCOPE_PACKAGE));
+    assert_eq!(result.streams[&outlet].package_id, None);
+    assert_eq!(result.units[&heater].package_id, None);
+}
+
+#[test]
+fn a_recycle_in_a_nondefault_scope_uses_its_package() {
+    let Network {
+        mut project,
+        feed,
+        cutter,
+        heater,
+        product,
+        downstream,
+        ..
+    } = network(&references().cases[0]);
+    let fs = &mut project.flowsheet;
+    fs.remove_unit(cutter).unwrap();
+    fs.disconnect(downstream).unwrap();
+    let mixer = fs.add_unit(UnitKind::Mixer);
+    let splitter = fs.add_unit(UnitKind::Splitter);
+    assert!(fs.set_spec(
+        splitter,
+        UnitSpec::Splitter {
+            fraction_to_first: Some(0.25)
+        }
+    ));
+    let fresh = fs
+        .connect(PortRef::new(feed, 0), PortRef::new(mixer, 0))
+        .unwrap();
+    fs.connect(PortRef::new(mixer, 2), PortRef::new(heater, 0))
+        .unwrap();
+    fs.connect(PortRef::new(heater, 1), PortRef::new(splitter, 0))
+        .unwrap();
+    let returned = fs
+        .connect(PortRef::new(splitter, 1), PortRef::new(mixer, 1))
+        .unwrap();
+    let export = fs
+        .connect(PortRef::new(splitter, 2), PortRef::new(product, 0))
+        .unwrap();
+    set_scope_package(&mut project, vec![mixer, splitter, heater]);
+    let package = project.package.prepare().unwrap();
+    let result = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+    assert!(result.recycle.unwrap().max_scaled_residual <= 1e-8);
+    assert_eq!(result.streams[&fresh].package_id, Some(SCOPE_PACKAGE));
+    assert_eq!(result.streams[&returned].package_id, Some(SCOPE_PACKAGE));
+    assert_eq!(
+        result.streams[&export].upstream_package_id,
+        Some(SCOPE_PACKAGE)
+    );
+    assert!((result.streams[&export].molar_flow_mol_s - 10.0).abs() < 1e-7);
+    assert!((result.streams[&returned].molar_flow_mol_s - 10.0 / 3.0).abs() < 1e-7);
+
+    let mut explicit = project.clone();
+    explicit.subflowsheets.clear();
+    explicit.flowsheet.disconnect(fresh).unwrap();
+    let cutter = explicit.flowsheet.add_unit(UnitKind::StreamCutter);
+    assert!(
+        explicit
+            .flowsheet
+            .set_spec(cutter, spec(CutterDestination::Package(SCOPE_PACKAGE)))
+    );
+    explicit
+        .flowsheet
+        .connect(PortRef::new(feed, 0), PortRef::new(cutter, 0))
+        .unwrap();
+    explicit
+        .flowsheet
+        .connect(PortRef::new(cutter, 1), PortRef::new(mixer, 0))
+        .unwrap();
+    let explicit = solve_project(&explicit, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+    assert_eq!(
+        explicit.streams[&returned].state,
+        result.streams[&returned].state
+    );
+
+    project.subflowsheets[0].solve_as_block =
+        Some(flowsheet_project::BlockSolveSettings::default());
+    let json = project.to_json().unwrap();
+    let mut project = Project::from_json(&json).unwrap();
+    assert_eq!(project.subflowsheets[0].package, Some(SCOPE_PACKAGE));
+    assert!(project.subflowsheets[0].solve_as_block.is_some());
+    let block = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+    assert!(
+        block.block_recycles[&1]
+            .tears
+            .iter()
+            .any(|&(id, _)| id == returned.0)
+    );
+    assert_eq!(block.streams[&returned].package_id, Some(SCOPE_PACKAGE));
+    assert_eq!(
+        block.streams[&export].upstream_package_id,
+        Some(SCOPE_PACKAGE)
+    );
+    assert!((block.streams[&export].molar_flow_mol_s - 10.0).abs() < 1e-7);
+
+    project.subflowsheets[0].units.retain(|&id| id != splitter);
+    let error = solve_project(&project, &package, |_| panic!("preflight only"), 0).unwrap_err();
+    assert!(error.message.contains("recycle crosses a package boundary"));
+    assert!(error.message.contains("SF-01"));
+    assert!(error.message.contains("Scope model"));
+}
+
+#[test]
+fn unsupported_implicit_pair_names_both_packages_and_the_scope() {
+    let Network {
+        mut project,
+        feed,
+        cutter,
+        heater,
+        product,
+        ..
+    } = network(&references().cases[0]);
+    project.flowsheet.remove_unit(cutter).unwrap();
+    project
+        .flowsheet
+        .connect(PortRef::new(feed, 0), PortRef::new(heater, 0))
+        .unwrap();
+    set_scope_package(&mut project, vec![heater, product]);
+    project
+        .package_library
+        .get_mut(&SCOPE_PACKAGE)
+        .unwrap()
+        .selection
+        .variant = project.package.variant;
+    let package = project.package.prepare().unwrap();
+    let error = solve_project(&project, &package, |_| panic!("preflight only"), 0).unwrap_err();
+    assert!(error.message.contains("SF-01"));
+    assert!(error.message.contains("Scope model"));
+    assert!(
+        error
+            .message
+            .contains(project.package.variant.descriptor().display_name)
+    );
+    assert!(
+        error
+            .message
+            .contains("missing stream cutter compatibility contract")
+    );
 }
 
 #[derive(Debug)]

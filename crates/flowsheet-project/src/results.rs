@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use thermo_types::{DiagnosticSeverity, Phase, ValidityStatus};
 
 use crate::{
-    Fingerprint, Fingerprints, PackageId, PreparedPackage, PreparedPackageLibrary, Provenance,
+    Fingerprint, Fingerprints, PackageId, PackageSelection, PreparedPackage,
+    PreparedPackageLibrary, ProjectPackageLibrary, Provenance,
 };
 
 /// Whether a stored result belongs to the current inputs.
@@ -239,6 +240,9 @@ pub struct StreamResult {
     /// Explicit package library entry used for this result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_id: Option<PackageId>,
+    /// Source-side package of a stream with an implicit boundary transition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_package_id: Option<PackageId>,
     /// Free carrier molar flow, mol/s.
     pub molar_flow_mol_s: f64,
     /// Total mass flow, kg/s.
@@ -1876,6 +1880,7 @@ impl ResultSet {
             }
         }
         for (id, stream) in &mut self.streams {
+            stream.upstream_package_id = calc.stream_package_transition(*id).map(|t| t.source);
             if let Some(package) = calc
                 .stream_package(*id)
                 .filter(|id| *id != PackageId::DEFAULT)
@@ -2262,8 +2267,19 @@ impl ResultSet {
 
     /// Describes the first stored component array with a
     /// component count different from the package, if any.
-    pub(crate) fn first_component_mismatch(&self, components: usize) -> Option<String> {
+    pub(crate) fn first_component_mismatch(
+        &self,
+        default: &PackageSelection,
+        library: &ProjectPackageLibrary,
+    ) -> Option<String> {
+        let count = |id: Option<PackageId>| {
+            id.and_then(|id| library.get(&id))
+                .map_or(default.components.len(), |entry| {
+                    entry.selection.components.len()
+                })
+        };
         for (id, u) in &self.units {
+            let components = count(u.package_id);
             if let Some(r) = &u.audit_residuals
                 && r.component_flows_mol_s.len() != components
             {
@@ -2300,6 +2316,7 @@ impl ResultSet {
         }
         for (id, s) in &self.streams {
             let Some(state) = &s.state else { continue };
+            let components = count(s.package_id);
             if state.mole_fractions.len() != components {
                 return Some(format!(
                     "stored result of stream {id} has {} mole fractions for {components} components",
@@ -2420,6 +2437,7 @@ fn stream_result(s: &MaterialStream, fingerprint: Fingerprint) -> StreamResult {
         fingerprint,
         provenance: None,
         package_id: None,
+        upstream_package_id: None,
         molar_flow_mol_s: s.molar_flow_mol_s,
         mass_flow_kg_s: s.mass_flow_kg_s(),
         engineering_liquid_volume_flow_m3_s: None,

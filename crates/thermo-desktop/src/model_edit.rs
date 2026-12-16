@@ -6,10 +6,10 @@ use flowsheet_core::units::columns::packing::PackedCalculation;
 use flowsheet_core::units::heat_transport::PipeFlowModel;
 use flowsheet_core::units::simple_logical::CutterDestination;
 use flowsheet_core::units::{ColumnSpec, HeatTransportSpec, SimpleLogicalSpec};
-use flowsheet_core::{CalculationStatus, UnitKind, UnitSpec};
+use flowsheet_core::{CalculationStatus, PackageId, UnitKind, UnitSpec};
 use flowsheet_project::{
     FeedFractions, InventoryControlStudy, PackageChoice, PackageSelection, PreparedPackage,
-    PreparedPackageLibrary, input_issues,
+    PreparedPackageLibrary, SubflowsheetTree, input_issues_for,
 };
 
 use crate::editor::Editor;
@@ -107,13 +107,17 @@ impl ModelChange {
         self.check_cutters(ed, current, prepared);
         self.prerequisites
             .extend(ed.fs.recycle_diagnostics().into_iter().map(|d| d.message));
-        let input_issues = input_issues(&ed.fs, &ed.feeds, &self.proposed);
+        let tree = SubflowsheetTree::new(&ed.subflowsheets);
+        let input_issues = input_issues_for(&ed.fs, &ed.feeds, |id| {
+            tree.package_for_unit(id, &self.proposed, &ed.package_library)
+        });
         let units_with_input_issues: HashSet<_> =
             input_issues.iter().map(|issue| issue.unit).collect();
         let package = prepared.package();
         for unit in ed.fs.units() {
-            // Feeds always use the default package. Cutter contracts
-            // preserve the component roster and caloric basis.
+            if tree.package_id_for_unit(unit.id) != PackageId::DEFAULT {
+                continue;
+            }
             if unit.kind == UnitKind::Feed
                 && let Some(fractions) = ed.feeds.get(&unit.id)
                 && !units_with_input_issues.contains(&unit.id)
@@ -204,19 +208,24 @@ impl ModelChange {
                 }
             })
             .collect();
-        if cutters.is_empty() {
+        let scoped = ed.subflowsheets.iter().any(|w| w.package.is_some());
+        if cutters.is_empty() && !scoped {
             return;
         }
-        if cutters
-            .iter()
-            .any(|(_, destination)| matches!(destination, Some(CutterDestination::Package(_))))
+        let mut assignments = SubflowsheetTree::new(&ed.subflowsheets)
+            .package_assignments(prepared.selection(), &ed.package_library);
+        if scoped
+            || cutters
+                .iter()
+                .any(|(_, destination)| matches!(destination, Some(CutterDestination::Package(_))))
         {
             match PreparedPackageLibrary::prepare(prepared, &ed.package_library, &ed.fs) {
                 Ok(library) => {
-                    if let Err(error) = ed
-                        .fs
-                        .check_stream_cutter_configuration(prepared.package(), &library.models())
-                    {
+                    if let Err(error) = ed.fs.package_transitions(
+                        prepared.package(),
+                        &library.models(),
+                        &assignments,
+                    ) {
                         self.prerequisites.push(error.message);
                     }
                 }
@@ -255,12 +264,22 @@ impl ModelChange {
                     );
                     self.effects.push(format!("{tag} · {before} to {after}"));
                 }
-                if let Err(error) = ed.fs.check_stream_cutter_configuration(
+                assignments.names.insert(
+                    PackageId::LEGACY_ALTERNATE,
+                    alternate
+                        .selection()
+                        .variant
+                        .descriptor()
+                        .display_name
+                        .into(),
+                );
+                if let Err(error) = ed.fs.package_transitions(
                     prepared.package(),
                     &flowsheet_core::PackageLibrary::from([(
                         flowsheet_core::PackageId::LEGACY_ALTERNATE,
                         alternate.package(),
                     )]),
+                    &assignments,
                 ) && error.diagnostics.is_empty()
                 {
                     let text = if let Some(unit) = error.unit.and_then(|id| ed.fs.unit(id))

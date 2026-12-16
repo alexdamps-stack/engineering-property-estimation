@@ -155,7 +155,7 @@ fn checks_library_contracts_before_calculation() {
 
     project.package_library.remove(&BM);
     let failure = solve(&project);
-    assert!(failure.message.contains("destination package 2 is missing"));
+    assert!(failure.message.contains("destination package is missing"));
 }
 
 #[test]
@@ -207,6 +207,7 @@ fn package_library_and_nested_windows_share_format_seven() {
             name: None,
             parent: None,
             solve_as_block: None,
+            package: None,
         },
         Subflowsheet {
             units: inner,
@@ -215,6 +216,7 @@ fn package_library_and_nested_windows_share_format_seven() {
             name: None,
             parent: Some(1),
             solve_as_block: None,
+            package: None,
         },
     ];
     let json = project.to_json().unwrap();

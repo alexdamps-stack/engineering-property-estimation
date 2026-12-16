@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flowsheet_core::{Flowsheet, SolveBlock, Stream, UnitId};
+use flowsheet_core::{Flowsheet, PackageAssignments, PackageScope, SolveBlock, Stream, UnitId};
 
-use crate::{ProjectError, Subflowsheet};
+use crate::{PackageId, PackageSelection, ProjectError, ProjectPackageLibrary, Subflowsheet};
 
 pub const MAX_SUBFLOWSHEET_DEPTH: usize = 8;
 
@@ -138,6 +138,64 @@ impl<'a> SubflowsheetTree<'a> {
             .filter(move |s| units.contains(&s.from.unit) != units.contains(&s.to.unit))
     }
 
+    pub fn package_scope(&self, index: usize) -> Option<&'a Subflowsheet> {
+        std::iter::once(index)
+            .chain(self.ancestors(index))
+            .map(|index| &self.windows[index])
+            .find(|window| window.package.is_some())
+    }
+
+    pub fn package_id_for_unit(&self, id: UnitId) -> PackageId {
+        self.innermost(id)
+            .and_then(|index| self.package_scope(index))
+            .and_then(|window| window.package)
+            .unwrap_or(PackageId::DEFAULT)
+    }
+
+    pub fn package_for_unit(
+        &self,
+        id: UnitId,
+        default: &'a PackageSelection,
+        library: &'a ProjectPackageLibrary,
+    ) -> &'a PackageSelection {
+        library
+            .get(&self.package_id_for_unit(id))
+            .map_or(default, |entry| &entry.selection)
+    }
+
+    pub fn package_assignments(
+        &self,
+        default: &PackageSelection,
+        library: &ProjectPackageLibrary,
+    ) -> PackageAssignments {
+        let scopes: Vec<_> = (0..self.windows.len())
+            .map(|index| {
+                self.package_scope(index).map(|window| PackageScope {
+                    tag: window.tag,
+                    name: window.title(),
+                    package: window.package.expect("configured scope"),
+                })
+            })
+            .collect();
+        PackageAssignments {
+            scopes: self
+                .owners
+                .iter()
+                .filter_map(|(&unit, &index)| Some((unit, scopes[index].clone()?)))
+                .collect(),
+            names: std::iter::once((
+                PackageId::DEFAULT,
+                default.variant.descriptor().display_name.into(),
+            ))
+            .chain(
+                library
+                    .iter()
+                    .map(|(&id, entry)| (id, entry.display_name().into())),
+            )
+            .collect(),
+        }
+    }
+
     pub fn path(&self, index: usize) -> String {
         let mut path: Vec<_> = std::iter::once(index)
             .chain(self.ancestors(index))
@@ -151,6 +209,7 @@ impl<'a> SubflowsheetTree<'a> {
 pub(crate) fn validate_windows(
     windows: &[Subflowsheet],
     fs: &Flowsheet,
+    library: &ProjectPackageLibrary,
 ) -> Result<(), ProjectError> {
     let tree = SubflowsheetTree::new(windows);
     if tree.by_tag.len() != windows.len() || tree.by_tag.contains_key(&0) {
@@ -165,6 +224,15 @@ pub(crate) fn validate_windows(
                 .options()
                 .validate()
                 .map_err(|e| ProjectError::Invalid(format!("{}: {}", window.title(), e.message)))?;
+        }
+        if let Some(id) = window.package
+            && id != PackageId::DEFAULT
+            && !library.contains_key(&id)
+        {
+            return Err(ProjectError::Invalid(format!(
+                "{} refers to a missing property package.",
+                window.title()
+            )));
         }
         if window.parent.is_some() && tree.parent(i).is_none() {
             return Err(ProjectError::Invalid(

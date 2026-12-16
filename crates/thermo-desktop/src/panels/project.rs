@@ -381,7 +381,7 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
             UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(_))
         )
     }) {
-        project_section(ui, "Stream Cutter package assignments", |ui| {
+        project_section(ui, "Stream cutter package assignments", |ui| {
             cutter = cutter_assignments(ui, &ed.fs, prepared, package.variant, &ed.package_library);
         });
     }
@@ -815,12 +815,12 @@ fn package_library(ui: &mut Ui, ed: &mut Editor) {
                     if entry.name.is_some() {
                         ui.label(entry.selection.variant.descriptor().display_name);
                     }
-                    let used = package_is_used(&ed.fs, id);
+                    let used = package_is_used(&ed.fs, id)
+                        || ed.subflowsheets.iter().any(|w| w.package == Some(id));
                     let button =
                         ui.add_enabled(!used, Button::new(format!("Remove package {}", id.0)));
                     if used {
-                        button
-                            .on_disabled_hover_text("This package is assigned to a stream cutter.");
+                        button.on_disabled_hover_text("This package is assigned in the flowsheet.");
                     } else if button.clicked() {
                         remove = Some(id);
                     }

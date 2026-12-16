@@ -35,6 +35,7 @@ impl Editor {
                 name: None,
                 parent,
                 solve_as_block: None,
+                package: None,
             });
             inputs.prune_subflowsheets();
         });
@@ -668,7 +669,7 @@ fn draw_summary(
     }
 }
 
-pub(super) fn summary_lines(
+pub(crate) fn summary_lines(
     ed: &Editor,
     members: &[UnitId],
     statuses: &HashMap<UnitId, ItemStatus>,

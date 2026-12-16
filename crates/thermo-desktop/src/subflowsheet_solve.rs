@@ -4,6 +4,7 @@ use flowsheet_project::{BlockSolveSettings, Currency, Fingerprints, Subflowsheet
 
 use crate::{canvas, editor::Editor};
 
+#[derive(Clone)]
 pub(crate) struct SettingsDraft {
     enabled: bool,
     method: RecycleSolver,
@@ -70,6 +71,42 @@ impl SettingsDraft {
             maximum_iterations: self.maximum_iterations,
         }))
     }
+}
+
+pub(crate) fn show_settings(ui: &mut Ui, ed: &mut Editor, index: usize) {
+    let window = &ed.subflowsheets[index];
+    let tag = window.tag;
+    let saved = window.solve_as_block;
+    let id = ui.make_persistent_id(("block settings", ed.project_generation, tag));
+    let mut draft = ui.data_mut(|data| {
+        data.get_temp::<(Option<BlockSolveSettings>, SettingsDraft)>(id)
+            .filter(|(basis, _)| *basis == saved)
+            .map_or_else(|| SettingsDraft::new(saved), |(_, draft)| draft)
+    });
+    draft.controls(ui, false);
+    let settings = draft.settings();
+    if let Err(message) = settings {
+        ui.label(message);
+    }
+    if ui
+        .add_enabled(
+            settings.is_ok_and(|settings| settings != saved),
+            egui::Button::new("Apply solve settings"),
+        )
+        .clicked()
+        && let Ok(settings) = settings
+    {
+        ed.edit_infallible(
+            "change sub-flowsheet solve settings".into(),
+            None,
+            |inputs| {
+                inputs.subflowsheets[index].solve_as_block = settings;
+            },
+        );
+    } else {
+        ui.data_mut(|data| data.insert_temp(id, (saved, draft)));
+    }
+    show_report(ui, ed, tag);
 }
 
 pub(crate) fn report_summary(report: &BlockConvergence) -> String {

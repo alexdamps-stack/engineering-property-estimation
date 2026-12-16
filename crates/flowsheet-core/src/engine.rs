@@ -6,8 +6,8 @@ use crate::units::multiphase::{
     DecanterSizingResult, DecanterSpec, MultiphaseSeparatorSpec, decanter,
 };
 use crate::units::simple_logical::{
-    AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions, SetSpec,
-    SpreadsheetResults, SpreadsheetSpec, audit,
+    AdjustResult, AuditSource, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions,
+    SetSpec, SpreadsheetResults, SpreadsheetSpec, audit,
 };
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput, UnitWarmStart};
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     SeparatorThermal, SpecIssue, SpecProblem, Stream, StreamId, ThermalSpec, Unit, UnitId,
     UnitKind, UnitSpec,
 };
-use crate::{PackageId, PackageLibrary};
+use crate::{PackageAssignments, PackageId, PackageLibrary, PackageTransition, RecycleOptions};
 use property_packages::{EquilibriumState, FlowsheetPackage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -233,6 +233,8 @@ pub struct Calculation {
     package_identity: std::sync::Arc<()>,
     library_identities: BTreeMap<PackageId, std::sync::Arc<()>>,
     unit_packages: BTreeMap<UnitId, PackageId>,
+    package_transitions: BTreeMap<StreamId, PackageTransition>,
+    pub(crate) upstream_streams: BTreeMap<StreamId, MaterialStream>,
     linked_units: BTreeMap<UnitId, Unit>,
     pub order: Vec<UnitId>,
     pub streams: BTreeMap<StreamId, MaterialStream>,
@@ -271,7 +273,22 @@ impl Calculation {
     /// The package carried by a solved material stream.
     pub fn stream_package(&self, id: StreamId) -> Option<PackageId> {
         self.streams.get(&id)?;
-        Some(self.assigned_package(self.saved_topology.stream(id)?.from.unit))
+        Some(self.package_transitions.get(&id).map_or_else(
+            || {
+                self.assigned_package(
+                    self.saved_topology
+                        .stream(id)
+                        .expect("solved stream")
+                        .from
+                        .unit,
+                )
+            },
+            |transition| transition.destination,
+        ))
+    }
+
+    pub fn stream_package_transition(&self, id: StreamId) -> Option<PackageTransition> {
+        self.package_transitions.get(&id).copied()
     }
 
     fn assigned_package(&self, id: UnitId) -> PackageId {
@@ -577,14 +594,25 @@ impl Flowsheet {
                 // All trials, balance closures and logical cells use equilibrium
                 // values. Only the returned streams need report-side transport.
                 for (&id, stream) in &mut report.streams {
+                    let source = self.stream(id).expect("reported material stream").from.unit;
+                    let package_id = report.package_transitions.get(&id).map_or_else(
+                        || {
+                            report
+                                .unit_packages
+                                .get(&source)
+                                .copied()
+                                .unwrap_or(PackageId::DEFAULT)
+                        },
+                        |transition| transition.destination,
+                    );
                     let Some(state) = stream.state.as_mut() else {
                         continue;
                     };
-                    let source = self.stream(id).expect("reported material stream").from.unit;
-                    let package = report
-                        .unit_packages
-                        .get(&source)
-                        .map_or(project, |id| library[id]);
+                    let package = if package_id == PackageId::DEFAULT {
+                        project
+                    } else {
+                        library[&package_id]
+                    };
                     property_packages::annotate_transport(package, state);
                 }
                 Ok(report)
@@ -611,7 +639,7 @@ impl Flowsheet {
         )
     }
 
-    /// Solves an acyclic flowsheet with an explicit PR/PR-BM package pair.
+    /// Solves a flowsheet with an explicit PR/PR-BM package pair.
     /// Feeds use the project package. Material connections carry the source
     /// unit's package, and only a configured stream cutter can change it.
     pub fn solve_with_stream_cutters(
@@ -629,7 +657,7 @@ impl Flowsheet {
         )
     }
 
-    /// Solves an acyclic network with explicit package assignments at stream cutters.
+    /// Solves a network with explicit package assignments at stream cutters.
     pub fn solve_with_package_library(
         &self,
         project: &dyn FlowsheetPackage,
@@ -637,40 +665,67 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        self.check_cutter_cycle()?;
+        self.solve_with_package_assignments(
+            project,
+            library,
+            &PackageAssignments::default(),
+            feeds,
+            None,
+            RecycleOptions::default(),
+            progress,
+        )
+    }
+
+    /// Solves with implicit transitions at scope boundaries and explicit cutters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_with_package_assignments(
+        &self,
+        project: &dyn FlowsheetPackage,
+        library: &PackageLibrary<'_>,
+        assignments: &PackageAssignments,
+        feeds: &FeedCompositions,
+        guesses: Option<&BTreeMap<StreamId, MaterialStream>>,
+        options: RecycleOptions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        let regions = PackageRegions::assign(self, project, library, assignments)?;
         self.solve_outer(project, library, progress, |trial, progress| {
-            let order = trial.calculation_order()?;
-            let regions = PackageRegions::assign(trial, &order, project, library)?;
-            trial.solve_order(self, &regions, feeds, order, progress)
+            if let Some(guesses) = guesses {
+                trial.solve_with_tears(self, &regions, feeds, guesses, options, progress)
+            } else {
+                trial.solve_automatic_tears(self, &regions, feeds, options, progress)
+            }
         })
     }
 
-    pub(crate) fn check_cutter_cycle(&self) -> Result<(), SolveError> {
-        if self.find_cycle().is_some() {
-            return Err(SolveError {
-                unit: self
-                    .units()
-                    .find(|u| u.kind == UnitKind::StreamCutter)
-                    .map(|u| u.id),
-                message: "Projects with stream cutters require an acyclic flowsheet.".into(),
-                diagnostics: vec![],
-                recycle: None,
-                cancelled: false,
-            });
-        }
-        Ok(())
-    }
-
-    /// Validate the cutter topology and destinations without calculating any states.
+    /// Validates cutter destinations without calculating any states.
     pub fn check_stream_cutter_configuration(
         &self,
         project: &dyn FlowsheetPackage,
         library: &PackageLibrary<'_>,
     ) -> Result<(), SolveError> {
-        self.check_cutter_cycle()?;
-        let order = self.calculation_order()?;
-        PackageRegions::assign(self, &order, project, library)?;
+        self.package_transitions(project, library, &PackageAssignments::default())?;
         Ok(())
+    }
+
+    /// Returns configured boundary transitions without calculating any states.
+    pub fn package_transitions(
+        &self,
+        project: &dyn FlowsheetPackage,
+        library: &PackageLibrary<'_>,
+        assignments: &PackageAssignments,
+    ) -> Result<BTreeMap<StreamId, PackageTransition>, SolveError> {
+        Ok(PackageRegions::assign(self, project, library, assignments)?.transitions)
+    }
+
+    pub(crate) fn solve_acyclic_regions(
+        &self,
+        saved: &Flowsheet,
+        regions: &PackageRegions<'_>,
+        feeds: &FeedCompositions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        self.solve_order(saved, regions, feeds, self.calculation_order()?, progress)
     }
 
     fn solve_order(
@@ -694,7 +749,7 @@ impl Flowsheet {
             },
             &mut progress,
         )?;
-        self.audit_balances(&mut report, regions.project.component_ids().len(), progress)?;
+        self.audit_balances(&mut report, regions, progress)?;
         report.evaluate_spreadsheets();
         Ok(report)
     }
@@ -716,7 +771,7 @@ impl Flowsheet {
             if u.kind == UnitKind::StreamCutter && regions.library.is_empty() {
                 return Err(fail(
                     u.id,
-                    "stream cutters require an acyclic solve with a package library".into(),
+                    "stream cutters require a solve with a package library".into(),
                 ));
             }
             let package = regions.for_unit(u.id);
@@ -800,6 +855,8 @@ impl Flowsheet {
                 .map(|id| (*id, regions.library[id].identity().clone()))
                 .collect(),
             unit_packages: regions.units.clone(),
+            package_transitions: regions.transitions.clone(),
+            upstream_streams: BTreeMap::new(),
             linked_units: BTreeMap::new(),
             order: Vec::with_capacity(capacity),
             streams: BTreeMap::new(),
@@ -895,6 +952,9 @@ impl Flowsheet {
                         .remove(s)
                         .expect("invariant material outlet");
                     report.streams.insert(*s, result);
+                    if let Some(upstream) = previous.upstream_streams.remove(s) {
+                        report.upstream_streams.insert(*s, upstream);
+                    }
                 }
                 report.units.insert(id, result);
                 continue;
@@ -1068,7 +1128,19 @@ impl Flowsheet {
             }
             for (stream, result) in ports.material_outlets.iter().zip(outlets) {
                 if let Some(s) = stream {
-                    report.streams.insert(*s, result);
+                    let converted = regions.transition(*s, &result).map_err(|message| {
+                        let stream = self.stream(*s).expect("connected outlet");
+                        fail(
+                            stream.to.unit,
+                            format!("{} package transition: {message}", stream.name),
+                        )
+                    })?;
+                    if let Some(converted) = converted {
+                        report.upstream_streams.insert(*s, result);
+                        report.streams.insert(*s, converted);
+                    } else {
+                        report.streams.insert(*s, result);
+                    }
                 }
             }
             report.units.insert(
@@ -1114,7 +1186,7 @@ impl Flowsheet {
     pub(crate) fn audit_balances(
         &self,
         report: &mut Calculation,
-        count: usize,
+        regions: &PackageRegions<'_>,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<(), SolveError> {
         let iteration = report.recycle.as_ref().map_or(0, |r| r.iterations);
@@ -1134,13 +1206,32 @@ impl Flowsheet {
                 return Err(SolveError::cancelled());
             }
             let start = Instant::now();
-            let result = audit(self, report, references, count).map_err(|message| SolveError {
+            let package = regions.for_unit(unit.id);
+            let fail = |message| SolveError {
                 unit: Some(unit.id),
                 message: format!("{}: {message}", unit.name),
                 diagnostics: vec![],
                 recycle: None,
                 cancelled: false,
-            })?;
+            };
+            for reference in references {
+                let referenced = match reference.source {
+                    AuditSource::Material(id) => {
+                        self.stream(id).map(|stream| regions.for_stream(stream))
+                    }
+                    AuditSource::UnitTerms(id) => Some(regions.for_unit(id)),
+                    AuditSource::Energy(_) => None,
+                };
+                if referenced.is_some_and(|other| other.component_ids() != package.component_ids())
+                {
+                    return Err(fail(format!(
+                        "{} has a different component roster from the balance audit",
+                        reference.source
+                    )));
+                }
+            }
+            let result =
+                audit(self, report, references, package.component_ids().len()).map_err(fail)?;
             report.order.push(unit.id);
             report.units.insert(unit.id, result);
             crate::performance::unit_finished(unit.id, start);

@@ -1,5 +1,6 @@
 //! Scaled, simultaneous Broyden updates for material tear streams.
 use super::{MaterialStream, TearStates, TearVariables, WegsteinUpdate, molar_thermal_scale};
+use crate::StreamId;
 use property_packages::FlowsheetPackage;
 
 #[derive(Default)]
@@ -12,13 +13,12 @@ pub(super) struct BroydenUpdate {
 }
 
 impl BroydenUpdate {
-    pub(super) fn propose(
+    pub(super) fn propose<'a>(
         &mut self,
         wegstein: &WegsteinUpdate,
         inputs: &TearStates,
         outputs: &TearStates,
-        package: &dyn FlowsheetPackage,
-        count: usize,
+        package_for: impl Fn(StreamId) -> &'a dyn FlowsheetPackage,
     ) -> Option<TearStates> {
         let stack = |values: &mut Vec<_>, variables: &TearVariables| {
             values.extend_from_slice(&variables.components);
@@ -35,6 +35,7 @@ impl BroydenUpdate {
         let mut g1 = Vec::new();
         let mut floors = Vec::new();
         for (&id, input) in inputs {
+            let count = package_for(id).component_ids().len();
             let output = &outputs[&id];
             let previous = wegstein.history.get(&id)?;
             let x = TearVariables::from_stream(input, count);
@@ -107,10 +108,14 @@ impl BroydenUpdate {
         if proposed == x1 || proposed.iter().any(|x| !x.is_finite()) {
             return None;
         }
+        let mut offset = 0;
         inputs
             .keys()
-            .zip(proposed.chunks_exact(count + 2))
-            .map(|(&id, point)| {
+            .map(|&id| {
+                let package = package_for(id);
+                let count = package.component_ids().len();
+                let point = &proposed[offset..offset + count + 2];
+                offset += count + 2;
                 let output = &outputs[&id];
                 let proposal = if output.molar_flow_mol_s == 0.0 {
                     output.clone()

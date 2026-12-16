@@ -64,7 +64,14 @@ pub(super) fn stream_properties(
     }
     section_heading(ui, "Results");
     let u = ed.display();
-    let components = component_names(ed);
+    let components = ed
+        .stream_presentation(id, &fps)
+        .material
+        .and_then(|result| ed.package_library.get(&result.package_id?))
+        .map_or_else(
+            || component_names(ed),
+            |entry| entry.selection.components.clone(),
+        );
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let stale = status == Some(ItemStatus::Stale);
@@ -110,6 +117,11 @@ pub(super) fn stream_properties(
             });
         particle_results(ui, r, u, stale);
         let Some(s) = &r.state else {
+            if r.upstream_package_id.is_some() {
+                ui.collapsing("Diagnostics and provenance", |ui| {
+                    package_provenance(ui, ed, r)
+                });
+            }
             if r.particle_populations.is_empty() {
                 ui.label(
                     RichText::new("Absent phase: zero flow and no thermodynamic state.").weak(),
@@ -227,9 +239,7 @@ pub(super) fn stream_properties(
                         ));
                     }
                 }
-                if let Some(id) = r.package_id {
-                    ui.label(format!("Library package {}", id.0));
-                }
+                package_provenance(ui, ed, r);
                 ui.label(format!("Model {} ({})", p.model, p.model_version));
                 ui.label(format!("Data {} ({})", p.data, p.data_version));
                 if let Some(reference) = &p.caloric_reference {
@@ -268,6 +278,21 @@ pub(super) fn stream_properties(
     });
     ui.add_space(12.0);
     None
+}
+
+fn package_provenance(ui: &mut Ui, ed: &Editor, result: &StreamResult) {
+    if let Some(source) = result.upstream_package_id {
+        let destination = result
+            .package_id
+            .unwrap_or(flowsheet_core::PackageId::DEFAULT);
+        ui.label(format!("Source package: {}", ed.package_name(source)));
+        ui.label(format!(
+            "Destination package: {}",
+            ed.package_name(destination)
+        ));
+    } else if let Some(id) = result.package_id {
+        ui.label(format!("Property package: {}", ed.package_name(id)));
+    }
 }
 
 pub(super) fn particle_results(ui: &mut Ui, r: &StreamResult, u: UnitDisplay, stale: bool) {
