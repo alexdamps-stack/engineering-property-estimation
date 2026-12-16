@@ -6394,6 +6394,7 @@ fn check_snapshot(h: &mut Harness<FlowsheetApp>, name: &str) {
                 | "inspector_roles_column_light_classic"
                 | "inspector_roles_feed_light_classic"
                 | "inspector_roles_heater_light_classic"
+                | "mea_stream_table_light"
                 | "palette_dark"
                 | "particle_feed_distribution_light"
         ) {
