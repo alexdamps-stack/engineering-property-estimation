@@ -176,6 +176,15 @@ impl EditInputs {
 }
 
 impl ProjectClipboard {
+    pub(crate) fn map_scope_packages(
+        &mut self,
+        map: impl Fn(u64, Option<crate::PackageId>) -> Option<crate::PackageId>,
+    ) {
+        for scope in &mut self.subflowsheets {
+            scope.package = map(scope.tag, scope.package);
+        }
+    }
+
     pub fn overlaps(&self, layout: &BTreeMap<UnitId, [f32; 2]>, offset: [f32; 2]) -> bool {
         self.layout.values().any(|[x, y]| {
             layout.values().any(|[other_x, other_y]| {

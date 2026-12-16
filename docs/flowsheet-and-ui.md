@@ -431,6 +431,32 @@ inspector identifies the package on each side.
 The project saves each window's parent tag, direct members, minimized state,
 tag, name, package setting, and block solve settings.
 
+#### Reusing a sub-flowsheet
+
+Select a sub-flowsheet and choose **Save as template…** in its inspector,
+context menu, or the Flowsheet menu. In the destination project, choose
+**Insert → Sub-flowsheet from template…** and open the saved JSON file.
+The inserted window and its equipment and streams receive fresh tags, and
+the layout, nested windows, specifications, and block solve settings are
+preserved. Streams crossing the saved window's boundary leave free equipment
+ports. Restore minimized windows to connect those ports.
+
+The destination project must include the template's components by canonical
+ID. Feed mole fractions follow those IDs when the component order differs.
+Scopes that inherit the original project default use the destination default.
+Explicit package selections, including a selection inherited from an enclosing
+window outside the template, are matched by model and package inputs. The
+destination reuses a matching package or adds it to its library. The template's
+reactor sets and their member reactions are added to the reaction library,
+with names like **Conversion (2)** when a name is taken. Insertion feedback
+lists the renamed entries.
+
+One Undo removes the inserted window, its contents, and any packages or
+reaction definitions added by the insertion. The template format has its own
+top-level `format_version` (currently 1) and a 64 MiB limit. An unsupported
+version, missing component, or unavailable package leaves the project
+unchanged.
+
 #### Block solving
 
 Open **Sub-flowsheet solve settings** in the sub-flowsheet inspector,

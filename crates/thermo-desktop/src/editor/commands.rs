@@ -1,10 +1,14 @@
 //! Adapter between desktop state and the GUI-independent edit history.
 
+use std::path::Path;
+
 use eframe::egui::{Id, Pos2, Rect, Vec2, pos2};
 use flowsheet_core::{ReactionLibrary, RecycleSolver, UnitId};
-use flowsheet_project::{EditInputs, InventoryControlStudy, ProjectClipboard, SubflowsheetTree};
+use flowsheet_project::{
+    EditInputs, InventoryControlStudy, ProjectClipboard, SubflowsheetTemplate, SubflowsheetTree,
+};
 
-use super::{Editor, Selection};
+use super::{Editor, FeedbackAction, Selection};
 use crate::view::{snap, unit_block_rect};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -419,6 +423,53 @@ impl Editor {
     pub(crate) fn paste_at(&mut self, center: Option<Pos2>) -> Option<UnitId> {
         let (tag, clipboard) = self.clipboard.as_ref()?.clone();
         self.insert_copy(&clipboard, format!("paste {tag}"), center)
+    }
+
+    pub(crate) fn save_subflowsheet_template(
+        &mut self,
+        tag: u64,
+        path: &Path,
+    ) -> Result<(), String> {
+        SubflowsheetTemplate::capture(&self.edit_inputs(), tag)?.save(path)?;
+        self.report_action(
+            FeedbackAction::SaveSubflowsheetTemplate,
+            Ok(format!("Saved template to {}.", path.display())),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn insert_subflowsheet_template(&mut self, path: &Path) -> Result<(), String> {
+        let template = SubflowsheetTemplate::load(path)?;
+        let (min, max) = template.layout_bounds();
+        let center = pos2(min[0].midpoint(max[0]), min[1].midpoint(max[1]));
+        let offset = self.content_bounds().map_or_else(
+            || -center.to_vec2(),
+            |bounds| pos2(bounds.right() + 120.0, bounds.center().y) - pos2(min[0], center.y),
+        );
+        let inserted = self.edit(None, |inputs| {
+            let inserted = template.insert(inputs, [offset.x, offset.y])?;
+            Ok::<_, String>((inserted, "insert sub-flowsheet template".into()))
+        })?;
+        let index = SubflowsheetTree::new(&self.subflowsheets)
+            .by_tag(inserted.tag)
+            .expect("inserted window");
+        self.select_window(index);
+        if self.canvas_rect.is_positive() {
+            let placed = self.viewport.to_screen(self.canvas_rect, center + offset);
+            self.viewport.pan += self.canvas_rect.center() - placed;
+        }
+        let title = self.subflowsheets[index].title();
+        let mut message = format!("Inserted {title}.");
+        for (kind, renamed) in [
+            ("Reaction set", inserted.renamed_sets),
+            ("Reaction", inserted.renamed_reactions),
+        ] {
+            for (old, new) in renamed {
+                message.push_str(&format!("\n{kind} “{old}” imported as “{new}”."));
+            }
+        }
+        self.report_action(FeedbackAction::InsertSubflowsheetTemplate, Ok(message));
+        Ok(())
     }
 
     pub fn duplicate(&mut self) -> Option<UnitId> {
