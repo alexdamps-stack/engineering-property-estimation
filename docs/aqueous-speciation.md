@@ -1,5 +1,9 @@
 # Single-liquid aqueous speciation
 
+The experimental [Aqueous MEA capture property package](aqueous-amine-status.md#package-work)
+uses reduced eNRTL speciation in its liquid phase during a flowsheet TP or PH
+solve. Its true species are reported on an apparent liquid mole basis.
+
 The explicit aqueous path calls
 `thermo_data::aqueous::recognize_aqueous_electrolyte` with apparent
 `(ComponentId, mol)` pairs. A feed of known components without a positive salt

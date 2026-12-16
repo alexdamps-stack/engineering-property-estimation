@@ -1,4 +1,4 @@
-use thermo_solvers::speciation::{MeaCaptureScreen, MeaLiquidPhase, REDUCED_MEA_SPECIES_IDS};
+use thermo_solvers::speciation::{MeaCaptureScreen, MeaLiquidPhase};
 use thermo_types::{CalculationError as Error, Phase, Pressure, Temperature, ValidityStatus};
 
 use super::{Departures, ReactiveMeaPackage, unsupported};
@@ -63,7 +63,7 @@ impl ReactiveMeaPackage {
         Ok(EquilibriumPhase {
             phase: Phase::Liquid,
             speciation: Some(LiquidSpeciation {
-                species: REDUCED_MEA_SPECIES_IDS
+                species: Self::LIQUID_SPECIES_IDS
                     .into_iter()
                     .enumerate()
                     .map(|(i, id)| LiquidSpecies {

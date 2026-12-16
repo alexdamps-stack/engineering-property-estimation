@@ -16,8 +16,9 @@ use thermo_solvers::PhFlashOptions;
 use thermo_types::{ComponentId, Composition, CompositionBasis, DataMetadata, NormalizationPolicy};
 
 use crate::{
-    AminePackage, CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage,
-    KclBrinePackage, NrtlPackage, ReactiveMeaPackage, RefrigerantPackage,
+    AminePackage, CostaldLiquidDensity, CubicPackage, EosCgKnockoutPackage, EosCgPackage,
+    FlowsheetPackage, GergPackage, KclBrinePackage, NrtlPackage, ReactiveMeaPackage,
+    RefrigerantPackage,
 };
 
 /// Property model available to the Engineering Tools applications.
@@ -35,6 +36,8 @@ pub enum PackageChoice {
     Gerg2008,
     #[serde(rename = "EOS-CG-2021")]
     EosCg2021,
+    #[serde(rename = "EOS-CG-2021-Water")]
+    EosCg2021Water,
     #[serde(rename = "NRTL-IG")]
     NrtlIdealGas,
     #[serde(rename = "Aqueous-Henry-IG")]
@@ -51,12 +54,13 @@ pub enum PackageChoice {
 }
 
 impl PackageChoice {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::PengRobinsonBostonMathias,
         Self::PengRobinson,
         Self::SoaveRedlichKwong,
         Self::Gerg2008,
         Self::EosCg2021,
+        Self::EosCg2021Water,
         Self::NrtlIdealGas,
         Self::AqueousHenryIdealGas,
         Self::KclBrine,
@@ -76,6 +80,7 @@ impl PackageChoice {
         match self {
             Self::Gerg2008 => GergPackage::TEMPERATURE_RANGE_K,
             Self::EosCg2021 => EosCgPackage::TEMPERATURE_RANGE_K,
+            Self::EosCg2021Water => EosCgKnockoutPackage::TEMPERATURE_RANGE_K,
             Self::NrtlIdealGas => NrtlPackage::TEMPERATURE_RANGE_K,
             Self::AqueousHenryIdealGas => HENRY_TEMPERATURE_RANGE_K,
             Self::KclBrine => KclBrinePackage::TEMPERATURE_RANGE_K,
@@ -93,6 +98,7 @@ impl PackageChoice {
             Self::SoaveRedlichKwong => Some(CubicVariant::SoaveRedlichKwong),
             Self::Gerg2008
             | Self::EosCg2021
+            | Self::EosCg2021Water
             | Self::NrtlIdealGas
             | Self::AqueousHenryIdealGas
             | Self::KclBrine
@@ -291,6 +297,18 @@ impl PackageInput<'_> {
                     data: model.data().identifier,
                     data_version: RefrigerantPackage::DATA_VERSION.into(),
                     caloric_reference: Some(model.reference().identifier),
+                };
+                return Ok((Arc::new(model), provenance));
+            }
+            if self.variant == PackageChoice::EosCg2021Water {
+                let model = EosCgKnockoutPackage::new(self.components.to_vec(), [lo, hi])
+                    .map_err(|e| package(&e))?;
+                let provenance = PackageMetadata {
+                    model: EosCgKnockoutPackage::LABEL.into(),
+                    model_version: EosCgKnockoutPackage::VERSION.into(),
+                    data: EosCgKnockoutPackage::DATA.into(),
+                    data_version: EosCgKnockoutPackage::DATA_VERSION.into(),
+                    caloric_reference: Some(EosCgKnockoutPackage::REFERENCE.into()),
                 };
                 return Ok((Arc::new(model), provenance));
             }

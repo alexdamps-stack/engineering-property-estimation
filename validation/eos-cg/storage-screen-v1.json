@@ -1,0 +1,967 @@
+{
+  "schema": "fresh-water-ccs-storage-screen-v1",
+  "python": "3.14.4",
+  "inputs_sha256": {
+    "validation/eos-cg/compare-storage.py": "60a3c825e5e1d5de83ac9ace45fe9d734bad76be11a56720ffaff1d5f07d5289",
+    "validation/eos-cg/storage-observations-v1.json": "cf6799407dff8199286742b5d703c44bbc1c22fe6be2aed7735a9fc10a8aaa04",
+    "validation/electrolytes/generate-neutral-co2-standard-reference.py": "905b1af84f731f15604794233f29e3c56503d0b051f3c8b4b022722e8a9eca9f",
+    "validation/eos-cg/generate-co2-water-roots.py": "052745de84b38349d55106205cc15b46826bfb75d92c9e0f5cd191d1d4358212",
+    "validation/eos-cg/generate-knockout-reference.py": "f8de14250c5159e784d74e96d41e09dc7ba3cfc9c13c7334a414fc44843e5ba2",
+    "data/eos-cg-2021.json": "c88a5b3b4e397727759438829fe54030034ba2eaf9460982e3464378a557003f",
+    "data/source-extracts/iapws-if97-water-v1.json": "427f40c8b8eed32c31fbabc4ae45079c1d9f145826bd51b8d14d147aefc257f1",
+    "data/source-extracts/neutral-co2-standard-v1.json": "f9633ba52a0c3e6325133113ac11ee15b6a849e6373953d56b1dc26b597e59e8"
+  },
+  "hou_tie_lines": [
+    {
+      "temperature_k": 323.15,
+      "pressure_mpa": 2.98,
+      "modeled_aq_co2": 0.00895107934169549,
+      "modeled_rich_water": 0.00556140615147605,
+      "rich_root": {
+        "molar_density_mol_m3": 1264.89402302313,
+        "pressure_pa": 2980000.0,
+        "dp_drho_pa_m3_mol": 2043.77009191967,
+        "alpha_residual": -0.126600087839222,
+        "ln_phi": [
+          -0.117388469709075,
+          -0.286742398129327
+        ],
+        "enthalpy_j_mol": 22236.0661994227,
+        "residual_enthalpy_j_mol": -1140.49953657299,
+        "entropy_j_mol_k": 93.2300823029802,
+        "gibbs_j_mol": -7891.23489678532
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 1.83286870647074e-22,
+      "aqueous_co2_mol_per_kg_water": 0.501348346155259,
+      "observed_aq_co2": 0.00901,
+      "aq_co2_u": 8e-05,
+      "observed_rich_water": 0.00507,
+      "rich_water_u": 0.00012,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.00606840280215633,
+        -0.092172776965122
+      ]
+    },
+    {
+      "temperature_k": 323.15,
+      "pressure_mpa": 7.406,
+      "modeled_aq_co2": 0.0172821662599868,
+      "modeled_rich_water": 0.00385503907060654,
+      "rich_root": {
+        "molar_density_mol_m3": 4325.64628757856,
+        "pressure_pa": 7406000.0,
+        "dp_drho_pa_m3_mol": 953.719325469481,
+        "alpha_residual": -0.403310874292313,
+        "ln_phi": [
+          -0.313544267492214,
+          -0.809112815635015
+        ],
+        "enthalpy_j_mol": 19741.2409116203,
+        "residual_enthalpy_j_mol": -3595.22876945777,
+        "entropy_j_mol_k": 79.6197970462356,
+        "gibbs_j_mol": -5987.89650387074
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 6.53037435601677e-25,
+      "aqueous_co2_mol_per_kg_water": 0.976177097462434,
+      "observed_aq_co2": 0.01829,
+      "aq_co2_u": 0.00035,
+      "observed_rich_water": 0.0035,
+      "rich_water_u": 0.00024,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.0563258924641384,
+        -0.0948071308059947
+      ]
+    },
+    {
+      "temperature_k": 323.15,
+      "pressure_mpa": 10.021,
+      "modeled_aq_co2": 0.0196695723654693,
+      "modeled_rich_water": 0.004631516836796,
+      "rich_root": {
+        "molar_density_mol_m3": 8946.91984104484,
+        "pressure_pa": 10021000.0,
+        "dp_drho_pa_m3_mol": 355.644237189924,
+        "alpha_residual": -0.747197568197504,
+        "ln_phi": [
+          -0.451508668855362,
+          -1.27976145128604
+        ],
+        "enthalpy_j_mol": 16862.5591029606,
+        "residual_enthalpy_j_mol": -6492.15618042928,
+        "entropy_j_mol_k": 69.3428060009039,
+        "gibbs_j_mol": -5545.56865623153
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 6.18297029782026e-25,
+      "aqueous_co2_mol_per_kg_water": 1.11373459073822,
+      "observed_aq_co2": 0.02054,
+      "aq_co2_u": 0.00044,
+      "observed_rich_water": 0.00403,
+      "rich_water_u": 5e-05,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.0427114817933356,
+        -0.134941848958893
+      ]
+    },
+    {
+      "temperature_k": 323.15,
+      "pressure_mpa": 12.973,
+      "modeled_aq_co2": 0.0207270083375052,
+      "modeled_rich_water": 0.00591036958893236,
+      "rich_root": {
+        "molar_density_mol_m3": 14615.0399333091,
+        "pressure_pa": 12973000.0,
+        "dp_drho_pa_m3_mol": 1066.01706560284,
+        "alpha_residual": -1.06209023393651,
+        "ln_phi": [
+          -0.617410073759109,
+          -1.7629180648747
+        ],
+        "enthalpy_j_mol": 14373.5361125035,
+        "residual_enthalpy_j_mol": -9011.2295338804,
+        "entropy_j_mol_k": 60.8660930665805,
+        "gibbs_j_mol": -5295.34186196197
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 3.40740340174545e-24,
+      "aqueous_co2_mol_per_kg_water": 1.17487623215281,
+      "observed_aq_co2": 0.02141,
+      "aq_co2_u": 0.00134,
+      "observed_rich_water": 0.00533,
+      "rich_water_u": 7e-05,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.0318585543469548,
+        -0.0988197864366252
+      ]
+    },
+    {
+      "temperature_k": 323.15,
+      "pressure_mpa": 17.533,
+      "modeled_aq_co2": 0.0217132719021554,
+      "modeled_rich_water": 0.00653022387428947,
+      "rich_root": {
+        "molar_density_mol_m3": 17180.6681256333,
+        "pressure_pa": 17533000.0,
+        "dp_drho_pa_m3_mol": 2773.99984260171,
+        "alpha_residual": -1.16840591845614,
+        "ln_phi": [
+          -0.811893609080537,
+          -2.13413004369723
+        ],
+        "enthalpy_j_mol": 13489.2723382771,
+        "residual_enthalpy_j_mol": -9910.05858643712,
+        "entropy_j_mol_k": 57.2416926301124,
+        "gibbs_j_mol": -5008.38063514367
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 1.43413311817124e-23,
+      "aqueous_co2_mol_per_kg_water": 1.23202176987058,
+      "observed_aq_co2": 0.02255,
+      "aq_co2_u": 0.00047,
+      "observed_rich_water": 0.00614,
+      "rich_water_u": 3e-05,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.0374356748374362,
+        -0.0580939666349357
+      ]
+    },
+    {
+      "temperature_k": 348.15,
+      "pressure_mpa": 2.921,
+      "modeled_aq_co2": 0.00626161995101729,
+      "modeled_rich_water": 0.0162972852393363,
+      "rich_root": {
+        "molar_density_mol_m3": 1111.5103674118,
+        "pressure_pa": 2921000.0,
+        "dp_drho_pa_m3_mol": 2375.40450978653,
+        "alpha_residual": -0.0945015274921867,
+        "ln_phi": [
+          -0.0880578615618664,
+          -0.20576248722054
+        ],
+        "enthalpy_j_mol": 23655.4560098196,
+        "residual_enthalpy_j_mol": -941.172451900124,
+        "entropy_j_mol_k": 97.3256607407974,
+        "gibbs_j_mol": -10228.472777089
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 7.01599683894602e-23,
+      "aqueous_co2_mol_per_kg_water": 0.349763039175665,
+      "observed_aq_co2": 0.00608,
+      "aq_co2_u": 0.00022,
+      "observed_rich_water": 0.01422,
+      "rich_water_u": 0.00021,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        0.0315298868025675,
+        -0.135640002130985
+      ]
+    },
+    {
+      "temperature_k": 348.15,
+      "pressure_mpa": 7.123,
+      "modeled_aq_co2": 0.0127428482306872,
+      "modeled_rich_water": 0.00946098206671528,
+      "rich_root": {
+        "molar_density_mol_m3": 3236.36393776817,
+        "pressure_pa": 7123000.0,
+        "dp_drho_pa_m3_mol": 1621.80287826724,
+        "alpha_residual": -0.259662997936563,
+        "ln_phi": [
+          -0.222392065728839,
+          -0.533120071315169
+        ],
+        "enthalpy_j_mol": 21872.0063182566,
+        "residual_enthalpy_j_mol": -2564.83887780521,
+        "entropy_j_mol_k": 86.0999447852928,
+        "gibbs_j_mol": -8103.68945874314
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 2.44451566722449e-24,
+      "aqueous_co2_mol_per_kg_water": 0.716465850265166,
+      "observed_aq_co2": 0.01267,
+      "aq_co2_u": 0.00053,
+      "observed_rich_water": 0.00845,
+      "rich_water_u": 0.00013,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        0.00674150834692772,
+        -0.111777061117944
+      ]
+    },
+    {
+      "temperature_k": 348.15,
+      "pressure_mpa": 10.167,
+      "modeled_aq_co2": 0.0157843252689859,
+      "modeled_rich_water": 0.00883151853668312,
+      "rich_root": {
+        "molar_density_mol_m3": 5493.19481428357,
+        "pressure_pa": 10167000.0,
+        "dp_drho_pa_m3_mol": 1122.26677740499,
+        "alpha_residual": -0.416977879948777,
+        "ln_phi": [
+          -0.326129664545996,
+          -0.803815804444423
+        ],
+        "enthalpy_j_mol": 20338.9472752999,
+        "residual_enthalpy_j_mol": -4083.18562145308,
+        "entropy_j_mol_k": 79.6263254634896,
+        "gibbs_j_mol": -7382.957934814
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 9.86287955074706e-24,
+      "aqueous_co2_mol_per_kg_water": 0.89021522446381,
+      "observed_aq_co2": 0.01593,
+      "aq_co2_u": 0.00021,
+      "observed_rich_water": 0.00805,
+      "rich_water_u": 9e-05,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.00841364575539073,
+        -0.0907366898876382
+      ]
+    },
+    {
+      "temperature_k": 348.15,
+      "pressure_mpa": 13.282,
+      "modeled_aq_co2": 0.01774340389438,
+      "modeled_rich_water": 0.00938449511483381,
+      "rich_root": {
+        "molar_density_mol_m3": 8775.73720493337,
+        "pressure_pa": 13282000.0,
+        "dp_drho_pa_m3_mol": 865.046493161934,
+        "alpha_residual": -0.613988141343467,
+        "ln_phi": [
+          -0.436319994971183,
+          -1.11401941992715
+        ],
+        "enthalpy_j_mol": 18496.2815731931,
+        "residual_enthalpy_j_mol": -5938.77591178515,
+        "entropy_j_mol_k": 73.0321707563996,
+        "gibbs_j_mol": -6929.86867564742
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 1.81310773806227e-25,
+      "aqueous_co2_mol_per_kg_water": 1.00270055991528,
+      "observed_aq_co2": 0.01856,
+      "aq_co2_u": 0.0002,
+      "observed_rich_water": 0.00836,
+      "rich_water_u": 7e-05,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.0439946554953933,
+        -0.111034498843409
+      ]
+    },
+    {
+      "temperature_k": 348.15,
+      "pressure_mpa": 16.918,
+      "modeled_aq_co2": 0.0190879226532907,
+      "modeled_rich_water": 0.0104161879931387,
+      "rich_root": {
+        "molar_density_mol_m3": 12470.1881386469,
+        "pressure_pa": 16918000.0,
+        "dp_drho_pa_m3_mol": 1262.9565086194,
+        "alpha_residual": -0.793832131668909,
+        "ln_phi": [
+          -0.558144868343387,
+          -1.4386017874638
+        ],
+        "enthalpy_j_mol": 16828.1945630143,
+        "residual_enthalpy_j_mol": -7630.97643084288,
+        "entropy_j_mol_k": 67.2398838697066,
+        "gibbs_j_mol": -6581.37100622409
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 1.8823220769026e-25,
+      "aqueous_co2_mol_per_kg_water": 1.08015942029433,
+      "observed_aq_co2": 0.01993,
+      "aq_co2_u": 0.00023,
+      "observed_rich_water": 0.00996,
+      "rich_water_u": 9e-05,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.042732030366599,
+        -0.041730259910628
+      ]
+    },
+    {
+      "temperature_k": 373.15,
+      "pressure_mpa": 2.426,
+      "modeled_aq_co2": 0.00417760360741647,
+      "modeled_rich_water": 0.0475324675611728,
+      "rich_root": {
+        "molar_density_mol_m3": 832.837333986587,
+        "pressure_pa": 2426000.0,
+        "dp_drho_pa_m3_mol": 2731.50913649297,
+        "alpha_residual": -0.0621449304612985,
+        "ln_phi": [
+          -0.0565334149221001,
+          -0.133624281464802
+        ],
+        "enthalpy_j_mol": 25625.7093761037,
+        "residual_enthalpy_j_mol": -689.581640396058,
+        "entropy_j_mol_k": 103.24707895383,
+        "gibbs_j_mol": -12900.9381355179
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 6.83590923577912e-26,
+      "aqueous_co2_mol_per_kg_water": 0.232865211567879,
+      "observed_aq_co2": 0.0039,
+      "aq_co2_u": 0.00012,
+      "observed_rich_water": 0.04691,
+      "rich_water_u": 0.00027,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        0.0694054989613046,
+        -0.0132782927236065
+      ]
+    },
+    {
+      "temperature_k": 373.15,
+      "pressure_mpa": 7.088,
+      "modeled_aq_co2": 0.0105703559590917,
+      "modeled_rich_water": 0.021605853727102,
+      "rich_root": {
+        "molar_density_mol_m3": 2781.35781783637,
+        "pressure_pa": 7088000.0,
+        "dp_drho_pa_m3_mol": 2075.7037007485,
+        "alpha_residual": -0.191910714367606,
+        "ln_phi": [
+          -0.168864742224728,
+          -0.395592147862036
+        ],
+        "enthalpy_j_mol": 23610.0341882232,
+        "residual_enthalpy_j_mol": -2103.08481394712,
+        "entropy_j_mol_k": 90.6680262854664,
+        "gibbs_j_mol": -10222.7398201985
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 1.92722377383874e-25,
+      "aqueous_co2_mol_per_kg_water": 0.593012663103624,
+      "observed_aq_co2": 0.01085,
+      "aq_co2_u": 0.00026,
+      "observed_rich_water": 0.02102,
+      "rich_water_u": 0.00011,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.0255251888346545,
+        -0.0266471902332872
+      ]
+    },
+    {
+      "temperature_k": 373.15,
+      "pressure_mpa": 10.235,
+      "modeled_aq_co2": 0.0136248134100601,
+      "modeled_rich_water": 0.0183844106069457,
+      "rich_root": {
+        "molar_density_mol_m3": 4461.03897654348,
+        "pressure_pa": 10235000.0,
+        "dp_drho_pa_m3_mol": 1688.07598716777,
+        "alpha_residual": -0.293936959355862,
+        "ln_phi": [
+          -0.24641709110075,
+          -0.585643851040952
+        ],
+        "enthalpy_j_mol": 22431.2060260585,
+        "residual_enthalpy_j_mol": -3207.09167838562,
+        "entropy_j_mol_k": 85.1940959284371,
+        "gibbs_j_mol": -9358.97086963781
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 1.64488129646862e-24,
+      "aqueous_co2_mol_per_kg_water": 0.766739253430927,
+      "observed_aq_co2": 0.01365,
+      "aq_co2_u": 0.00039,
+      "observed_rich_water": 0.01747,
+      "rich_water_u": 8e-05,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.000941495269882138,
+        -0.049583325165653
+      ]
+    },
+    {
+      "temperature_k": 373.15,
+      "pressure_mpa": 13.352,
+      "modeled_aq_co2": 0.0158449304570422,
+      "modeled_rich_water": 0.0174732587904558,
+      "rich_root": {
+        "molar_density_mol_m3": 6484.49967312735,
+        "pressure_pa": 13352000.0,
+        "dp_drho_pa_m3_mol": 1423.54273580849,
+        "alpha_residual": -0.405076685890881,
+        "ln_phi": [
+          -0.323385613262588,
+          -0.784138674019972
+        ],
+        "enthalpy_j_mol": 21216.4525624128,
+        "residual_enthalpy_j_mol": -4400.68271302276,
+        "entropy_j_mol_k": 80.4062535216925,
+        "gibbs_j_mol": -8787.14093920676
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 5.21905766939665e-23,
+      "aqueous_co2_mol_per_kg_water": 0.893688308282943,
+      "observed_aq_co2": 0.01626,
+      "aq_co2_u": 0.00039,
+      "observed_rich_water": 0.01675,
+      "rich_water_u": 9e-05,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.0251509056884851,
+        -0.0402285299018687
+      ]
+    },
+    {
+      "temperature_k": 373.15,
+      "pressure_mpa": 17.07,
+      "modeled_aq_co2": 0.0177011740581324,
+      "modeled_rich_water": 0.0176740822214402,
+      "rich_root": {
+        "molar_density_mol_m3": 9180.42928547297,
+        "pressure_pa": 17070000.0,
+        "dp_drho_pa_m3_mol": 1401.17882174986,
+        "alpha_residual": -0.533855032535995,
+        "ln_phi": [
+          -0.41180760144545,
+          -1.02074531165382
+        ],
+        "enthalpy_j_mol": 19836.6671995593,
+        "residual_enthalpy_j_mol": -5785.13240461334,
+        "entropy_j_mol_k": 75.4187860933449,
+        "gibbs_j_mol": -8305.8528311724
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 6.3942671180809e-20,
+      "aqueous_co2_mol_per_kg_water": 1.00027109802257,
+      "observed_aq_co2": 0.01872,
+      "aq_co2_u": 0.00047,
+      "observed_rich_water": 0.01712,
+      "rich_water_u": 0.00011,
+      "observed_pair_ln_rich_over_aq_fugacity": [
+        -0.0554282963090537,
+        -0.0290810287180255
+      ]
+    }
+  ],
+  "sanchez_vicente_trusler_phase_samples": [
+    {
+      "temperature_k": 373.28,
+      "pressure_mpa": 4.71,
+      "modeled_aq_co2": 0.00760915778515606,
+      "modeled_rich_water": 0.0281708434398769,
+      "rich_root": {
+        "molar_density_mol_m3": 1719.67471692436,
+        "pressure_pa": 4710000.0,
+        "dp_drho_pa_m3_mol": 2406.46427651741,
+        "alpha_residual": -0.122655881379553,
+        "ln_phi": [
+          -0.110987382940157,
+          -0.258997426830617
+        ],
+        "enthalpy_j_mol": 24520.8027169453,
+        "residual_enthalpy_j_mol": -1350.01372446105,
+        "entropy_j_mol_k": 95.8375313334254,
+        "gibbs_j_mol": -11253.4309791957
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 1.98616209891546e-21,
+      "aqueous_co2_mol_per_kg_water": 0.425611265408886,
+      "observed_phase": "aqueous",
+      "observed_mole_fraction": 0.0078,
+      "u": 0.000158
+    },
+    {
+      "temperature_k": 373.27,
+      "pressure_mpa": 4.71,
+      "modeled_aq_co2": 0.00760966009800606,
+      "modeled_rich_water": 0.0281616059595631,
+      "rich_root": {
+        "molar_density_mol_m3": 1719.74252303004,
+        "pressure_pa": 4710000.0,
+        "dp_drho_pa_m3_mol": 2406.33411465936,
+        "alpha_residual": -0.12266765299532,
+        "ln_phi": [
+          -0.110998653335836,
+          -0.259022300253906
+        ],
+        "enthalpy_j_mol": 24520.1137050739,
+        "residual_enthalpy_j_mol": -1350.08671932111,
+        "entropy_j_mol_k": 95.8359420683769,
+        "gibbs_j_mol": -11252.5683907892
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 1.99032895491289e-21,
+      "aqueous_co2_mol_per_kg_water": 0.425639577261255,
+      "observed_phase": "CO2-rich",
+      "observed_mole_fraction": 0.02677,
+      "u": 0.00135
+    },
+    {
+      "temperature_k": 373.28,
+      "pressure_mpa": 15.09,
+      "modeled_aq_co2": 0.0167954895020093,
+      "modeled_rich_water": 0.0175158016373868,
+      "rich_root": {
+        "molar_density_mol_m3": 7726.84065915045,
+        "pressure_pa": 15090000.0,
+        "dp_drho_pa_m3_mol": 1367.69366534547,
+        "alpha_residual": -0.46670326054743,
+        "ln_phi": [
+          -0.364940208803549,
+          -0.894877050608349
+        ],
+        "enthalpy_j_mol": 20559.0560300792,
+        "residual_enthalpy_j_mol": -5064.29490601689,
+        "entropy_j_mol_k": 77.9865006746277,
+        "gibbs_j_mol": -8551.74494174582
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 2.00906663577028e-21,
+      "aqueous_co2_mol_per_kg_water": 0.948217740459612,
+      "observed_phase": "aqueous",
+      "observed_mole_fraction": 0.01784,
+      "u": 0.000189
+    },
+    {
+      "temperature_k": 373.28,
+      "pressure_mpa": 15.09,
+      "modeled_aq_co2": 0.0167954895020093,
+      "modeled_rich_water": 0.0175158016373868,
+      "rich_root": {
+        "molar_density_mol_m3": 7726.84065915045,
+        "pressure_pa": 15090000.0,
+        "dp_drho_pa_m3_mol": 1367.69366534547,
+        "alpha_residual": -0.46670326054743,
+        "ln_phi": [
+          -0.364940208803549,
+          -0.894877050608349
+        ],
+        "enthalpy_j_mol": 20559.0560300792,
+        "residual_enthalpy_j_mol": -5064.29490601689,
+        "entropy_j_mol_k": 77.9865006746277,
+        "gibbs_j_mol": -8551.74494174582
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 2.00906663577028e-21,
+      "aqueous_co2_mol_per_kg_water": 0.948217740459612,
+      "observed_phase": "aqueous",
+      "observed_mole_fraction": 0.01822,
+      "u": 0.00018
+    },
+    {
+      "temperature_k": 373.27,
+      "pressure_mpa": 15.09,
+      "modeled_aq_co2": 0.0167959762518511,
+      "modeled_rich_water": 0.0175116155828976,
+      "rich_root": {
+        "molar_density_mol_m3": 7727.61958889179,
+        "pressure_pa": 15090000.0,
+        "dp_drho_pa_m3_mol": 1367.49433956306,
+        "alpha_residual": -0.466772201614892,
+        "ln_phi": [
+          -0.364982697897243,
+          -0.894989643663424
+        ],
+        "enthalpy_j_mol": 20558.041085917,
+        "residual_enthalpy_j_mol": -5064.81048494689,
+        "entropy_j_mol_k": 77.9838677155779,
+        "gibbs_j_mol": -8550.99721627674
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 2.01560321300973e-21,
+      "aqueous_co2_mol_per_kg_water": 0.948245690187396,
+      "observed_phase": "CO2-rich",
+      "observed_mole_fraction": 0.0161,
+      "u": 0.000433
+    }
+  ],
+  "koschel_calorimetric_saturation": [
+    {
+      "temperature_k": 323.1,
+      "pressure_mpa": 2.06,
+      "modeled_aq_co2": 0.00649439570033801,
+      "modeled_rich_water": 0.00728237287948514,
+      "rich_root": {
+        "molar_density_mol_m3": 836.439322822899,
+        "pressure_pa": 2060000.0,
+        "dp_drho_pa_m3_mol": 2247.49404375972,
+        "alpha_residual": -0.0847099580850906,
+        "ln_phi": [
+          -0.0802175574433152,
+          -0.193365108607379
+        ],
+        "enthalpy_j_mol": 22650.8394196176,
+        "residual_enthalpy_j_mol": -764.254204018978,
+        "entropy_j_mol_k": 97.2279307340177,
+        "gibbs_j_mol": -8763.50500054355
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 2.13353906959139e-24,
+      "aqueous_co2_mol_per_kg_water": 0.362850476699015,
+      "row": 1,
+      "inferred_aq_co2": 0.0064,
+      "u95": 0.0006
+    },
+    {
+      "temperature_k": 323.1,
+      "pressure_mpa": 5.1,
+      "modeled_aq_co2": 0.0136486179278083,
+      "modeled_rich_water": 0.00412337753871606,
+      "rich_root": {
+        "molar_density_mol_m3": 2451.86658610502,
+        "pressure_pa": 5100000.0,
+        "dp_drho_pa_m3_mol": 1543.99412512409,
+        "alpha_residual": -0.238735459356751,
+        "ln_phi": [
+          -0.207356070327825,
+          -0.517741323503872
+        ],
+        "enthalpy_j_mol": 21198.0559919102,
+        "residual_enthalpy_j_mol": -2142.80713522953,
+        "entropy_j_mol_k": 86.3345347047141,
+        "gibbs_j_mol": -6696.63217118296
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 4.31312072959282e-25,
+      "aqueous_co2_mol_per_kg_water": 0.768097394444639,
+      "row": 2,
+      "inferred_aq_co2": 0.0142,
+      "u95": 0.002
+    },
+    {
+      "temperature_k": 323.1,
+      "pressure_mpa": 10.53,
+      "modeled_aq_co2": 0.0199364498894691,
+      "modeled_rich_water": 0.00495150014201956,
+      "rich_root": {
+        "molar_density_mol_m3": 10443.6724459702,
+        "pressure_pa": 10530000.0,
+        "dp_drho_pa_m3_mol": 355.737667095105,
+        "alpha_residual": -0.841276073377854,
+        "ln_phi": [
+          -0.481457620314486,
+          -1.39541224938552
+        ],
+        "enthalpy_j_mol": 16117.6296629021,
+        "residual_enthalpy_j_mol": -7242.69280031511,
+        "entropy_j_mol_k": 66.8693081622503,
+        "gibbs_j_mol": -5487.84380432095
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 4.32909312619553e-24,
+      "aqueous_co2_mol_per_kg_water": 1.1291531769169,
+      "row": 3,
+      "inferred_aq_co2": 0.02,
+      "u95": 0.0022
+    },
+    {
+      "temperature_k": 323.1,
+      "pressure_mpa": 14.2,
+      "modeled_aq_co2": 0.021032283772656,
+      "modeled_rich_water": 0.00613650693352927,
+      "rich_root": {
+        "molar_density_mol_m3": 15589.8176284971,
+        "pressure_pa": 14200000.0,
+        "dp_drho_pa_m3_mol": 1531.90562464737,
+        "alpha_residual": -1.10579456342188,
+        "ln_phi": [
+          -0.677745400690986,
+          -1.88533326585314
+        ],
+        "enthalpy_j_mol": 14014.5492564187,
+        "residual_enthalpy_j_mol": -9373.61865542924,
+        "entropy_j_mol_k": 59.5004765040655,
+        "gibbs_j_mol": -5210.0547020449
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 5.27591695369921e-24,
+      "aqueous_co2_mol_per_kg_water": 1.19255202832213,
+      "row": 4,
+      "inferred_aq_co2": 0.0214,
+      "u95": 0.0026
+    },
+    {
+      "temperature_k": 373.1,
+      "pressure_mpa": 5.05,
+      "modeled_aq_co2": 0.00807812490826941,
+      "modeled_rich_water": 0.0266666750506641,
+      "rich_root": {
+        "molar_density_mol_m3": 1863.29273802967,
+        "pressure_pa": 5050000.0,
+        "dp_drho_pa_m3_mol": 2356.06114103556,
+        "alpha_residual": -0.132359536813106,
+        "ln_phi": [
+          -0.119392791971956,
+          -0.27858749428944
+        ],
+        "enthalpy_j_mol": 24373.8987541662,
+        "residual_enthalpy_j_mol": -1454.75542120475,
+        "entropy_j_mol_k": 94.9763757586728,
+        "gibbs_j_mol": -11061.7870413946
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 6.16571295437538e-21,
+      "aqueous_co2_mol_per_kg_water": 0.452056136510699,
+      "row": 6,
+      "inferred_aq_co2": 0.0079,
+      "u95": 0.0004
+    },
+    {
+      "temperature_k": 373.1,
+      "pressure_mpa": 10.08,
+      "modeled_aq_co2": 0.0134980795496837,
+      "modeled_rich_water": 0.0184468452224191,
+      "rich_root": {
+        "molar_density_mol_m3": 4371.35874307034,
+        "pressure_pa": 10080000.0,
+        "dp_drho_pa_m3_mol": 1704.06499846996,
+        "alpha_residual": -0.288809363469822,
+        "ln_phi": [
+          -0.242711539735585,
+          -0.576340521850772
+        ],
+        "enthalpy_j_mol": 22486.5699930109,
+        "residual_enthalpy_j_mol": -3151.16768385275,
+        "entropy_j_mol_k": 85.4351326372393,
+        "gibbs_j_mol": -9389.27799394306
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 1.40298252569344e-24,
+      "aqueous_co2_mol_per_kg_water": 0.759509693485458,
+      "row": 7,
+      "inferred_aq_co2": 0.0136,
+      "u95": 0.0016
+    },
+    {
+      "temperature_k": 373.1,
+      "pressure_mpa": 19.47,
+      "modeled_aq_co2": 0.0185883056267052,
+      "modeled_rich_water": 0.0180427951684656,
+      "rich_root": {
+        "molar_density_mol_m3": 10808.9215428171,
+        "pressure_pa": 19470000.0,
+        "dp_drho_pa_m3_mol": 1593.88276482885,
+        "alpha_residual": -0.601437409421987,
+        "ln_phi": [
+          -0.464621708691582,
+          -1.16118646790151
+        ],
+        "enthalpy_j_mol": 19104.9335788059,
+        "residual_enthalpy_j_mol": -6523.41949726503,
+        "entropy_j_mol_k": 72.8065518349319,
+        "gibbs_j_mol": -8059.19091080719
+      },
+      "rich_exterior_root_count": 1,
+      "max_ln_fugacity_residual": 6.74289499643948e-25,
+      "aqueous_co2_mol_per_kg_water": 1.05135128202895,
+      "row": 8,
+      "inferred_aq_co2": 0.0201,
+      "u95": 0.0024
+    }
+  ],
+  "koschel_mixing_heats": [
+    {
+      "rich_phase_fraction": 0.0,
+      "modeled_mixing_j_mol_feed": -46.1716977147575,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 8e-58,
+      "row": 1,
+      "temperature_k": 323.1,
+      "pressure_mpa": 2.06,
+      "feed_co2": 0.0032,
+      "observed_mixing_j_mol_feed": -47.4,
+      "u95_j_mol_feed": 3.0
+    },
+    {
+      "rich_phase_fraction": 0.00416295638640539,
+      "modeled_mixing_j_mol_feed": -92.0831517656894,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 9.8e-57,
+      "row": 10,
+      "temperature_k": 323.1,
+      "pressure_mpa": 2.06,
+      "feed_co2": 0.0106,
+      "observed_mixing_j_mol_feed": -95.4,
+      "u95_j_mol_feed": 3.9
+    },
+    {
+      "rich_phase_fraction": 0.0,
+      "modeled_mixing_j_mol_feed": -109.251238877669,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 0.0,
+      "row": 17,
+      "temperature_k": 323.1,
+      "pressure_mpa": 5.1,
+      "feed_co2": 0.0084,
+      "observed_mixing_j_mol_feed": -109.1,
+      "u95_j_mol_feed": 4.2
+    },
+    {
+      "rich_phase_fraction": 0.00728077599008017,
+      "modeled_mixing_j_mol_feed": -175.137244789394,
+      "component_residual": 1e-60,
+      "energy_identity_residual_j_mol_feed": 1e-57,
+      "row": 34,
+      "temperature_k": 323.1,
+      "pressure_mpa": 5.1,
+      "feed_co2": 0.0208,
+      "observed_mixing_j_mol_feed": -189.6,
+      "u95_j_mol_feed": 5.8
+    },
+    {
+      "rich_phase_fraction": 0.0,
+      "modeled_mixing_j_mol_feed": -95.2195068051859,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 9e-57,
+      "row": 37,
+      "temperature_k": 323.1,
+      "pressure_mpa": 10.53,
+      "feed_co2": 0.012,
+      "observed_mixing_j_mol_feed": -86.9,
+      "u95_j_mol_feed": 3.8
+    },
+    {
+      "rich_phase_fraction": 0.0126791070943387,
+      "modeled_mixing_j_mol_feed": -155.74385070058,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 7e-57,
+      "row": 44,
+      "temperature_k": 323.1,
+      "pressure_mpa": 10.53,
+      "feed_co2": 0.0323,
+      "observed_mixing_j_mol_feed": -153.9,
+      "u95_j_mol_feed": 5.1
+    },
+    {
+      "rich_phase_fraction": 0.0,
+      "modeled_mixing_j_mol_feed": -71.4061526045583,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 8.6e-57,
+      "row": 51,
+      "temperature_k": 323.1,
+      "pressure_mpa": 14.2,
+      "feed_co2": 0.0125,
+      "observed_mixing_j_mol_feed": -70.1,
+      "u95_j_mol_feed": 3.4
+    },
+    {
+      "rich_phase_fraction": 0.0133298727502352,
+      "modeled_mixing_j_mol_feed": -117.33489203759,
+      "component_residual": 1e-61,
+      "energy_identity_residual_j_mol_feed": 4e-57,
+      "row": 61,
+      "temperature_k": 323.1,
+      "pressure_mpa": 14.2,
+      "feed_co2": 0.034,
+      "observed_mixing_j_mol_feed": -118.8,
+      "u95_j_mol_feed": 4.4
+    },
+    {
+      "rich_phase_fraction": 0.0,
+      "modeled_mixing_j_mol_feed": -29.1654226293778,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 1.2e-57,
+      "row": 83,
+      "temperature_k": 373.1,
+      "pressure_mpa": 5.05,
+      "feed_co2": 0.0045,
+      "observed_mixing_j_mol_feed": -28.7,
+      "u95_j_mol_feed": 2.6
+    },
+    {
+      "rich_phase_fraction": 0.00458104249688835,
+      "modeled_mixing_j_mol_feed": -47.5813673919709,
+      "component_residual": 1e-60,
+      "energy_identity_residual_j_mol_feed": 6.1e-57,
+      "row": 92,
+      "temperature_k": 373.1,
+      "pressure_mpa": 5.05,
+      "feed_co2": 0.0125,
+      "observed_mixing_j_mol_feed": -45.6,
+      "u95_j_mol_feed": 3.0
+    },
+    {
+      "rich_phase_fraction": 0.0,
+      "modeled_mixing_j_mol_feed": -38.7938393424664,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 4.6e-57,
+      "row": 100,
+      "temperature_k": 373.1,
+      "pressure_mpa": 10.08,
+      "feed_co2": 0.0081,
+      "observed_mixing_j_mol_feed": -36.8,
+      "u95_j_mol_feed": 2.8
+    },
+    {
+      "rich_phase_fraction": 0.00681977773709011,
+      "modeled_mixing_j_mol_feed": -60.124635694535,
+      "component_residual": 1e-60,
+      "energy_identity_residual_j_mol_feed": 4.5e-57,
+      "row": 107,
+      "temperature_k": 373.1,
+      "pressure_mpa": 10.08,
+      "feed_co2": 0.0201,
+      "observed_mixing_j_mol_feed": -62.1,
+      "u95_j_mol_feed": 3.3
+    },
+    {
+      "rich_phase_fraction": 0.0,
+      "modeled_mixing_j_mol_feed": -15.9442499664474,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 3e-58,
+      "row": 123,
+      "temperature_k": 373.1,
+      "pressure_mpa": 19.5,
+      "feed_co2": 0.011,
+      "observed_mixing_j_mol_feed": -17.2,
+      "u95_j_mol_feed": 2.4
+    },
+    {
+      "rich_phase_fraction": 0.00820232988019187,
+      "modeled_mixing_j_mol_feed": -23.3209174359625,
+      "component_residual": 0.0,
+      "energy_identity_residual_j_mol_feed": 1.74e-56,
+      "row": 136,
+      "temperature_k": 373.1,
+      "pressure_mpa": 19.5,
+      "feed_co2": 0.0265,
+      "observed_mixing_j_mol_feed": -22.0,
+      "u95_j_mol_feed": 2.5
+    }
+  ]
+}

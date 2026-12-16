@@ -1,4 +1,6 @@
-use property_packages::{FlowsheetPackage, ReactiveMeaPackage, RootSelection};
+use property_packages::{
+    EosCgKnockoutPackage, FlowsheetPackage, ReactiveMeaPackage, RootSelection,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -20,10 +22,17 @@ pub(super) fn calculate(case: Case) -> Result<Value, Box<dyn std::error::Error>>
         )
         .into());
     }
-    let package = ReactiveMeaPackage::new(
-        case.components.clone(),
-        ReactiveMeaPackage::TEMPERATURE_RANGE_K,
-    )?;
+    let package: Box<dyn FlowsheetPackage> = if case.model == EosCgKnockoutPackage::LABEL {
+        Box::new(EosCgKnockoutPackage::new(
+            case.components.clone(),
+            EosCgKnockoutPackage::TEMPERATURE_RANGE_K,
+        )?)
+    } else {
+        Box::new(ReactiveMeaPackage::new(
+            case.components.clone(),
+            ReactiveMeaPackage::TEMPERATURE_RANGE_K,
+        )?)
+    };
     let x = &case.mole_fractions;
     let p = case
         .pressure_pa

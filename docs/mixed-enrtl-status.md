@@ -66,7 +66,7 @@ MEACOO⁻ standards in Table 6. The standard-state scale conversion does not
 reconcile these fits or reaction networks. A separate [reduced MEA
 adapter and evidence audit](#reduced-mea-single-liquid-adapter) accepts
 caller-supplied constants for this potential. Reactive TP/PH and package
-registration remain pending.
+registration for the full mixed-solvent model remain pending.
 
 ## Evidence and bounds of the source audit
 

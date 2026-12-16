@@ -1,8 +1,8 @@
 //! Reproducible cubic and native GERG properties, TP and PH calculations, and (A7)
 //! NRTL gamma-phi bubble/dew points and TP/PH flashes.
 mod activity;
+mod bounded_flash;
 mod package_output;
-mod reactive_mea;
 mod refrigerant;
 mod saturation;
 
@@ -258,8 +258,10 @@ fn calculate_input(input: &str) -> Result<Value, Box<dyn std::error::Error>> {
         calculate_gerg(serde_json::from_str(input)?)
     } else if header["model"] == property_packages::RefrigerantPackage::LABEL {
         refrigerant::calculate(input)
-    } else if header["model"] == property_packages::ReactiveMeaPackage::LABEL {
-        reactive_mea::calculate(serde_json::from_str(input)?)
+    } else if header["model"] == property_packages::ReactiveMeaPackage::LABEL
+        || header["model"] == property_packages::EosCgKnockoutPackage::LABEL
+    {
+        bounded_flash::calculate(serde_json::from_str(input)?)
     } else {
         calculate(serde_json::from_str(input)?)
     }
@@ -463,7 +465,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 NRTL-IG (NRTL liquid, ideal-gas vapor; embedded methanol/water data, no kij): tp-flash, ph-flash, bubble-pressure, dew-pressure (temperature_K), bubble-temperature, dew-temperature. See examples/nrtl-*.json.
 Aqueous-Henry-IG (molecular solutes in dilute water): homogeneous, tp-flash, ph-flash, bubble/dew pressure or temperature. The aqueous-henry-coefficient lookup takes component and temperature_K. See examples/aqueous-henry-*.json.
 Pure-Refrigerant (one of carbon-dioxide or ammonia): homogeneous, tp-flash, ph-flash, ps-flash, bubble/dew pressure or temperature. See examples/refrigerant-*.json.
-Reactive-MEA (aqueous MEA capture): homogeneous with root liquid or vapor, tp-flash and ph-flash. See examples/reactive-mea-*.json."
+Reactive-MEA (aqueous MEA capture): homogeneous with root liquid or vapor, tp-flash and ph-flash. See examples/reactive-mea-*.json.
+EOS-CG-2021-Water (CO₂ water knockout): homogeneous with root liquid or vapor, tp-flash and ph-flash. See examples/eos-cg-water-*.json."
         );
         return Ok(());
     }
@@ -492,6 +495,31 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_package_examples_report_their_equilibrium_phases() {
+        let mea = calculate_input(include_str!(
+            "../../../examples/reactive-mea-flue-gas-tp.json"
+        ))
+        .unwrap();
+        assert_eq!(mea["phase_count"], 2);
+        assert_eq!(mea["phases"][0]["phase"], "liquid");
+        assert_eq!(
+            mea["phases"][0]["speciation"]["species"]
+                .as_array()
+                .unwrap()
+                .len(),
+            6
+        );
+        assert!(mea["phases"][1].get("speciation").is_none());
+        let knockout =
+            calculate_input(include_str!("../../../examples/eos-cg-water-tp.json")).unwrap();
+        assert_eq!(knockout["phase_count"], 2);
+        assert!(knockout["phases"].as_array().unwrap().iter().all(|phase| {
+            phase["state"]["provenance"]["model"]["id"] == "EOS-CG-2021-Water"
+                && phase.get("speciation").is_none()
+        }));
+    }
     #[test]
     fn gerg_tp_ph_flash_outputs_and_strict_schema() {
         let input = include_str!("../../../examples/gerg-tp-flash-binary.json");

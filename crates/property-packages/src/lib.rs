@@ -11,8 +11,10 @@ pub use descriptor::{
 };
 pub use thermo_models::aqueous_glycol::{AqueousGlycol, GlycolKind, GlycolState};
 mod eos_cg;
+mod eos_cg_knockout;
 pub mod utility_air;
 pub use eos_cg::EosCgPackage;
+pub use eos_cg_knockout::EosCgKnockoutPackage;
 mod kcl_brine;
 pub use kcl_brine::KclBrinePackage;
 mod reactive_mea;

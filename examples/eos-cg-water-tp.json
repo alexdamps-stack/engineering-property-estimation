@@ -1,0 +1,9 @@
+{
+  "id": "jensen-hp-fg-first-knockout",
+  "model": "EOS-CG-2021-Water",
+  "calculation": "tp-flash",
+  "components": ["carbon-dioxide", "water"],
+  "mole_fractions": [0.971307, 0.028693],
+  "temperature_K": 313.15,
+  "pressure_Pa": 490000
+}

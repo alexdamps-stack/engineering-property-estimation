@@ -2510,6 +2510,7 @@ fn property_package_picker_groups_descriptors_and_keeps_incompatible_packages_re
             "SRK",
             "GERG-2008",
             "Gas mixtures",
+            "CO₂ water knockout",
             "Pure refrigerant (R744 or R717)",
             "Methanol–water (NRTL)",
         ] {

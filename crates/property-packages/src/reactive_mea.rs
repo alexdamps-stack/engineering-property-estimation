@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use thermo_data::reactive_mea::LOADED_VOLUME_FIT_MAX_K;
 use thermo_models::RootSelection;
-use thermo_solvers::speciation::MeaCaptureScreen;
+use thermo_solvers::speciation::{MeaCaptureScreen, REDUCED_MEA_SPECIES_IDS};
 use thermo_types::{
     COMPOSITION_SUM_TOLERANCE, CalculationError as Error, CaloricReference, DataMetadata,
     Diagnostic, DiagnosticSeverity, InputError, MOLAR_GAS_CONSTANT as R, ModelMetadata, Phase,
@@ -45,6 +45,8 @@ impl ReactiveMeaPackage {
         "nitrogen",
         "oxygen",
     ];
+    /// True liquid species in the order returned by equilibrium results.
+    pub const LIQUID_SPECIES_IDS: [&str; 6] = REDUCED_MEA_SPECIES_IDS;
     pub const TEMPERATURE_RANGE_K: [f64; 2] = [283.15, 403.15];
     pub const LIQUID_TEMPERATURE_RANGE_K: [f64; 2] = MeaCaptureScreen::LIQUID_TEMPERATURE_RANGE_K;
     pub const PRESSURE_RANGE_PA: [f64; 2] = MeaCaptureScreen::LIQUID_PRESSURE_RANGE_PA;

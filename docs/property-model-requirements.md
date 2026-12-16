@@ -90,6 +90,11 @@ log activities and loading on an apparent liquid basis. The package supports
 homogeneous liquid and vapor fugacities within their respective bounds. PS,
 saturation, finite K-values for insoluble gases and transport are unavailable.
 
+[EOS-CG-2021-Water](eos-cg-water-status.md) supplies bounded binary TP and
+PH for CO₂ and fresh water, with homogeneous phase properties and fugacity
+coefficients for the documented gas and liquid branches. The package lacks
+PS, saturation searches, three-phase flash, formation properties and transport.
+
 ### 2.2 Returned states
 
 `EquilibriumState` and each `EquilibriumPhase` must carry:

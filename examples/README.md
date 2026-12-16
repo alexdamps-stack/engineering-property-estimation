@@ -50,6 +50,10 @@ flashes a lean solvent across a pressure drop. For standalone CLI calculations,
 see the [homogeneous liquid](reactive-mea-liquid.json) and
 [wet flue gas flash](reactive-mea-flue-gas-tp.json).
 
+For the experimental CO₂ water knockout package, see the
+[fresh-water TP flash](eos-cg-water-tp.json) and
+[homogeneous compressor feed](eos-cg-water-gas.json) CLI examples.
+
 CLI case fields carry their SI unit in its own case, as the CLI output and the
 [A12 bridge](../docs/a12-status.md) do: `temperature_K`, `pressure_Pa`
 (absolute), `enthalpy_J_per_mol`, `temperature_bracket_K`,

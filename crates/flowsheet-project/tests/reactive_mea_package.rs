@@ -31,7 +31,13 @@ fn reactive_mea_solvent_valve_solves_and_reloads() {
     assert_eq!(state_out.pressure_pa, 100_000.0);
     let liquid = &state_out.phases[0];
     let speciation = liquid.speciation.as_ref().unwrap();
-    assert_eq!(speciation.species.len(), 6);
+    assert!(
+        speciation
+            .species
+            .iter()
+            .map(|species| species.id.as_str())
+            .eq(ReactiveMeaPackage::LIQUID_SPECIES_IDS)
+    );
     assert!((speciation.co2_loading_mol_per_mol_mea - 0.20).abs() < 1e-12);
     let amount = |id| {
         speciation

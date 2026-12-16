@@ -37,7 +37,12 @@ pub use terminal::{
     TerminalIdealGasReference,
 };
 pub mod mea_pressure_screen;
+pub mod neutral_co2_standard;
 pub mod reactive_mea;
+
+/// Near-ambient CO₂ infinite-dilution partial molar volume adopted by Meyer
+/// and Harvey (2015), Eq. 24, DOI 10.1002/aic.14818.
+pub const EOS_CG_KNOCKOUT_CO2_VOLUME_M3_MOL: f64 = 34.2e-6;
 pub use local_catalog::{
     CatalogConcentrationBasis, CatalogEquilibrium, CatalogKinetics, CatalogRateBasis,
     CatalogRateTerm, CatalogReactingPhase, CatalogReaction, LocalCatalog, LocalCatalogHealth,

@@ -9,9 +9,9 @@ use thermo_types::CaloricReference;
 use crate::reactive_analysis::ReactiveModel;
 
 use crate::{
-    AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage,
-    KclBrinePackage, NrtlPackage, PackageBuildError, PackageChoice, ReactiveMeaPackage,
-    RefrigerantPackage, available_components,
+    AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgKnockoutPackage,
+    EosCgPackage, GergPackage, KclBrinePackage, NrtlPackage, PackageBuildError, PackageChoice,
+    ReactiveMeaPackage, RefrigerantPackage, available_components,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +109,7 @@ pub enum ComponentRole {
     Amine,
     Solute,
     Salt,
+    CarrierGas,
 }
 
 impl ComponentRole {
@@ -118,6 +119,7 @@ impl ComponentRole {
             Self::Amine => "Amine",
             Self::Solute => "Solute",
             Self::Salt => "Salt",
+            Self::CarrierGas => "Carrier gas",
         }
     }
 }
@@ -383,6 +385,34 @@ impl PackageChoice {
                 analysis_only: None,
                 legacy_label: None,
             },
+            Self::EosCg2021Water => &PackageDescriptor {
+                display_name: "CO₂ water knockout",
+                short_code: EosCgKnockoutPackage::LABEL,
+                family: ReferenceEos,
+                maturity: Experimental,
+                capabilities: PackageCapabilities {
+                    ps: false,
+                    transport: false,
+                    ..FLASH
+                },
+                envelope: PackageEnvelope {
+                    temperature_k: EosCgKnockoutPackage::TEMPERATURE_RANGE_K,
+                    pressure_pa: Some(EosCgKnockoutPackage::PRESSURE_RANGE_PA),
+                },
+                roster_rule: RosterRule::Exact(&EosCgKnockoutPackage::COMPONENTS),
+                roster_message: EosCgKnockoutPackage::ROSTER_REQUIREMENT,
+                limitations: "Molecular CO₂ and fresh water only. Flash is limited to intercooler conditions. Carbonate chemistry, brine and dense CO₂ are outside the scope.",
+                embedded_data: EosCgKnockoutPackage::DATA,
+                interactions: InteractionData::Embedded,
+                reference_details: Some(EosCgKnockoutPackage::caloric_reference),
+                component_roles: Some(ComponentRoles {
+                    entries: &[("water", Solvent), ("carbon-dioxide", Solute)],
+                    default: None,
+                }),
+                solvent_envelope: None,
+                analysis_only: None,
+                legacy_label: None,
+            },
             Self::NrtlIdealGas => &PackageDescriptor {
                 display_name: "Methanol–water (NRTL)",
                 short_code: "NRTL-IG",
@@ -467,7 +497,7 @@ impl PackageChoice {
             },
             Self::ReactiveMea => &PackageDescriptor {
                 display_name: "Aqueous MEA capture",
-                short_code: "Reactive-MEA",
+                short_code: ReactiveMeaPackage::LABEL,
                 family: Electrolyte,
                 maturity: Experimental,
                 capabilities: PackageCapabilities {
@@ -488,7 +518,7 @@ impl PackageChoice {
                 reference_details: Some(ReactiveMeaPackage::caloric_reference),
                 component_roles: Some(ComponentRoles {
                     entries: MEA_ROLES.entries,
-                    default: Some(Solute),
+                    default: Some(ComponentRole::CarrierGas),
                 }),
                 solvent_envelope: Some(SolventEnvelope {
                     unloaded_amine_wt_percent: Some(ReactiveMeaPackage::UNLOADED_MEA_WT_PERCENT),
@@ -575,6 +605,7 @@ mod tests {
                 | PackageChoice::SoaveRedlichKwong => Some(CUBIC_PRESSURE_RANGE_PA),
                 PackageChoice::Gerg2008 => Some(thermo_solvers::GERG_EQUILIBRIUM_PRESSURE_RANGE_PA),
                 PackageChoice::EosCg2021 => Some(EosCgPackage::PRESSURE_RANGE_PA),
+                PackageChoice::EosCg2021Water => Some(EosCgKnockoutPackage::PRESSURE_RANGE_PA),
                 PackageChoice::NrtlIdealGas => Some(ACTIVITY_PRESSURE_RANGE_PA),
                 PackageChoice::AqueousHenryIdealGas => Some(HENRY_PRESSURE_RANGE_PA),
                 PackageChoice::KclBrine => Some(KclBrinePackage::PRESSURE_RANGE_PA),
