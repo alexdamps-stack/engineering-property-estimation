@@ -4,10 +4,15 @@
 mod amine;
 pub use amine::{AminePackage, EquilibriumCo2PartialPressure};
 mod descriptor;
+mod liquid_speciation;
 pub mod reactive_analysis;
 pub use descriptor::{
     AnalysisOnly, ComponentRole, ComponentRoles, InteractionData, PackageCapabilities,
     PackageDescriptor, PackageEnvelope, PackageFamily, PackageMaturity, RosterRule,
+};
+pub use liquid_speciation::{
+    LiquidSpeciation, LiquidSpeciationDescriptor, LiquidSpeciationVerification, LiquidSpecies,
+    LiquidSpeciesDescriptor,
 };
 pub use thermo_models::aqueous_glycol::{AqueousGlycol, GlycolKind, GlycolState};
 mod eos_cg;
@@ -140,25 +145,6 @@ impl From<FlashPhase> for EquilibriumPhase {
             state: p.state.into(),
         }
     }
-}
-
-/// True species in an equilibrium liquid. The apparent composition remains the
-/// basis for stream flow and material balances.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct LiquidSpeciation {
-    pub species: Vec<LiquidSpecies>,
-    /// Moles of apparent dissolved CO₂ per mole of apparent MEA.
-    pub co2_loading_mol_per_mol_mea: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct LiquidSpecies {
-    pub id: String,
-    /// Moles of true species per mole of apparent liquid.
-    pub mol_per_mol_apparent_liquid: f64,
-    /// Natural log activity on the model's native standard state. Absent for
-    /// species with zero inventory.
-    pub ln_activity: Option<f64>,
 }
 
 /// Equilibrium state in package component order. Phase states retain model,

@@ -137,6 +137,7 @@ impl Report {
             &headers,
             &rows,
             current,
+            super::tables::calculated_header,
             |_, _| None,
         );
 
@@ -188,7 +189,10 @@ impl Report {
                 if species.molality.is_none() {
                     row[1] = "—".into();
                 }
-                row.insert(0, species_label(&species.id).into());
+                row.insert(
+                    0,
+                    crate::component_display::species_label(&species.id).into(),
+                );
             }
             super::tables::named_table(
                 ui,
@@ -201,6 +205,7 @@ impl Report {
                 ],
                 &rows,
                 current,
+                super::tables::calculated_header,
                 |row, column| {
                     (column == 2 && point.species[row].molality.is_none())
                         .then_some("Molality is undefined for the solvent")
@@ -268,19 +273,4 @@ fn format_readings<const N: usize>(
                 .collect()
         })
         .collect()
-}
-
-fn species_label(id: &str) -> &str {
-    match id {
-        "aqueous:water" => "Water (H₂O)",
-        "aqueous:carbon-dioxide" => "Dissolved CO₂",
-        "aqueous:hydrogen-ion" => "Hydrogen ion (H⁺)",
-        "aqueous:hydroxide" => "Hydroxide (OH⁻)",
-        "aqueous:bicarbonate" => "Bicarbonate (HCO₃⁻)",
-        "aqueous:carbonate" => "Carbonate (CO₃²⁻)",
-        "aqueous:monoethanolamine" => "Monoethanolamine (MEA)",
-        "aqueous:monoethanolammonium" => "Protonated MEA (MEAH⁺)",
-        "aqueous:mea-carbamate" => "MEA carbamate (MEACOO⁻)",
-        _ => id,
-    }
 }

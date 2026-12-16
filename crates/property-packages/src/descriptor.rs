@@ -10,8 +10,8 @@ use crate::reactive_analysis::ReactiveModel;
 
 use crate::{
     AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgKnockoutPackage,
-    EosCgPackage, GergPackage, KclBrinePackage, NrtlPackage, PackageBuildError, PackageChoice,
-    ReactiveMeaPackage, RefrigerantPackage, available_components,
+    EosCgPackage, GergPackage, KclBrinePackage, LiquidSpeciationDescriptor, NrtlPackage,
+    PackageBuildError, PackageChoice, ReactiveMeaPackage, RefrigerantPackage, available_components,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +166,7 @@ pub struct PackageDescriptor {
     pub interactions: InteractionData,
     pub reference_details: Option<fn() -> CaloricReference>,
     pub component_roles: Option<ComponentRoles>,
+    pub liquid_speciation: Option<fn() -> &'static LiquidSpeciationDescriptor>,
     pub solvent_envelope: Option<SolventEnvelope>,
     /// Short status and instructions for packages that run standalone analyses.
     pub analysis_only: Option<AnalysisOnly>,
@@ -295,6 +296,7 @@ const fn cubic(code: &'static str) -> PackageDescriptor {
         interactions: InteractionData::CubicMatrix,
         reference_details: Some(CubicModel::caloric_reference),
         component_roles: None,
+        liquid_speciation: None,
         solvent_envelope: None,
         analysis_only: None,
         legacy_label: None,
@@ -332,6 +334,7 @@ impl PackageChoice {
                 interactions: InteractionData::Embedded,
                 reference_details: None,
                 component_roles: None,
+                liquid_speciation: None,
                 solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
@@ -357,6 +360,7 @@ impl PackageChoice {
                 interactions: InteractionData::None,
                 reference_details: None,
                 component_roles: None,
+                liquid_speciation: None,
                 solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
@@ -381,6 +385,7 @@ impl PackageChoice {
                 interactions: InteractionData::Embedded,
                 reference_details: None,
                 component_roles: None,
+                liquid_speciation: None,
                 solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
@@ -409,6 +414,7 @@ impl PackageChoice {
                     entries: &[("water", Solvent), ("carbon-dioxide", Solute)],
                     default: None,
                 }),
+                liquid_speciation: None,
                 solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
@@ -433,6 +439,7 @@ impl PackageChoice {
                 interactions: InteractionData::EmbeddedNrtlPairs,
                 reference_details: None,
                 component_roles: None,
+                liquid_speciation: None,
                 solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
@@ -460,6 +467,7 @@ impl PackageChoice {
                     entries: &[("water", Solvent)],
                     default: Some(Solute),
                 }),
+                liquid_speciation: None,
                 solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
@@ -491,6 +499,7 @@ impl PackageChoice {
                     ],
                     default: None,
                 }),
+                liquid_speciation: None,
                 solvent_envelope: None,
                 analysis_only: None,
                 legacy_label: None,
@@ -520,6 +529,7 @@ impl PackageChoice {
                     entries: MEA_ROLES.entries,
                     default: Some(ComponentRole::CarrierGas),
                 }),
+                liquid_speciation: Some(ReactiveMeaPackage::speciation_descriptor),
                 solvent_envelope: Some(SolventEnvelope {
                     unloaded_amine_wt_percent: Some(ReactiveMeaPackage::UNLOADED_MEA_WT_PERCENT),
                     loading: ReactiveMeaPackage::LIQUID_CO2_LOADING,
@@ -553,6 +563,7 @@ impl PackageChoice {
                 interactions: InteractionData::None,
                 reference_details: None,
                 component_roles: Some(MEA_ROLES),
+                liquid_speciation: None,
                 solvent_envelope: Some(SolventEnvelope {
                     unloaded_amine_wt_percent: Some([
                         100.0

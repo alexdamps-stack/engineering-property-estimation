@@ -18,6 +18,7 @@ use crate::ui_style;
 
 mod energy;
 mod inspector;
+mod liquid_speciation;
 mod messages;
 pub(crate) mod presentation;
 mod project;

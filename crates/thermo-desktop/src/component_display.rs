@@ -139,3 +139,18 @@ mod tests {
         );
     }
 }
+
+pub(crate) fn species_label(id: &str) -> &str {
+    match id {
+        "aqueous:water" => "Water (H₂O)",
+        "aqueous:carbon-dioxide" => "Dissolved CO₂",
+        "aqueous:hydrogen-ion" => "Hydrogen ion (H⁺)",
+        "aqueous:hydroxide" => "Hydroxide (OH⁻)",
+        "aqueous:bicarbonate" => "Bicarbonate (HCO₃⁻)",
+        "aqueous:carbonate" => "Carbonate (CO₃²⁻)",
+        "aqueous:monoethanolamine" => "Monoethanolamine (MEA)",
+        "aqueous:monoethanolammonium" => "Protonated MEA (MEAH⁺)",
+        "aqueous:mea-carbamate" => "MEA carbamate (MEACOO⁻)",
+        _ => id,
+    }
+}

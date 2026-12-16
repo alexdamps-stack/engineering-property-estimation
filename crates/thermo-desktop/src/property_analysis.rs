@@ -2,7 +2,7 @@
 
 mod calculation;
 mod reactive;
-mod tables;
+pub(crate) mod tables;
 #[cfg(test)]
 mod tests;
 mod view;

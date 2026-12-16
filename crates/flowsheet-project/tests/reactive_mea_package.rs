@@ -39,6 +39,30 @@ fn reactive_mea_solvent_valve_solves_and_reloads() {
             .eq(ReactiveMeaPackage::LIQUID_SPECIES_IDS)
     );
     assert!((speciation.co2_loading_mol_per_mol_mea - 0.20).abs() < 1e-12);
+    assert!(speciation.ph.is_none());
+    let verification = speciation.verification.as_ref().unwrap();
+    assert!(verification.max_mass_action_residual.unwrap() < 1e-9);
+    assert!(verification.charge_residual.unwrap().abs() < 1e-12);
+    let descriptor = PackageChoice::ReactiveMea
+        .descriptor()
+        .liquid_speciation
+        .unwrap()();
+    assert!(descriptor.ionic_strength(speciation).unwrap() > 0.0);
+    let mut without_water = speciation.clone();
+    without_water
+        .species
+        .retain(|species| species.id != "aqueous:water");
+    assert!(
+        descriptor
+            .molality(&without_water, "aqueous:bicarbonate")
+            .is_none()
+    );
+    assert!(descriptor.ionic_strength(&without_water).is_none());
+    let mut without_ion = speciation.clone();
+    without_ion
+        .species
+        .retain(|species| species.id != "aqueous:bicarbonate");
+    assert!(descriptor.ionic_strength(&without_ion).is_none());
     let amount = |id| {
         speciation
             .species
@@ -81,6 +105,25 @@ fn reactive_mea_solvent_valve_solves_and_reloads() {
     );
     assert_eq!(stored.streams[&outlet], result.streams[&outlet]);
     assert_eq!(solve(&reloaded).streams[&outlet], result.streams[&outlet]);
+
+    // Results saved before verification was recorded still supply species.
+    let mut legacy: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let legacy_speciation = legacy["results"]["streams"]["2"]["state"]["phases"][0]["speciation"]
+        .as_object_mut()
+        .unwrap();
+    legacy_speciation.remove("verification");
+    let legacy = Project::from_json(&legacy.to_string()).unwrap();
+    let legacy_results = legacy.results.unwrap();
+    let legacy_speciation = legacy_results.streams[&outlet]
+        .state
+        .as_ref()
+        .unwrap()
+        .phases[0]
+        .speciation
+        .as_ref()
+        .unwrap();
+    assert_eq!(legacy_speciation.species, speciation.species);
+    assert!(legacy_speciation.verification.is_none());
 }
 
 #[test]

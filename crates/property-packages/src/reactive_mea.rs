@@ -1,7 +1,8 @@
 //! Bounded reactive MEA equilibrium on an apparent component basis.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use thermo_data::enrtl::mixed::{EnrtlSpeciesRole, reduced_mea_water_pdh};
 use thermo_data::reactive_mea::LOADED_VOLUME_FIT_MAX_K;
 use thermo_models::RootSelection;
 use thermo_solvers::speciation::{MeaCaptureScreen, REDUCED_MEA_SPECIES_IDS};
@@ -13,7 +14,7 @@ use thermo_types::{
 
 use crate::{
     Convergence, CubicPackage, EquilibriumPhase, EquilibriumState, FlowsheetPackage,
-    PhaseProperties, TransportProperties,
+    LiquidSpeciationDescriptor, LiquidSpeciesDescriptor, PhaseProperties, TransportProperties,
 };
 
 mod liquid;
@@ -57,6 +58,42 @@ impl ReactiveMeaPackage {
     pub const LIQUID_CO2_LOADING: [f64; 2] = MeaCaptureScreen::LIQUID_CO2_LOADING;
     pub const ROSTER_REQUIREMENT: &str = "Aqueous MEA capture requires exactly water, monoethanolamine, carbon dioxide, nitrogen and oxygen.";
     pub const REFERENCE: &str = "reactive-mea-ideal-gas-298k-1bar";
+
+    pub(crate) fn speciation_descriptor() -> &'static LiquidSpeciationDescriptor {
+        static DESCRIPTOR: OnceLock<LiquidSpeciationDescriptor> = OnceLock::new();
+        DESCRIPTOR.get_or_init(|| {
+            let data = reduced_mea_water_pdh();
+            let water_id = &data.species[data.water_index].id;
+            let EnrtlSpeciesRole::Solvent(Some(water)) = data.species[data.water_index].role else {
+                unreachable!("the reduced MEA dataset defines water as the reference solvent");
+            };
+            let species = Self::LIQUID_SPECIES_IDS
+                .into_iter()
+                .map(|id| {
+                    let record = data
+                        .species
+                        .iter()
+                        .find(|species| species.id.as_str() == id)
+                        .expect("the reduced MEA dataset defines every true species");
+                    let charge = match record.role {
+                        EnrtlSpeciesRole::Ion(charge) => charge,
+                        EnrtlSpeciesRole::Solvent(_) | EnrtlSpeciesRole::HenrySolute => 0,
+                    };
+                    LiquidSpeciesDescriptor { id, charge }
+                })
+                .collect::<Vec<_>>();
+            let solvent = species
+                .iter()
+                .find(|species| species.id == water_id.as_str())
+                .expect("the reduced MEA species include the reference solvent");
+            LiquidSpeciationDescriptor {
+                molality_solvent: Some((solvent.id, water.molar_mass_kg_per_mol)),
+                molality_unit: "mol/kg liquid water",
+                species,
+                ph_unavailable_reason: Some("The reduced chemistry omits hydrogen ions."),
+            }
+        })
+    }
 
     pub fn accepts_roster(components: &[String]) -> bool {
         components.len() == Self::COMPONENTS.len()

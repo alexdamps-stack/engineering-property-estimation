@@ -55,10 +55,13 @@ pub(crate) fn stream_table_export(
     if !rows.contains(&StreamRowKey::Status) {
         rows.insert(0, StreamRowKey::Status);
     }
+    insert_speciation_rows(&mut rows, speciation_rows(&cols));
     let has_diagnostics = cols.iter().any(|(_, c)| c.result.diagnostic.is_some());
     for row in rows {
         let quantity = match &row {
             StreamRowKey::Fraction(id) if use_component_ids => format!("x {id}"),
+            StreamRowKey::SpeciesAmount(id) if use_component_ids => format!("{id} amount"),
+            StreamRowKey::SpeciesMolality(id) if use_component_ids => format!("{id} molality"),
             _ => row.label(),
         };
         let unit = row.unit(units);
@@ -71,11 +74,13 @@ pub(crate) fn stream_table_export(
                     .status
                     .map_or("Unavailable", |status| super::status_mark(status).1)
                     .to_owned(),
-                _ => row
-                    .number(c, units, &components)
-                    .map_or_else(String::new, |value| {
-                        units.decimal().format(value.to_string())
-                    }),
+                _ => row.number(c, units, &components).map_or_else(
+                    || {
+                        row.unavailable_reason(c)
+                            .map_or_else(String::new, |reason| format!("Unavailable. {reason}"))
+                    },
+                    |value| units.decimal().format(value.to_string()),
+                ),
             })
             .collect::<Vec<_>>();
         write_delimited_row(
@@ -164,9 +169,36 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor, reveal_selection: bool)
         })
         .collect::<Vec<_>>();
     let components = component_names(ed);
-    let rows = ed
+    let mut keys = ed
         .stream_table_rows
         .visible(&components)
+        .collect::<Vec<_>>();
+    let liquid_rows = speciation_rows(&cols);
+    let mut reveal_speciation = false;
+    if !liquid_rows.is_empty() {
+        let id = ui.make_persistent_id("liquid_speciation_rows");
+        let mut expanded = ui.data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let icon = if expanded { "▾" } else { "▸" };
+        let button = ui
+            .add(egui::Button::new((
+                RichText::new(icon).monospace(),
+                crate::ui_style::button_text(ui, "Liquid speciation"),
+            )))
+            .accessible_name("Liquid speciation");
+        if button.clicked() {
+            expanded = !expanded;
+            ui.data_mut(|d| d.insert_temp(id, expanded));
+            reveal_speciation = expanded;
+        }
+        ui.ctx()
+            .accesskit_node_builder(button.id, |node| node.set_expanded(expanded));
+        theme.focus_outline(ui, &button, -1.0);
+        if expanded {
+            insert_speciation_rows(&mut keys, liquid_rows);
+        }
+    }
+    let rows = keys
+        .into_iter()
         .map(|key| TableRow::new(key, ed, &cols, &components, &selected, &theme))
         .collect::<Vec<_>>();
     let mut activated = None;
@@ -195,6 +227,9 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor, reveal_selection: bool)
             let mut labels = ui.new_child(UiBuilder::new().max_rect(label_rect));
             labels.set_clip_rect(ui.clip_rect().intersect(label_rect));
             let frozen = frozen_columns(&mut labels, &rows, row_height, widths);
+            if reveal_speciation {
+                ui.scroll_to_rect(frozen[0][0].rect, Some(Align::Min));
+            }
 
             let mut value_rect = ui.max_rect();
             value_rect.min.x = origin.x + gutter;
@@ -242,6 +277,48 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor, reveal_selection: bool)
         ed.select(Some(item));
         ui.request_repaint();
     }
+}
+
+// Keep the stream identity rows ahead of speciation in the default layout.
+fn insert_speciation_rows(rows: &mut Vec<StreamRowKey>, speciation: Vec<StreamRowKey>) {
+    if speciation.is_empty() {
+        return;
+    }
+    let first_property = rows
+        .iter()
+        .position(|key| matches!(key, StreamRowKey::Property(_) | StreamRowKey::Fraction(_)))
+        .unwrap_or(rows.len());
+    rows.splice(first_property..first_property, speciation);
+}
+
+fn speciation_rows(cols: &[(StreamId, StreamColumn<'_>)]) -> Vec<StreamRowKey> {
+    let mut descriptors = cols
+        .iter()
+        .filter_map(|(_, column)| column.speciation)
+        .peekable();
+    if descriptors.peek().is_none() {
+        return Vec::new();
+    }
+    let mut species = Vec::new();
+    for descriptor in descriptors {
+        for item in &descriptor.species {
+            if !species.contains(&item.id) {
+                species.push(item.id);
+            }
+        }
+    }
+    let mut rows = vec![
+        StreamRowKey::LiquidPh,
+        StreamRowKey::LiquidLoading,
+        StreamRowKey::LiquidIonicStrength,
+    ];
+    for id in species {
+        rows.extend([
+            StreamRowKey::SpeciesAmount(id.into()),
+            StreamRowKey::SpeciesMolality(id.into()),
+        ]);
+    }
+    rows
 }
 
 struct TableRow {
@@ -328,6 +405,9 @@ impl TableRow {
                                 text = text.color(theme.numeric_ink);
                             }
                             text
+                        }
+                        None if key.unavailable_reason(c).is_some() => {
+                            RichText::new("Unavailable").weak()
                         }
                         None => missing_value(selected, theme).monospace(),
                     },
@@ -466,6 +546,11 @@ fn frozen_columns(
                         });
                     }
                     cell.on_hover_text(component.label())
+                }
+                Some(StreamRowKey::SpeciesAmount(_) | StreamRowKey::SpeciesMolality(_))
+                    if col == 0 =>
+                {
+                    cell.on_hover_text(&row.expect("species row").quantity)
                 }
                 _ => cell,
             };
@@ -628,6 +713,8 @@ impl ValueColumns<'_> {
                     && !matches!(row.key, StreamRowKey::From | StreamRowKey::To)
                 {
                     cell.on_hover_text(format!("Failed. {}", diagnostic_component_names(reason)))
+                } else if let Some(reason) = row.key.unavailable_reason(column) {
+                    cell.on_hover_text(reason)
                 } else {
                     cell
                 };
@@ -713,11 +800,15 @@ impl StreamRowKey {
             Self::From | Self::To | Self::Status => "",
             Self::Property(p) => p.unit_symbol(units),
             Self::Fraction(_) => units.mole_fraction_symbol(),
+            Self::LiquidPh => "",
+            Self::LiquidLoading => "mol CO₂/mol amine",
+            Self::LiquidIonicStrength | Self::SpeciesMolality(_) => "mol/kg solvent",
+            Self::SpeciesAmount(_) => units.symbol(crate::units::Quantity::MolarFlow),
         }
     }
 
     fn is_numeric(&self) -> bool {
-        matches!(self, Self::Property(_) | Self::Fraction(_))
+        !matches!(self, Self::From | Self::To | Self::Status)
     }
 
     fn endpoint<'a>(&self, ed: &'a Editor, id: StreamId) -> &'a str {
@@ -744,9 +835,21 @@ impl StreamRowKey {
                 let state = result.state.as_ref()?;
                 fraction_value(&state.mole_fractions, index, units)
             }
+            Self::LiquidPh => col.liquid()?.result.ph,
+            Self::LiquidLoading => Some(col.liquid()?.result.co2_loading_mol_per_mol_mea),
+            Self::LiquidIonicStrength => col.liquid()?.ionic_strength(),
+            Self::SpeciesAmount(id) => col.liquid()?.amount(id, units),
+            Self::SpeciesMolality(id) => col.liquid()?.molality(id),
             _ => None,
         }
         .filter(|value| value.is_finite())
+    }
+
+    fn unavailable_reason(&self, col: &StreamColumn<'_>) -> Option<&'static str> {
+        match self {
+            Self::LiquidPh => col.liquid()?.ph_reason(),
+            _ => None,
+        }
     }
 
     fn cell_name(
@@ -780,7 +883,7 @@ impl StreamRowKey {
         match self {
             Self::Status => format!("Stream {stream}, Status, {status}{failure}"),
             Self::From | Self::To => format!("Stream {stream}, {quantity}, {value}"),
-            Self::Property(_) | Self::Fraction(_) => {
+            _ => {
                 let quantity = match self {
                     Self::Fraction(id) => {
                         format!("Mole fraction of {}", ComponentDisplay::new(id).name)
@@ -794,6 +897,10 @@ impl StreamRowKey {
                 };
                 let reading = if value == "—" {
                     format!("No value ({units})")
+                } else if let Some(reason) = self.unavailable_reason(c) {
+                    format!("Unavailable. {reason}")
+                } else if units.is_empty() {
+                    value.into()
                 } else {
                     format!("{value} {units}")
                 };
@@ -932,6 +1039,64 @@ mod tests {
         assert!(names.contains("\r\nx carbon dioxide,"));
         assert_eq!(names.replace("x carbon dioxide,", "x carbon-dioxide,"), ids);
         assert!(stream_table_tsv(&mut ed).contains("\nx carbon dioxide\t"));
+    }
+
+    #[test]
+    fn csv_exports_liquid_speciation_on_the_solved_liquid_basis() {
+        let project = flowsheet_project::Project::from_json(include_str!(
+            "../../../../examples/reactive-mea-valve.flowsheet.json"
+        ))
+        .unwrap();
+        let mut ed = Editor::default();
+        ed.load_project(project);
+        ed.units = crate::units::DisplayUnits::Si;
+        ed.display_options.decimal = crate::units::DecimalPreference::Dot.resolve();
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        let stream = &ed.results.as_ref().unwrap().streams[&StreamId(2)];
+        let phase = &stream.state.as_ref().unwrap().phases[0];
+        let speciation = phase.speciation.as_ref().unwrap();
+        let water_kg = speciation.amount("aqueous:water").unwrap() * 0.01801528;
+        let carbamate = speciation.amount("aqueous:mea-carbamate").unwrap();
+        let flow = stream.molar_flow_mol_s * phase.fraction;
+        let ionic_strength = [
+            "aqueous:monoethanolammonium",
+            "aqueous:mea-carbamate",
+            "aqueous:bicarbonate",
+        ]
+        .into_iter()
+        .map(|id| speciation.amount(id).unwrap())
+        .sum::<f64>()
+            / (2.0 * water_kg);
+        let csv = stream_table_export(&mut ed, ',', false);
+        let read = |label: &str, unit: &str| {
+            csv.lines()
+                .map(|line| line.split(',').collect::<Vec<_>>())
+                .find(|cells| cells[0] == label && cells[1] == unit)
+                .unwrap()[3]
+        };
+        let value = |label: &str, unit: &str| read(label, unit).parse::<f64>().unwrap();
+        for (actual, expected) in [
+            (
+                value("MEA carbamate (MEACOO⁻) amount", "mol/s"),
+                carbamate * flow,
+            ),
+            (
+                value("MEA carbamate (MEACOO⁻) molality", "mol/kg solvent"),
+                carbamate / water_kg,
+            ),
+            (value("Ionic strength", "mol/kg solvent"), ionic_strength),
+            (value("CO₂ loading", "mol CO₂/mol amine"), 0.20),
+        ] {
+            assert!((actual - expected).abs() < 1e-12);
+        }
+        assert_eq!(read("Water (H₂O) molality", "mol/kg solvent"), "");
+        assert_eq!(
+            read("pH", ""),
+            "Unavailable. The reduced chemistry omits hydrogen ions."
+        );
+        let ids = stream_table_export(&mut ed, ',', true);
+        assert!(ids.contains("\r\naqueous:mea-carbamate molality,mol/kg solvent,"));
     }
 
     #[test]

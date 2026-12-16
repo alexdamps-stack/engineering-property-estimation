@@ -2,7 +2,7 @@ use thermo_solvers::speciation::{MeaCaptureScreen, MeaLiquidPhase};
 use thermo_types::{CalculationError as Error, Phase, Pressure, Temperature, ValidityStatus};
 
 use super::{Departures, ReactiveMeaPackage, unsupported};
-use crate::{EquilibriumPhase, LiquidSpeciation, LiquidSpecies};
+use crate::{EquilibriumPhase, LiquidSpeciation, LiquidSpeciationVerification, LiquidSpecies};
 
 impl ReactiveMeaPackage {
     pub(super) fn liquid_phase(
@@ -60,21 +60,30 @@ impl ReactiveMeaPackage {
         if c > 0.0 && t.value() > 323.0 {
             state.validity = ValidityStatus::Extrapolated;
         }
+        let mut speciation = LiquidSpeciation {
+            species: Self::LIQUID_SPECIES_IDS
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| LiquidSpecies {
+                    id: id.into(),
+                    mol_per_mol_apparent_liquid: liquid.liquid.species_moles[i] / apparent_moles,
+                    ln_activity: liquid.liquid.properties.ln_activities[i],
+                })
+                .collect(),
+            co2_loading_mol_per_mol_mea: c / mea,
+            ph: None,
+            verification: None,
+        };
+        speciation.verification = Some(LiquidSpeciationVerification {
+            max_mass_action_residual: liquid
+                .liquid
+                .mass_action_residuals
+                .map(|residuals| residuals.into_iter().map(f64::abs).fold(0.0, f64::max)),
+            charge_residual: Self::speciation_descriptor().charge_residual(&speciation),
+        });
         Ok(EquilibriumPhase {
             phase: Phase::Liquid,
-            speciation: Some(LiquidSpeciation {
-                species: Self::LIQUID_SPECIES_IDS
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, id)| LiquidSpecies {
-                        id: id.into(),
-                        mol_per_mol_apparent_liquid: liquid.liquid.species_moles[i]
-                            / apparent_moles,
-                        ln_activity: liquid.liquid.properties.ln_activities[i],
-                    })
-                    .collect(),
-                co2_loading_mol_per_mol_mea: c / mea,
-            }),
+            speciation: Some(speciation),
             phase_fraction: total,
             composition: self.in_package_order(x),
             state,

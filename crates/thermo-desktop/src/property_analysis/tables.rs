@@ -135,16 +135,22 @@ fn table(ui: &mut Ui, headers: &[String], rows: &[Vec<String>], current: bool) {
         headers,
         rows,
         current,
+        calculated_header,
         |_, _| None,
     );
 }
 
-pub(super) fn named_table(
+pub(super) fn calculated_header(ui: &Ui, value: &str, stale: bool) -> Label {
+    Label::new(calculated_cell_text(ui, value, stale))
+}
+
+pub(crate) fn named_table(
     ui: &mut Ui,
     name: &str,
     headers: &[String],
     rows: &[Vec<String>],
     current: bool,
+    row_header: impl Fn(&Ui, &str, bool) -> Label,
     cell_hint: impl Fn(usize, usize) -> Option<&'static str>,
 ) {
     if !current {
@@ -172,10 +178,11 @@ pub(super) fn named_table(
                     .iter()
                     .enumerate()
                     .map(|(column, text)| {
-                        let mut label = Label::new(calculated_cell_text(ui, text, !current));
-                        if column == 0 {
-                            label = label.sense(Sense::focusable_noninteractive());
-                        }
+                        let label = if column == 0 {
+                            row_header(ui, text, !current).sense(Sense::focusable_noninteractive())
+                        } else {
+                            Label::new(calculated_cell_text(ui, text, !current))
+                        };
                         let cell = ui.add(label).accessible_name(text);
                         set_cell_role(
                             &cell,

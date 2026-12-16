@@ -8,12 +8,14 @@ use flowsheet_project::{
     LibraryPackage, PackageChoice, PackageId, PackageSelection, PreparedPackage,
     ProjectPackageLibrary, Provenance, cutter_destination, package_is_used,
 };
-use property_packages::{ComponentRole, InteractionData, RosterRule};
+use property_packages::{ComponentRole, InteractionData, LiquidSpeciationDescriptor, RosterRule};
 use thermo_data::{ComponentDatabase, LiquidDatabase};
 
 use super::{ProjectAction, accessibility_bounds, finish_row, set_cell_role};
 use crate::app::commands::CommandId;
-use crate::component_display::{ComponentDisplay, component_record, formula_subscripts};
+use crate::component_display::{
+    ComponentDisplay, component_record, formula_subscripts, species_label,
+};
 use crate::component_picker::component_database;
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
@@ -187,7 +189,15 @@ pub(crate) fn project_properties(
             ui.add_space(SECTION_SPACE);
             let units = ed.display();
             let cached = ed.package_cache.get(package);
+            let speciation = package.variant.descriptor().liquid_speciation;
+            if speciation.is_some() {
+                ui.strong("Apparent components");
+            }
             component_table(ui, package, cached.built.as_ref().ok(), units);
+            if let Some(descriptor) = speciation {
+                ui.add_space(SECTION_SPACE);
+                true_species_table(ui, descriptor());
+            }
             edit.clicked().then_some(ProjectAction::SelectionCommand(
                 CommandId::EditComponents,
                 edit,
@@ -208,6 +218,58 @@ pub(crate) fn project_properties(
             None
         }
     }
+}
+
+fn true_species_table(ui: &mut Ui, descriptor: &LiquidSpeciationDescriptor) {
+    let title = "True liquid species";
+    ui.strong(title);
+    egui::Grid::new("true_species")
+        .striped(true)
+        .show(ui, |ui| {
+            let headers =
+                ["Species", "Charge"].map(|label| ui.strong(label).accessible_name(label));
+            for (col, header) in headers.iter().enumerate() {
+                set_cell_role(header, Role::ColumnHeader, 0, col);
+            }
+            let mut rows = vec![finish_row(ui, 0, &headers)];
+            for (index, species) in descriptor.species.iter().enumerate() {
+                let label = species_label(species.id);
+                let charge = if species.charge == 0 {
+                    "0".into()
+                } else {
+                    format!("{:+}", species.charge)
+                };
+                let cells = [
+                    ui.label(label).accessible_name(label),
+                    ui.monospace(&charge).accessible_name(charge),
+                ];
+                let row = index + 1;
+                for (col, cell) in cells.iter().enumerate() {
+                    set_cell_role(
+                        cell,
+                        if col == 0 {
+                            Role::RowHeader
+                        } else {
+                            Role::Cell
+                        },
+                        row,
+                        col,
+                    );
+                    ui.ctx().accesskit_node_builder(cell.id, |node| {
+                        node.set_labelled_by(vec![headers[col].id.accesskit_id()]);
+                    });
+                }
+                rows.push(finish_row(ui, row, &cells));
+            }
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(Role::Table);
+                node.set_label(title);
+                node.set_bounds(accessibility_bounds(ui.min_rect()));
+                node.set_row_count(rows.len());
+                node.set_column_count(headers.len());
+                node.set_children(rows);
+            });
+        });
 }
 
 fn component_table(

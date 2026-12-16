@@ -4,6 +4,7 @@ use eframe::egui::{self, RichText, Ui};
 use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
 use flowsheet_project::{StreamResult, format_utc};
 
+use super::liquid_speciation;
 use super::presentation::{
     StreamProperty, component_names, dry_mass_share, duty_text, fraction_value,
 };
@@ -91,6 +92,7 @@ pub(super) fn stream_properties(
             }
             return;
         };
+        let speciation = liquid_speciation::descriptor(ed, Some(r));
         let row = |ui: &mut Ui, label: &str, text: String| {
             ui.label(label);
             result_value(ui, text, stale);
@@ -129,6 +131,9 @@ pub(super) fn stream_properties(
             }
             return;
         };
+        if let Some(descriptor) = speciation {
+            liquid_speciation::show(ui, descriptor, r, &s.phases, u, stale);
+        }
         ui.add_space(6.0);
         egui::Grid::new(("phases", id))
             .num_columns(s.phases.len() + 2)
@@ -256,6 +261,9 @@ pub(super) fn stream_properties(
                 s.iterations, s.max_ln_fugacity_residual
             ));
             for p in &s.phases {
+                if let Some(descriptor) = speciation {
+                    liquid_speciation::verification(ui, descriptor, p, u, stale);
+                }
                 ui.label(format!("{} phase validity: {}", p.label, p.validity));
                 if let Some(t) = &p.transport {
                     ui.label(format!(
