@@ -88,7 +88,7 @@ impl Picker {
             self.dialog = None;
             return None;
         };
-        let modal = dialog.show(ctx, target);
+        let modal = dialog.show(ctx, target, &super::set_label(ed.fs.reactions(), set));
         let (selected, cancel) = modal.inner;
         if selected.is_none() && !cancel && !modal.should_close() {
             return None;
@@ -207,6 +207,7 @@ impl Dialog {
         &mut self,
         ctx: &egui::Context,
         set: &ReactionSet,
+        label: &str,
     ) -> egui::containers::modal::ModalResponse<(Option<&'static CatalogReaction>, bool)> {
         egui::Modal::new(egui::Id::unique("reaction_catalog")).show(ctx, |ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -217,7 +218,7 @@ impl Dialog {
             let content = ctx.content_rect();
             ui.set_width((content.width() - 32.0).clamp(0.0, 490.0));
             ui.heading(TITLE);
-            ui.label(format!("Add to {} · {}", set.name, set.kind));
+            ui.label(format!("Add to {label} · {}", set.kind));
 
             let label = ui.label("Search reactions");
             let field = ui

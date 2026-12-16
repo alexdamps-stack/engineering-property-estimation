@@ -157,8 +157,7 @@ impl ReactionEditor {
                     ui.radio_value(kind, option, option.to_string());
                 }
                 if ui.button("Create set").clicked()
-                    && let Some(id) =
-                        library.add_set(format!("Reaction set {}", library.sets().len() + 1), *kind)
+                    && let Some(id) = library.add_set(next_set_name(&library), *kind)
                 {
                     edit = "add reaction set";
                     self.open_sets.insert(Some(id));
@@ -175,7 +174,11 @@ impl ReactionEditor {
             ui.push_id(id, |ui| {
                 let group = Some(id);
                 let open = self.open_sets.contains(&group);
-                let header = disclosure(ui, open, &format!("{} · {}", set.name, set.kind));
+                let header = disclosure(
+                    ui,
+                    open,
+                    &format!("{} · {}", set_label(&library, id), set.kind),
+                );
                 navigation.push(header.clone());
                 let reveal_set = self.reveal == Some(Reveal::Set(id)) && !ui.is_sizing_pass();
                 let add_first = reveal_set
@@ -209,7 +212,7 @@ impl ReactionEditor {
                         }
                         let button = ui.button("Delete set");
                         if button.clicked() {
-                            remove = Some((Removal::Set(id), set.name.clone(), header.id));
+                            remove = Some((Removal::Set(id), set_label(&library, id), header.id));
                         }
                     });
 
@@ -776,6 +779,32 @@ fn navigate_list(ui: &Ui, rows: &[egui::Response]) {
     }
 }
 
+fn next_set_name(library: &ReactionLibrary) -> String {
+    let used: BTreeSet<_> = library.sets().values().map(|set| set.name.trim()).collect();
+    (1..)
+        .map(|n| format!("Reaction set {n}"))
+        .find(|name| !used.contains(name.as_str()))
+        .expect("finite reaction library")
+}
+
+fn set_label(library: &ReactionLibrary, id: ReactionSetId) -> String {
+    let Some(set) = library.sets().get(&id) else {
+        return "Missing reaction set".into();
+    };
+    let name = set.name.trim();
+    if name.is_empty() {
+        format!("Unnamed set (ID {})", id.0)
+    } else if library
+        .sets()
+        .iter()
+        .any(|(&other, s)| other != id && s.name.trim() == name)
+    {
+        format!("{name} (ID {})", id.0)
+    } else {
+        name.to_owned()
+    }
+}
+
 fn available_sets(library: &ReactionLibrary, id: ReactionId) -> Vec<(ReactionSetId, String)> {
     let Some(reaction) = library.reactions().get(&id) else {
         return Vec::new();
@@ -784,7 +813,7 @@ fn available_sets(library: &ReactionLibrary, id: ReactionId) -> Vec<(ReactionSet
         .sets()
         .iter()
         .filter(|(_, set)| set.kind == reaction.definition.kind() && !set.reactions.contains(&id))
-        .map(|(&id, set)| (id, set.name.clone()))
+        .map(|(&id, _)| (id, set_label(library, id)))
         .collect()
 }
 
@@ -1048,14 +1077,8 @@ pub(super) fn set_picker(
     let label = ui.label("Reaction set");
     let before = *selected;
     let (role, current) = match before {
-        Some(id) => (
-            ValueRole::Specified,
-            library
-                .sets()
-                .get(&id)
-                .map_or("Missing reaction set", |s| s.name.as_str()),
-        ),
-        None => (ValueRole::Required, "Required"),
+        Some(id) => (ValueRole::Specified, set_label(library, id)),
+        None => (ValueRole::Required, "Required".to_owned()),
     };
     let mut response = fields::field(ui, role, |ui| {
         ComboBox::from_id_salt("reaction_set_picker")
@@ -1068,7 +1091,9 @@ pub(super) fn set_picker(
                 ui.selectable_value(selected, None, unselected);
                 for (&id, set) in library.sets() {
                     if kind.is_none_or(|kind| kind == set.kind) {
-                        ui.push_id(id, |ui| ui.selectable_value(selected, Some(id), &set.name));
+                        ui.push_id(id, |ui| {
+                            ui.selectable_value(selected, Some(id), set_label(library, id))
+                        });
                     }
                 }
             })
