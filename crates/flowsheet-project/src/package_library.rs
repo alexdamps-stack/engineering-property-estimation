@@ -28,6 +28,37 @@ impl LibraryPackage {
 
 pub type ProjectPackageLibrary = BTreeMap<PackageId, LibraryPackage>;
 
+/// Allocate above existing entries and references, including unresolved cutters.
+pub fn next_package_id(
+    library: &ProjectPackageLibrary,
+    references: impl IntoIterator<Item = PackageId>,
+) -> Result<PackageId, String> {
+    let highest = references
+        .into_iter()
+        .chain(library.keys().copied())
+        .filter(|id| id.0 <= flowsheet_core::MAX_IDENTIFIER)
+        .fold(PackageId::LEGACY_ALTERNATE, PackageId::max);
+    highest
+        .0
+        .checked_add(1)
+        .filter(|&id| id <= flowsheet_core::MAX_IDENTIFIER)
+        .map(PackageId)
+        .ok_or_else(|| "There are no property package IDs left in this project.".into())
+}
+
+pub(crate) fn validate_library_ids(library: &ProjectPackageLibrary) -> Result<(), ProjectError> {
+    if let Some(id) = library
+        .keys()
+        .find(|&&id| id <= PackageId::LEGACY_ALTERNATE || id.0 > flowsheet_core::MAX_IDENTIFIER)
+    {
+        return Err(ProjectError::Invalid(format!(
+            "Invalid library package ID {}.",
+            id.0
+        )));
+    }
+    Ok(())
+}
+
 /// Static boundary compatibility. Calculated streams also have to satisfy
 /// the contract's composition and thermodynamic domain.
 pub fn package_compatibility(
@@ -121,19 +152,39 @@ impl<'a> PreparedPackageLibrary<'a> {
 pub(crate) fn prepare_additional(
     library: &ProjectPackageLibrary,
 ) -> Result<BTreeMap<PackageId, PreparedPackage>, ProjectError> {
+    validate_library_ids(library)?;
     library
         .iter()
         .map(|(&id, entry)| {
-            if id <= PackageId::LEGACY_ALTERNATE || id.0 > flowsheet_core::MAX_IDENTIFIER {
-                return Err(ProjectError::Invalid(format!(
-                    "Invalid library package ID {}.",
-                    id.0
-                )));
-            }
             let package = entry.selection.prepare().map_err(|error| {
                 ProjectError::Package(format!("{}: {error}", entry.display_name()))
             })?;
             Ok((id, package))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invalid_library_ids_cannot_overwrite_a_draft() {
+        let mut project = crate::demonstration(crate::PackageChoice::PengRobinson);
+        let path = std::env::temp_dir().join(format!("library-id-{}.json", std::process::id()));
+        project.save(&path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        for id in [0, 1, flowsheet_core::MAX_IDENTIFIER + 1] {
+            project.package_library.clear();
+            project.package_library.insert(
+                PackageId(id),
+                LibraryPackage {
+                    name: None,
+                    selection: project.package.clone(),
+                },
+            );
+            assert!(project.save(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 }

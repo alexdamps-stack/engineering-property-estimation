@@ -10821,6 +10821,32 @@ fn subflowsheet_package_inspector_edit_transitions_and_summary() {
         h.get_by_label("Destination package: Cooling model");
         let source = project.package.variant.descriptor().display_name;
         h.get_by_label(&format!("Source package: {source}"));
+        if preset != ThemePreset::LightClassic {
+            let ed = h.state_mut().editor_mut();
+            assert!(ed.undo());
+            assert!(ed.redo());
+            let fps = ed.fingerprints();
+            assert!(
+                ed.fs
+                    .streams()
+                    .all(|s| ed.stream_status(s.id, &fps) != Some(ItemStatus::Solved))
+            );
+        }
+        let mut incomplete = project.clone();
+        incomplete.subflowsheets[0].package = Some(PackageId(2));
+        incomplete.flowsheet.add_unit(UnitKind::StreamCutter);
+        h.state_mut().editor_mut().load_project(incomplete);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Minimize SF-01 · Cooling")
+            .click_accesskit();
+        h.run();
+        assert!(h.get_all_by_role(Role::Link).any(|link| {
+            link.accesskit_node()
+                .data()
+                .label()
+                .is_some_and(|s| s.contains("to Cooling model"))
+        }));
+        assert!(h.state_mut().editor_mut().solve_blocker().is_some());
     }
 }
 
@@ -12646,6 +12672,62 @@ fn stream_cutter_palette_destination_and_solve() {
     assert_ne!(
         results.streams[&outlet].provenance.as_ref().unwrap().model,
         results.provenance.model
+    );
+}
+
+#[test]
+fn scope_default_destination_and_first_library_id() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::{
+        SimpleLogicalSpec,
+        simple_logical::{CutterDestination, StreamCutterSpec},
+    };
+    use flowsheet_project::{PackageChoice, PackageId, PackageSelection, Project};
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        PackageChoice::SoaveRedlichKwong,
+        vec!["methane".into()],
+        "Single component",
+    ));
+    let cutter = ed.add_unit_at(UnitKind::StreamCutter, egui::Pos2::ZERO);
+    ed.fs.set_spec(
+        cutter,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+            destination: Some(CutterDestination::Project),
+        })),
+    );
+    ed.add_unit_at(UnitKind::StreamCutter, egui::pos2(200., 0.));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    select_property_section(&mut h, "Property package");
+    h.get_by_role_and_label(
+        Role::DisclosureTriangle,
+        "Stream cutter package assignments",
+    )
+    .click_accesskit();
+    h.run();
+    h.query_by_label_contains(" · Project (SRK)").unwrap();
+    h.query_by_label_contains(" · Choose a destination")
+        .unwrap();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Package library")
+        .click_accesskit();
+    h.run();
+    dropdown_trigger(&h, "Add package").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(
+        Role::ListBoxOption,
+        PackageChoice::PengRobinson.descriptor().display_name,
+    )
+    .click();
+    h.run();
+    let project = h.state().editor().to_project().unwrap();
+    let reopened = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert_eq!(
+        reopened.package_library[&PackageId(2)].selection.variant,
+        PackageChoice::PengRobinson
     );
 }
 
@@ -16685,6 +16767,41 @@ fn solid_size_change_project_opens_solves_saves_and_recalculates_in_desktop() {
         .granulation
         .unwrap();
     h.get_by_label("Rated granulation residence time");
+    use egui_kittest::kittest::NodeT;
+    let mut scoped = editor.to_project().unwrap();
+    // Invalidate both units while keeping their stored results for the summary.
+    scoped.recycle_solver = if scoped.recycle_solver == flowsheet_core::RecycleSolver::Broyden {
+        flowsheet_core::RecycleSolver::Wegstein
+    } else {
+        flowsheet_core::RecycleSolver::Broyden
+    };
+    scoped.subflowsheets.push(flowsheet_project::Subflowsheet {
+        units: vec![crusher, granulator],
+        tag: 1,
+        minimized: false,
+        name: None,
+        parent: None,
+        package: None,
+        solve_as_block: None,
+    });
+    let mut grouped = FlowsheetApp::default();
+    grouped.editor_mut().load_project(scoped);
+    let mut group = harness(grouped, egui::Theme::Light);
+    group
+        .get_by_role_and_label(Role::Button, "Minimize SF-01")
+        .click_accesskit();
+    group.run();
+    group.get_by_label("Net shaft power · Unavailable");
+    group
+        .query_by_label_contains("Net heat duty (partial, stale)")
+        .unwrap();
+    let control = group.get_by_role_and_label(Role::Button, "Restore SF-01");
+    let summary = control.accesskit_node().data().description().unwrap();
+    assert!(summary.contains("Net heat duty (partial, stale)"));
+    assert!(summary.contains("Net shaft power · Unavailable"));
+    for id in [crusher, granulator] {
+        assert!(summary.contains(&editor.fs.unit(id).unwrap().name));
+    }
 
     let saved = std::env::temp_dir().join(format!(
         "thermo-ui-size-change-{}.flowsheet.json",

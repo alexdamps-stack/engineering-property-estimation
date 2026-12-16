@@ -825,17 +825,14 @@ fn package_library(ui: &mut Ui, ed: &mut Editor) {
         )
         .flatten();
         if let Some(model) = selected {
-            let highest = ed
-                .package_library
-                .keys()
-                .copied()
-                .chain(ed.fs.units().filter_map(|unit| {
+            let references = ed
+                .fs
+                .units()
+                .filter_map(|unit| {
                     cutter_destination(&unit.spec).map(CutterDestination::package_id)
-                }))
-                .filter(|id| id.0 <= flowsheet_core::MAX_IDENTIFIER)
-                .max()
-                .unwrap_or(PackageId::LEGACY_ALTERNATE);
-            let id = PackageId(highest.0 + 1);
+                })
+                .chain(ed.subflowsheets.iter().filter_map(|w| w.package));
+            let next = flowsheet_project::next_package_id(&ed.package_library, references);
             let mut selection = default.with_model(
                 model,
                 "Explicit zero-kij approximation selected in Add package.",
@@ -846,13 +843,14 @@ fn package_library(ui: &mut Ui, ed: &mut Editor) {
                     .interaction_source
                     .clone_from(&default.interaction_source);
             }
-            let checked = if id.0 > flowsheet_core::MAX_IDENTIFIER {
-                Err("Package IDs are exhausted.".into())
-            } else {
-                selection.prepare().map_err(|error| error.to_string())
-            };
+            let checked = next.and_then(|id| {
+                selection
+                    .prepare()
+                    .map(|_| id)
+                    .map_err(|error| error.to_string())
+            });
             match checked {
-                Ok(_) => ed.edit_infallible("Add package".into(), None, |inputs| {
+                Ok(id) => ed.edit_infallible("Add package".into(), None, |inputs| {
                     inputs.package_library.insert(
                         id,
                         LibraryPackage {
@@ -933,15 +931,18 @@ fn cutter_assignments(
             continue;
         };
         let assignment = match (alternate, spec.destination) {
+            (_, None) => "Choose a destination".into(),
+            (
+                _,
+                Some(CutterDestination::Project | CutterDestination::Package(PackageId::DEFAULT)),
+            ) => {
+                format!("Project ({})", variant.descriptor().short_code)
+            }
             (_, Some(CutterDestination::Package(id))) => library.get(&id).map_or_else(
                 || format!("Package {} unavailable", id.0),
                 |entry| entry.display_name().into(),
             ),
             (None, _) => "Package assignment unavailable".into(),
-            (Some(_), None) => "Choose a destination".into(),
-            (Some(_), Some(CutterDestination::Project)) => {
-                format!("Project ({})", variant.descriptor().short_code)
-            }
             (Some(other), Some(CutterDestination::Alternate)) => {
                 format!("Alternate ({})", other.descriptor().short_code)
             }

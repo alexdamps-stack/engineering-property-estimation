@@ -64,7 +64,7 @@ pub(in crate::panels) fn cutter_form(
     let text = match spec.destination {
         Some(destination) => choices
             .iter()
-            .find(|(id, _, _)| *id == destination)
+            .find(|(id, _, _)| id.package_id() == destination.package_id())
             .map_or("Package unavailable", |(_, name, _)| name.as_str()),
         None => "Choose a destination",
     };
@@ -73,7 +73,11 @@ pub(in crate::panels) fn cutter_form(
         .selected_text(text)
         .show_ui(ui, |ui| {
             for (destination, name, selection) in &choices {
-                ui.selectable_value(&mut spec.destination, Some(*destination), name);
+                let selected = spec.destination.map(CutterDestination::package_id)
+                    == Some(destination.package_id());
+                if ui.selectable_label(selected, name).clicked() {
+                    spec.destination = Some(*destination);
+                }
                 let status = match inlet {
                     Some(_) if destination.package_id() == inlet_id => {
                         "Already used by the inlet".into()

@@ -64,6 +64,49 @@ fn select(h: &mut egui_kittest::Harness<FlowsheetApp>, picker: &str, choice: &st
 }
 
 #[test]
+fn scope_revision_ui_shows_package_block_and_project_methods() {
+    use flowsheet_project::{LibraryPackage, PackageId, Subflowsheet};
+    let draft = TestDraft::new();
+    let store = draft.store();
+    let mut project = Project::load(&draft.0).unwrap();
+    project.package_library.insert(
+        PackageId(2),
+        LibraryPackage {
+            name: Some("Cooling model".into()),
+            selection: project.package.clone(),
+        },
+    );
+    project.subflowsheets.push(Subflowsheet {
+        tag: 1,
+        units: project.flowsheet.units().take(2).map(|u| u.id).collect(),
+        name: Some("Cooling".into()),
+        minimized: false,
+        parent: None,
+        package: None,
+        solve_as_block: Some(Default::default()),
+    });
+    store
+        .save_revision(None, &project, "Engineer", "Original", None)
+        .unwrap();
+    project.subflowsheets[0].package = Some(PackageId(2));
+    project.subflowsheets[0]
+        .solve_as_block
+        .as_mut()
+        .unwrap()
+        .tolerance *= 2.0;
+    project.recycle_solver = flowsheet_core::RecycleSolver::Broyden;
+    store
+        .save_revision(Some(1), &project, "Engineer", "Updated", None)
+        .unwrap();
+    let mut h = draft.window();
+    open_comparison(&mut h);
+    h.get_by_label("Changed: Recycle method");
+    h.get_by_label("Broyden");
+    h.get_by_label("Cooling model (package 2)");
+    h.get_by_label("Changed: Block tolerance");
+}
+
+#[test]
 fn revision_ui_compares_older_to_newer_and_supports_explicit_swap() {
     let draft = revisions();
     let mut h = draft.window();

@@ -569,6 +569,7 @@ impl Project {
         &self,
         reaction_library: &ReactionLibraryRecord,
     ) -> Result<(), ProjectError> {
+        crate::package_library::validate_library_ids(&self.package_library)?;
         if let Some(study) = self.inventory_control {
             study.resume().map_err(invalid_inventory_control)?;
         }

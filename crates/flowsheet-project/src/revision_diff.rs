@@ -108,6 +108,15 @@ pub fn compare_projects(before: &Project, after: &Project) -> Vec<RevisionChange
         &after.inventory_control,
     );
 
+    changes.push(
+        project,
+        "Recycle method",
+        "/recycle_solver",
+        before.recycle_solver.label().into(),
+        after.recycle_solver.label().into(),
+    );
+    changes.scopes(before, after);
+
     let units = |project: &Project| {
         project
             .flowsheet
@@ -224,6 +233,141 @@ impl Changes {
                 change.object = name.to_owned();
                 change.present_object = Some(format!("{name} ({})", target.1));
             }
+        }
+    }
+
+    fn scopes(&mut self, before: &Project, after: &Project) {
+        use crate::{PackageId, Subflowsheet, SubflowsheetTree};
+        let old = SubflowsheetTree::new(&before.subflowsheets);
+        let new = SubflowsheetTree::new(&after.subflowsheets);
+        let tags: BTreeSet<_> = before
+            .subflowsheets
+            .iter()
+            .chain(&after.subflowsheets)
+            .map(|w| w.tag)
+            .collect();
+        for tag in tags {
+            let identity = ReviewObject::Subflowsheet(tag);
+            let (Some(i), Some(j)) = (old.by_tag(tag), new.by_tag(tag)) else {
+                let left = old.by_tag(tag).map(|i| before.subflowsheets[i].title());
+                let right = new.by_tag(tag).map(|i| after.subflowsheets[i].title());
+                self.presence(
+                    Target(identity, "Sub-flowsheet"),
+                    left.as_deref(),
+                    right.as_deref(),
+                );
+                continue;
+            };
+            let (left, right) = (&before.subflowsheets[i], &after.subflowsheets[j]);
+            let title = right.title();
+            let target = Target(identity, &title);
+            self.push(target, "Name", "/name", left.title(), title.clone());
+            let state = |enabled| if enabled { "Yes".into() } else { "No".into() };
+            self.push(
+                target,
+                "Minimized",
+                "/minimized",
+                state(left.minimized),
+                state(right.minimized),
+            );
+            if left.parent != right.parent {
+                let parent = |p: &Project, tree: &SubflowsheetTree, index| {
+                    tree.parent(index)
+                        .map_or_else(|| "Project".into(), |k| p.subflowsheets[k].title())
+                };
+                self.push(
+                    target,
+                    "Parent",
+                    "/parent",
+                    parent(before, &old, i),
+                    parent(after, &new, j),
+                );
+            }
+            let members = |w: &Subflowsheet| w.units.iter().copied().collect::<BTreeSet<_>>();
+            if members(left) != members(right) {
+                let names = |p: &Project, w: &Subflowsheet| {
+                    members(w)
+                        .iter()
+                        .map(|&id| {
+                            p.flowsheet
+                                .unit(id)
+                                .map_or_else(|| id.to_string(), |u| format!("{} ({id})", u.name))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                self.push(
+                    target,
+                    "Direct members",
+                    "/units",
+                    names(before, left),
+                    names(after, right),
+                );
+            }
+            if left.package != right.package {
+                let package = |p: &Project, tree: &SubflowsheetTree, index: usize| {
+                    let id = tree
+                        .package_scope(index)
+                        .and_then(|scope| scope.package)
+                        .unwrap_or(PackageId::DEFAULT);
+                    let name = if id == PackageId::DEFAULT {
+                        format!(
+                            "Project default ({})",
+                            p.package.variant.descriptor().display_name
+                        )
+                    } else {
+                        format!(
+                            "{} (package {})",
+                            p.package_library
+                                .get(&id)
+                                .map_or("Unavailable", |entry| entry.display_name()),
+                            id.0
+                        )
+                    };
+                    if p.subflowsheets[index].package.is_none() {
+                        format!("Inherit · {name}")
+                    } else {
+                        name
+                    }
+                };
+                self.push(
+                    target,
+                    "Property package",
+                    "/package",
+                    package(before, &old, i),
+                    package(after, &new, j),
+                );
+            }
+            let (a, b) = (left.solve_as_block, right.solve_as_block);
+            self.push(
+                target,
+                "Solve as block",
+                "/solve_as_block",
+                state(a.is_some()),
+                state(b.is_some()),
+            );
+            let mut setting =
+                |field: &str, path: &str, value: fn(crate::BlockSolveSettings) -> String| {
+                    let disabled = || "Off".into();
+                    self.push(
+                        target,
+                        field,
+                        path,
+                        a.map_or_else(disabled, value),
+                        b.map_or_else(disabled, value),
+                    );
+                };
+            setting("Block recycle method", "/solve_as_block/method", |s| {
+                s.method.label().into()
+            });
+            setting("Block tolerance", "/solve_as_block/tolerance", |s| {
+                s.tolerance.to_string()
+            });
+            setting(
+                "Block iteration limit",
+                "/solve_as_block/maximum_iterations",
+                |s| s.maximum_iterations.to_string(),
+            );
         }
     }
 
@@ -527,6 +671,53 @@ fn quoted_text(value: Option<&Value>) -> String {
 mod tests {
     use super::*;
     use crate::{PackageChoice, demonstration};
+
+    #[test]
+    fn scope_changes_have_stable_review_paths_and_named_values() {
+        use crate::{LibraryPackage, PackageId, Subflowsheet};
+        let mut before = demonstration(PackageChoice::PengRobinson);
+        before.package_library.insert(
+            PackageId(2),
+            LibraryPackage {
+                name: Some("Cooling".into()),
+                selection: before.package.clone(),
+            },
+        );
+        for (i, u) in before.flowsheet.units().take(2).enumerate() {
+            before.subflowsheets.push(Subflowsheet {
+                tag: i as u64 + 1,
+                units: vec![u.id],
+                name: None,
+                minimized: false,
+                parent: None,
+                package: None,
+                solve_as_block: Some(Default::default()),
+            });
+        }
+        let mut after = before.clone();
+        after.subflowsheets[0].package = Some(PackageId(2));
+        let changes = compare_projects(&before, &after);
+        assert_eq!(changes.len(), 1);
+        assert!(
+            changes[0]
+                .before
+                .contains(before.package.variant.descriptor().display_name)
+        );
+        assert!(changes[0].after.contains("Cooling"));
+        let scope = &mut after.subflowsheets[0];
+        scope.name = Some("Cold".into());
+        scope.parent = Some(2);
+        scope.solve_as_block.as_mut().unwrap().tolerance *= 2.0;
+        after.recycle_solver = flowsheet_core::RecycleSolver::DirectSubstitution;
+        after.subflowsheets.reverse();
+        let more = compare_projects(&before, &after);
+        assert!(more.iter().any(|c| c.identity == changes[0].identity
+            && c.field_path == changes[0].field_path
+            && c.object.contains("Cold")));
+        for path in ["/parent", "/solve_as_block/tolerance", "/recycle_solver"] {
+            assert!(more.iter().any(|c| c.field_path == path), "{path}");
+        }
+    }
 
     #[test]
     fn object_presence_has_one_directional_label_without_changing_the_anchor() {

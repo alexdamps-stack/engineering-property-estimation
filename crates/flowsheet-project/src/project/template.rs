@@ -512,15 +512,7 @@ fn import_package(
         return Ok(id);
     }
     validate_package(&package.selection, package.display_name())?;
-    let highest = library
-        .last_key_value()
-        .map_or(floor, |(&id, _)| id.max(floor));
-    let next = highest
-        .0
-        .checked_add(1)
-        .filter(|&id| id <= flowsheet_core::MAX_IDENTIFIER)
-        .ok_or("There are no property package IDs left in this project.")?;
-    let id = PackageId(next);
+    let id = crate::next_package_id(library, [floor])?;
     library.insert(id, package);
     Ok(id)
 }
@@ -555,7 +547,10 @@ fn set_cutter_package(
             "Template package refers to {id}, which is not a stream cutter."
         ));
     };
-    spec.destination = package.map(CutterDestination::Package);
+    spec.destination = package.map(|id| match id {
+        PackageId::DEFAULT => CutterDestination::Project,
+        _ => CutterDestination::Package(id),
+    });
     fs.try_set_spec(
         id,
         UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(spec)),
@@ -781,6 +776,38 @@ mod tests {
             },
         ];
         source
+    }
+
+    #[test]
+    fn scope_import_reserves_legacy_id_and_normalizes_project_cutters() {
+        let source = source();
+        let template = SubflowsheetTemplate::capture(&source, 3).unwrap();
+        let mut target = inputs(&["methane", "ethane", "hydrogen"]);
+        let feed = target.flowsheet.add_unit(UnitKind::Feed);
+        target.subflowsheets.push(Subflowsheet {
+            tag: 1,
+            units: vec![feed],
+            parent: None,
+            package: Some(PackageId::DEFAULT),
+            ..source.subflowsheets[0].clone()
+        });
+        template.insert(&mut target, [0.0, 0.0]).unwrap();
+        assert_eq!(
+            target.package_library.keys().copied().collect::<Vec<_>>(),
+            [PackageId(2)]
+        );
+        let mut target = inputs(&["methane", "ethane", "hydrogen"]);
+        target.package = Some(source.package_library[&PackageId(41)].selection.clone());
+        template.insert(&mut target, [0.0, 0.0]).unwrap();
+        let cutter = target
+            .flowsheet
+            .units()
+            .find(|u| u.kind == UnitKind::StreamCutter)
+            .unwrap();
+        assert_eq!(
+            cutter_destination(&cutter.spec),
+            Some(CutterDestination::Project)
+        );
     }
 
     #[test]

@@ -93,30 +93,28 @@ pub(super) fn show(ui: &mut Ui, ed: &mut Editor, index: usize, focus: bool) {
     }
     section_heading(ui, "Boundary transitions");
     let mut stream_to_select = None;
-    match ed.package_transitions() {
-        Ok(transitions) => {
-            let mut shown = false;
-            for stream in tree.boundary_streams(index, &ed.fs) {
-                if let Some(transition) = transitions.get(&stream.id) {
-                    shown = true;
-                    let stream_label = crate::canvas::stream_full_label(&ed.fs, stream);
-                    let source = ed.package_name(transition.source);
-                    let target = ed.package_name(transition.destination);
-                    if ui
-                        .link(format!("{stream_label}: {source} to {target}"))
-                        .clicked()
-                    {
-                        stream_to_select = Some(stream.id);
-                    }
-                }
-            }
-            if !shown {
-                ui.label("No package transitions.");
-            }
-        }
-        Err(error) => {
+    let transitions = ed.package_transitions();
+    let mut shown = false;
+    for stream in tree.boundary_streams(index, &ed.fs) {
+        if let Some(error) = transitions.errors.get(&stream.id) {
+            shown = true;
             ui.colored_label(theme.error, error);
         }
+        if let Some(transition) = transitions.valid.get(&stream.id) {
+            shown = true;
+            let stream_label = crate::canvas::stream_full_label(&ed.fs, stream);
+            let source = ed.package_name(transition.source);
+            let target = ed.package_name(transition.destination);
+            if ui
+                .link(format!("{stream_label}: {source} to {target}"))
+                .clicked()
+            {
+                stream_to_select = Some(stream.id);
+            }
+        }
+    }
+    if !shown {
+        ui.label("No package transitions.");
     }
 
     let members: Vec<_> = tree.units(index).collect();
