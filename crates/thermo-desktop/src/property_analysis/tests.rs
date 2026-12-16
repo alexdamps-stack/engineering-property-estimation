@@ -4,6 +4,34 @@ use thermo_types::Phase;
 use super::*;
 use crate::units::DisplayUnits;
 
+#[test]
+fn scoped_mixture_copy_converts_after_matching_species() {
+    for basis in [CompositionBasis::Mole, CompositionBasis::Mass] {
+        let mut draft = Draft {
+            basis,
+            ..binary_draft()
+        };
+        for other in ["ethane", "propane"] {
+            let (ed, stream, _) = crate::editor::scoped_mixture(&["methane", other]);
+            let package = ed.package.as_ref().unwrap().prepare().unwrap();
+            let source = &ed.results.as_ref().unwrap().streams[&stream];
+            let before = draft.fractions.clone();
+            let copied = draft.copy_stream(
+                ed.composition(source).unwrap(),
+                source.molar_flow_mol_s,
+                &package,
+            );
+            if other == "ethane" {
+                copied.unwrap();
+                assert!((draft.mole_fractions(&package).unwrap()[0] - 0.2).abs() < 1e-14);
+            } else {
+                assert!(copied.unwrap_err().contains("ethane"));
+                assert_eq!(draft.fractions, before);
+            }
+        }
+    }
+}
+
 fn binary() -> PackageSelection {
     PackageSelection::zero_interactions(
         PackageChoice::PengRobinson,

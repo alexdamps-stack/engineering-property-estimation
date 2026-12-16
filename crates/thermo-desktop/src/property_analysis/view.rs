@@ -147,12 +147,11 @@ impl PropertyAnalysis {
                     result.status,
                     Some(ItemStatus::Solved | ItemStatus::Warning)
                 ) && let Some(material) = result.material
-                    && let Some(state) = material.state.as_ref()
-                    && state.mole_fractions.len() == package.selection().components.len()
+                    && let Some(composition) = editor.composition(material)
                 {
                     let label =
                         crate::canvas::stream_label(tags.remove(&stream.id).unwrap(), &stream.name);
-                    streams.push((label, state, material.molar_flow_mol_s));
+                    streams.push((label, composition, material.molar_flow_mol_s));
                 }
             }
         }
@@ -173,8 +172,8 @@ impl PropertyAnalysis {
             |index| index.map_or("Copy from stream", |i: usize| streams[i].0.as_str()),
             (0..streams.len()).map(|i| (Some(i), None)),
         ) {
-            let (_, state, flow) = &streams[index];
-            match self.draft.copy_stream(state, *flow, package) {
+            let (_, composition, flow) = &streams[index];
+            match self.draft.copy_stream(*composition, *flow, package) {
                 Ok(()) => self.inputs_changed(),
                 Err(error) => self.error = Some(error),
             }

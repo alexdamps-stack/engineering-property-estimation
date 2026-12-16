@@ -197,8 +197,7 @@ pub(super) fn unit_properties(
                 });
                 if let UnitSpec::ParticleFeed(feed) = &mut spec {
                     let components = ed
-                        .package
-                        .as_ref()
+                        .package_for_unit(id)
                         .map_or(&[][..], |p| p.components.as_slice());
                     ui.push_id(("particle_feed", ed.project_generation, id), |ui| {
                         super::spec::particles::populations(ui, feed, u, components);
@@ -213,8 +212,7 @@ pub(super) fn unit_properties(
         });
     }
     let components = ed
-        .package
-        .as_ref()
+        .package_for_unit(id)
         .map_or(&[][..], |p| p.components.as_slice());
     match &mut spec {
         UnitSpec::YieldReactor {
@@ -477,11 +475,22 @@ fn reactor_reactions(
         }
     };
     let set_id = selected.expect("resolved set");
-    let chemistry = Chemistry::new(ed.package.as_ref().map_or(&[], |p| p.components.as_slice()));
-    let prepared = ed
-        .package
-        .as_ref()
-        .and_then(|package| ed.package_cache.get(package).built.as_ref().ok());
+    let prepared = ed.package.as_ref().and_then(|default| {
+        let assignments = flowsheet_project::SubflowsheetTree::new(&ed.subflowsheets)
+            .package_assignments(default, &ed.package_library);
+        let id = ed.fs.preview_unit_packages(&assignments)[&reactor];
+        let selection = ed
+            .package_library
+            .get(&id)
+            .map_or(default, |entry| &entry.selection);
+        let package = ed.package_cache.get(selection).built.as_ref().ok()?;
+        if id == flowsheet_core::PackageId::LEGACY_ALTERNATE {
+            package.cutter_alternate().ok()
+        } else {
+            Some(package)
+        }
+    });
+    let chemistry = Chemistry::new(prepared.map_or(&[], |p| p.selection().components.as_slice()));
     for (index, id) in set.reactions.iter().copied().enumerate() {
         let reaction = &library.reactions()[&id];
         let definition = &reaction.definition;
@@ -863,6 +872,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             }
             return;
         };
+        let result_package = ed.package_selection(r.package_id.unwrap_or(flowsheet_core::PackageId::DEFAULT));
         if let Some(p) = &r.provenance {
             result_value(ui, format!("Model {} ({})", p.model, p.model_version), stale);
         }
@@ -1382,7 +1392,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ui.end_row();
                     }
                     // Key and non-key distribution (Fenske, total reflux).
-                    if let Some(package) = &ed.package {
+                    if let Some(package) = result_package {
                         for (name, recovery) in package.components.iter().zip(&c.distillate_recoveries) {
                             if let Some(recovery) = recovery {
                                 ui.label(format!("{name} to distillate"));
@@ -1560,7 +1570,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ui.label("External material (+ into unit)");
                     quantity_readout(ui, u, Quantity::MolarFlow, x.molar_flow_mol_s, stale);
                     ui.end_row();
-                    if !stale && let Some(package) = &ed.package {
+                    if !stale && let Some(package) = result_package {
                         for (id, &flow) in package.components.iter().zip(&x.component_flows_mol_s) {
                             ui.label(id);
                             quantity_readout(ui, u, Quantity::MolarFlow, flow, false);
@@ -1604,7 +1614,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ui.label("Audit residuals");
                     ui.label("Out minus In");
                     ui.end_row();
-                    if !stale && let Some(package) = &ed.package {
+                    if !stale && let Some(package) = result_package {
                         for (id, flow) in package.components.iter().zip(&audit.component_flows_mol_s) {
                             ui.label(format!("{id} residual"));
                             quantity_readout(ui, u, Quantity::MolarFlow, *flow, false);
@@ -1713,7 +1723,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             let mut names = Vec::new();
             let mut equations = Vec::new();
             if let Some(set) = set {
-                let chemistry = Chemistry::new(ed.package.as_ref().map_or(&[], |p| p.components.as_slice()));
+                let chemistry = Chemistry::new(result_package.map_or(&[], |p| p.components.as_slice()));
                 for id in &set.reactions {
                     let reaction = &library.reactions()[id];
                     names.push(reaction.name.clone());

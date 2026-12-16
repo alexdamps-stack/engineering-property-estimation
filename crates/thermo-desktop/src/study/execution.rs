@@ -1071,19 +1071,12 @@ fn flow_output(output: &Output, project: &Project, result: &ResultSet) -> Option
         Output::StreamFlow(id) => Some(material(*id)?.molar_flow_mol_s),
         Output::StreamTemperature(id) => Some(material(*id)?.state.as_ref()?.temperature_k),
         Output::StreamPressure(id) => Some(material(*id)?.state.as_ref()?.pressure_pa),
-        Output::StreamFraction(id, component) => {
-            let index = project
-                .package
-                .components
-                .iter()
-                .position(|id| id == component)?;
-            material(*id)?
-                .state
-                .as_ref()?
-                .mole_fractions
-                .get(index)
-                .copied()
-        }
+        Output::StreamFraction(id, component) => crate::editor::ResultComposition::new(
+            material(*id)?,
+            &project.package,
+            &project.package_library,
+        )?
+        .fraction(component),
         Output::Duty(id) => Some(result.units.get(&UnitId(*id))?.duty_w),
         Output::ReactionExtent(id, reaction) => {
             let (_, set) = project.flowsheet.unit(UnitId(*id))?.spec.reaction_set()?;

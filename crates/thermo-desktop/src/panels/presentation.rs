@@ -266,6 +266,7 @@ pub(crate) fn stream_readout<'a>(
 pub(super) struct StreamColumn<'a> {
     pub(super) name: String,
     pub(super) result: StreamPresentation<'a>,
+    pub(super) composition: Option<crate::editor::ResultComposition<'a>>,
     pub(super) speciation: Option<&'static property_packages::LiquidSpeciationDescriptor>,
 }
 
@@ -301,6 +302,7 @@ pub(super) fn stream_columns<'a>(
                         tags.remove(&stream.id).unwrap(),
                         &stream.name,
                     ),
+                    composition: result.material.and_then(|s| ed.composition(s)),
                     speciation: super::liquid_speciation::descriptor(ed, result.material),
                     result,
                 },
@@ -309,12 +311,29 @@ pub(super) fn stream_columns<'a>(
         .collect()
 }
 
-/// Component names of the current package, in package order.
+/// Keep default row order, appending species used by other stream packages.
 pub(super) fn component_names(ed: &Editor) -> Vec<String> {
-    ed.package
+    let mut names = ed
+        .package
         .as_ref()
         .map(|p| p.components.clone())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(results) = ed.result_values() {
+        for s in results.streams.values() {
+            if let Some(id) = s.package_id
+                && seen.insert(id)
+                && let Some(package) = ed.package_selection(id)
+            {
+                for name in &package.components {
+                    if !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
+            }
+        }
+    }
+    names
 }
 
 /// Mole fraction `i`, if present in the stored result.

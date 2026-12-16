@@ -908,7 +908,7 @@ impl Draft {
                         let label = quantity_label(label, key.quantity(), units);
                         self.offer_output(ui, key, &label);
                     }
-                    if let Some(package) = &editor.package {
+                    if let Some(package) = editor.receiving_package(stream.id) {
                         ui.menu_button("Mole fraction", |ui| {
                             for component in &package.components {
                                 self.offer_output(
@@ -1358,8 +1358,7 @@ fn output_available(editor: &Editor, output: &Output) -> bool {
         Output::StreamFraction(id, component) => {
             material(*id)
                 && editor
-                    .package
-                    .as_ref()
+                    .receiving_package(stream(*id))
                     .is_some_and(|package| package.components.contains(component))
         }
         Output::Duty(id) => editor.fs.unit(UnitId(*id)).is_some(),
@@ -1377,6 +1376,15 @@ fn output_available(editor: &Editor, output: &Output) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scoped_mixture_outputs_follow_receiving_scope() {
+        let (mut ed, local, _) = crate::editor::scoped_mixture(&["methane", "propane"]);
+        let key = Output::StreamFraction(local.0, "ethane".into());
+        assert!(super::output_available(&ed, &key));
+        ed.subflowsheets[0].package = None;
+        assert!(!super::output_available(&ed, &key));
+    }
+
     #[test]
     fn proportional_grid_keeps_the_selected_feed_first_and_preserves_ratios() {
         let mut editor = Editor::default();

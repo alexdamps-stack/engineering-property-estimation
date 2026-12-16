@@ -104,9 +104,17 @@ impl ComponentEdit {
         // Uses the same package validation as New project, including fixed
         // package data, pseudo-component constraints and the PH interval.
         package.build().map_err(|error| error.to_string())?;
-        let mut feeds = FeedFractions::new();
+        // Scope and cutter assignments do not change in this edit. Only the
+        // default and its implicit alternate follow the new roster.
+        let assignments = flowsheet_project::SubflowsheetTree::new(&ed.subflowsheets)
+            .package_assignments(previous, &ed.package_library);
+        let assigned = ed.fs.preview_unit_packages(&assignments);
+        let mut feeds = ed.feeds.clone();
         let mut flowsheet = None;
         for unit in ed.fs.units() {
+            if ed.package_library.contains_key(&assigned[&unit.id]) {
+                continue;
+            }
             let mut effects = Vec::new();
             if unit.kind == UnitKind::Feed {
                 if let Some(old) = ed.feeds.get(&unit.id) {
@@ -378,6 +386,43 @@ mod tests {
 
     fn ids(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).into()).collect()
+    }
+
+    #[test]
+    fn scoped_mixture_preserves_local_inputs() {
+        let (mut ed, local, global) = crate::editor::scoped_mixture(&["methane", "ethane"]);
+        let local = ed.fs.stream(local).unwrap().from.unit;
+        let global = ed.fs.stream(global).unwrap().from.unit;
+        let splitter = ed.add_unit_at(UnitKind::ComponentSplitter, Pos2::ZERO);
+        ed.subflowsheets[0].units.push(splitter);
+        let spec = UnitSpec::SimpleLogical(SimpleLogicalSpec::ComponentSplitter(
+            ComponentSplitterSpec {
+                overhead_recovery: BTreeMap::from([("ethane".into(), 0.6)]),
+            },
+        ));
+        ed.fs.set_spec(splitter, spec.clone());
+        let initial = ed.feeds.clone();
+        let change = ComponentEdit::preview(&ed, ids(&["ethane", "methane", "propane"])).unwrap();
+        assert!(
+            !change
+                .notes
+                .iter()
+                .any(|note| note.contains(&ed.fs.unit(local).unwrap().name))
+        );
+        change.apply(&mut ed);
+        assert_eq!(ed.feeds[&local], [0.8, 0.2]);
+        assert_eq!(ed.feeds[&global], [0.2, 0.8, 0.0]);
+        assert!(ed.undo());
+        assert_eq!(ed.feeds, initial);
+        assert!(ed.redo());
+        let project = Project::from_json(&ed.to_project().unwrap().to_json().unwrap()).unwrap();
+        assert_eq!(project.feeds[&local], [0.8, 0.2]);
+        assert_eq!(project.feeds[&global], [0.2, 0.8, 0.0]);
+        ComponentEdit::preview(&ed, ids(&["methane", "propane"]))
+            .unwrap()
+            .apply(&mut ed);
+        assert_eq!(ed.feeds[&local], [0.8, 0.2]);
+        assert_eq!(ed.fs.unit(splitter).unwrap().spec, spec);
     }
 
     #[test]

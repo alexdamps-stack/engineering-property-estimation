@@ -34,6 +34,37 @@ mod commands;
 mod selection;
 pub(crate) use commands::Arrangement;
 
+/// A stored state is ordered by the receiving package at solve time.
+/// Legacy results (including the implicit alternate) use the default roster.
+#[derive(Clone, Copy)]
+pub(crate) struct ResultComposition<'a> {
+    pub components: &'a [String],
+    pub state: &'a flowsheet_project::StateResult,
+}
+
+impl<'a> ResultComposition<'a> {
+    pub fn new(
+        stream: &'a StreamResult,
+        default: &'a PackageSelection,
+        library: &'a ProjectPackageLibrary,
+    ) -> Option<Self> {
+        let selection = match stream.package_id {
+            None | Some(PackageId::DEFAULT | PackageId::LEGACY_ALTERNATE) => default,
+            Some(id) => &library.get(&id)?.selection,
+        };
+        let state = stream.state.as_ref()?;
+        (state.mole_fractions.len() == selection.components.len()).then_some(Self {
+            components: &selection.components,
+            state,
+        })
+    }
+
+    pub fn fraction(&self, id: &str) -> Option<f64> {
+        let index = self.components.iter().position(|name| name == id)?;
+        Some(self.state.mole_fractions[index])
+    }
+}
+
 /// The selected canvas element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Selection {
@@ -1273,6 +1304,26 @@ impl Editor {
         }
     }
 
+    pub(crate) fn composition<'a>(
+        &'a self,
+        stream: &'a StreamResult,
+    ) -> Option<ResultComposition<'a>> {
+        ResultComposition::new(stream, self.package.as_ref()?, &self.package_library)
+    }
+
+    /// A cutter's unit package describes its outlet, not the incoming stream.
+    pub(crate) fn receiving_package(&self, id: StreamId) -> Option<&PackageSelection> {
+        let unit = self.fs.stream(id)?.to.unit;
+        if self.fs.unit(unit)?.kind != UnitKind::StreamCutter {
+            return self.package_for_unit(unit);
+        }
+        let default = self.package.as_ref()?;
+        let assignments = SubflowsheetTree::new(&self.subflowsheets)
+            .package_assignments(default, &self.package_library);
+        let id = self.fs.preview_cutter_inlet(&assignments, unit);
+        Some(self.package_selection(id).unwrap_or(default))
+    }
+
     pub(crate) fn package_for_unit(&self, id: UnitId) -> Option<&PackageSelection> {
         let default = self.package.as_ref()?;
         let tree = SubflowsheetTree::new(&self.subflowsheets);
@@ -1667,8 +1718,112 @@ impl Editor {
 }
 
 #[cfg(test)]
+pub(crate) fn scoped_mixture(default: &[&str]) -> (Editor, StreamId, StreamId) {
+    use flowsheet_project::{LibraryPackage, PackageChoice};
+    let mut project = Project::new(PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        default.iter().map(|s| s.to_string()).collect(),
+        "Test",
+    ));
+    project.package_library.insert(
+        PackageId(2),
+        LibraryPackage {
+            name: None,
+            selection: PackageSelection::zero_interactions(
+                PackageChoice::PengRobinsonBostonMathias,
+                vec!["ethane".into(), "methane".into()],
+                "Test",
+            ),
+        },
+    );
+    let mut pair = |scoped: bool| {
+        let fs = &mut project.flowsheet;
+        let feed = fs.add_unit(UnitKind::Feed);
+        let product = fs.add_unit(UnitKind::Product);
+        fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(320.0),
+                pressure_pa: Some(101325.0),
+                molar_flow_mol_s: Some(1.0),
+            },
+        );
+        let mut x = vec![0.8, 0.2];
+        if scoped {
+            project.subflowsheets.push(Subflowsheet {
+                units: vec![feed, product],
+                minimized: false,
+                tag: 1,
+                name: None,
+                parent: None,
+                solve_as_block: None,
+                package: Some(PackageId(2)),
+            });
+        } else {
+            x.resize(default.len(), 0.0);
+        }
+        project.feeds.insert(feed, x);
+        fs.connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap()
+    };
+    let local = pair(true);
+    let global = pair(false);
+    let mut ed = Editor::default();
+    ed.load_project(project);
+    ed.start_solve(None);
+    ed.wait_for_solve();
+    assert!(ed.results.is_some());
+    (ed, local, global)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_mixture_reused_id_cannot_relabel_stale_results() {
+        let (mut ed, local, global) = scoped_mixture(&["methane", "ethane"]);
+        ed.edit_infallible("Inherit".into(), None, |inputs| {
+            inputs.subflowsheets[0].package = None
+        });
+        let mut replacement = ed.package_library[&PackageId(2)].clone();
+        replacement.selection.components.reverse();
+        ed.edit_infallible("Remove".into(), None, |inputs| {
+            inputs.package_library.remove(&PackageId(2));
+        });
+        ed.edit_infallible("Add".into(), None, |inputs| {
+            inputs.package_library.insert(PackageId(2), replacement);
+        });
+        let results = ed.results.as_ref().unwrap();
+        assert!(!results.streams.contains_key(&local));
+        assert!(results.streams.contains_key(&global));
+    }
+
+    #[test]
+    fn scoped_mixture_remove_package_and_reopen() {
+        for last in [true, false] {
+            let (mut ed, local, global) = scoped_mixture(&["methane", "ethane", "propane"]);
+            if !last {
+                ed.package_library
+                    .insert(PackageId(3), ed.package_library[&PackageId(2)].clone());
+            }
+            ed.edit_infallible("Inherit".into(), None, |inputs| {
+                inputs.subflowsheets[0].package = None
+            });
+            // Project API users can also remove the package before serializing.
+            let mut direct = ed.to_project().unwrap();
+            direct.package_library.remove(&PackageId(2));
+            let saved = Project::from_json(&direct.to_json().unwrap()).unwrap();
+            assert!(!saved.results.unwrap().streams.contains_key(&local));
+            ed.edit_infallible("Remove".into(), None, |inputs| {
+                inputs.package_library.remove(&PackageId(2));
+            });
+            let project = Project::from_json(&ed.to_project().unwrap().to_json().unwrap()).unwrap();
+            let results = project.results.unwrap();
+            assert!(results.streams.contains_key(&global));
+            assert!(!results.streams.contains_key(&local));
+        }
+    }
 
     #[test]
     fn model_change_supersedes_a_running_solve_and_restarts_auto_solve() {

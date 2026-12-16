@@ -16,7 +16,7 @@ use std::sync::{
 };
 
 use eframe::egui::Context;
-use flowsheet_project::{PackageSelection, PreparedPackage, StateResult};
+use flowsheet_project::{PackageSelection, PreparedPackage};
 use property_packages::PackageDescriptor;
 use property_packages::reactive_analysis::{
     ReactiveAnalysis, ReactiveAnalysisDescriptor, ReactivePoint, ReactiveSpecification,
@@ -502,13 +502,25 @@ impl Draft {
 
     fn copy_stream(
         &mut self,
-        state: &StateResult,
+        source: crate::editor::ResultComposition<'_>,
         total_flow: f64,
         package: &PreparedPackage,
     ) -> Result<(), String> {
+        let state = source.state;
+        let destination = &package.selection().components;
+        for (id, &value) in source.components.iter().zip(&state.mole_fractions) {
+            if value != 0.0 && !destination.contains(id) {
+                return Err(format!(
+                    "Cannot copy this stream. It contains {id}, which is missing from the analysis property package."
+                ));
+            }
+        }
         let fractions = convert_fractions(
             package,
-            state.mole_fractions.clone(),
+            destination
+                .iter()
+                .map(|id| source.fraction(id).unwrap_or(0.0))
+                .collect(),
             CompositionBasis::Mole,
             self.basis,
         )?;
