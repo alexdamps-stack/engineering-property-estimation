@@ -201,7 +201,6 @@ impl<'a> CutterContract<'a> {
         Ok(())
     }
 
-
     fn inlet_on_destination_basis(
         &self,
         inlet: &MaterialStream,
@@ -221,9 +220,7 @@ impl<'a> CutterContract<'a> {
             .ok_or("stream cutter inlet has flow but no state")?;
         self.check_state(state, &self.source_reference)?;
         if state.mole_fractions.len() != self.source_ids.len() {
-            return Err(
-                "stream cutter inlet composition does not match the source package".into(),
-            );
+            return Err("stream cutter inlet composition does not match the source package".into());
         }
         for (i, destination) in self.source_to_target.iter().enumerate() {
             if state.mole_fractions[i] == 0.0 {
@@ -277,7 +274,8 @@ impl<'a> CutterContract<'a> {
     ) -> Result<(MaterialStream, Balance), String> {
         let (audited, offset) = self.inlet_on_destination_basis(inlet)?;
         let outlet = if let Some(state) = audited.state.as_ref() {
-            let mut converted = ctx.ph(&state.mole_fractions, state.pressure_pa, state.enthalpy())?;
+            let mut converted =
+                ctx.ph(&state.mole_fractions, state.pressure_pa, state.enthalpy())?;
             self.check_state(&converted, &self.target_reference)?;
             if let Some((shift, evidence)) = offset {
                 converted.diagnostics.push(Diagnostic {
@@ -289,7 +287,9 @@ impl<'a> CutterContract<'a> {
                 });
             }
             if converted.pressure_pa != state.pressure_pa {
-                return Err("stream cutter destination flash did not preserve inlet pressure".into());
+                return Err(
+                    "stream cutter destination flash did not preserve inlet pressure".into(),
+                );
             }
             MaterialStream {
                 particles: Vec::new(),

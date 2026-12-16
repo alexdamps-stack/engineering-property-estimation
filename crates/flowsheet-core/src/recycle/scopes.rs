@@ -539,10 +539,14 @@ impl NetworkRun<'_> {
                     let state = inlet.state.as_ref().expect("flowing carrier seed");
                     let z = super::seed_fractions(
                         id,
-                        source.component_ids().into_iter().zip(state.mole_fractions.iter().copied()),
+                        source
+                            .component_ids()
+                            .into_iter()
+                            .zip(state.mole_fractions.iter().copied()),
                         destination,
                     )?;
-                    let state = destination.tp(&z, state.temperature_k, state.pressure_pa)
+                    let state = destination
+                        .tp(&z, state.temperature_k, state.pressure_pa)
                         .map_err(|e| error(format!("{id}: recycle initialization: {e}")))?;
                     MaterialStream {
                         molar_flow_mol_s: inlet.molar_flow_mol_s,

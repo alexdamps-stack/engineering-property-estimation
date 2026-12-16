@@ -343,45 +343,93 @@ fn activity_boundary_requires_the_qualified_pair_and_pressure() {
 
 #[test]
 fn recycle_tear_and_cutter_close_on_the_receiving_rosters() {
-    let case = fixture().cases.into_iter()
-        .find(|case| case.id == "zero-source-component").unwrap();
+    let case = fixture()
+        .cases
+        .into_iter()
+        .find(|case| case.id == "zero-source-component")
+        .unwrap();
     let (mut project, feed) = project(&case);
     let bm = PackageId(3);
     // The PR feed carries an inactive ethane slot. SRK omits it and reverses
     // the two active species. PR-BM adds it back in a different position.
     project.feeds.insert(feed, vec![0.0, 0.65, 0.35]);
-    project.package_library.get_mut(&DESTINATION).unwrap().selection.components.reverse();
-    let mut selection = project.package.with_model(PackageChoice::PengRobinsonBostonMathias, "");
+    project
+        .package_library
+        .get_mut(&DESTINATION)
+        .unwrap()
+        .selection
+        .components
+        .reverse();
+    let mut selection = project
+        .package
+        .with_model(PackageChoice::PengRobinsonBostonMathias, "");
     selection.components.swap(0, 1);
-    project.package_library.insert(bm, LibraryPackage { name: None, selection });
+    project.package_library.insert(
+        bm,
+        LibraryPackage {
+            name: None,
+            selection,
+        },
+    );
     let fs = &mut project.flowsheet;
-    fs.set_spec(feed, UnitSpec::Feed {
-        temperature_k: Some(410.0), pressure_pa: Some(3e6), molar_flow_mol_s: Some(10.0),
-    });
+    fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(410.0),
+            pressure_pa: Some(3e6),
+            molar_flow_mol_s: Some(10.0),
+        },
+    );
     let mixer = fs.add_unit(UnitKind::Mixer);
     let recycle = fs.add_unit(UnitKind::RecycleBlock);
     let multiplier = fs.add_unit(UnitKind::Multiplier);
-    fs.set_spec(multiplier, UnitSpec::SimpleLogical(SimpleLogicalSpec::Multiplier(
-        MultiplierSpec { factor: Some(1.0) },
-    )));
+    fs.set_spec(
+        multiplier,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Multiplier(MultiplierSpec {
+            factor: Some(1.0),
+        })),
+    );
     let cutter = fs.add_unit(UnitKind::StreamCutter);
-    fs.set_spec(cutter, UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(
-        StreamCutterSpec { destination: Some(CutterDestination::Package(bm)) },
-    )));
+    fs.set_spec(
+        cutter,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+            destination: Some(CutterDestination::Package(bm)),
+        })),
+    );
     let splitter = fs.add_unit(UnitKind::Splitter);
-    fs.set_spec(splitter, UnitSpec::Splitter { fraction_to_first: Some(0.25) });
+    fs.set_spec(
+        splitter,
+        UnitSpec::Splitter {
+            fraction_to_first: Some(0.25),
+        },
+    );
     let product = fs.add_unit(UnitKind::Product);
-    fs.connect(PortRef::new(feed, 0), PortRef::new(mixer, 0)).unwrap();
-    fs.connect(PortRef::new(mixer, 2), PortRef::new(recycle, 0)).unwrap();
-    let tear = fs.connect(PortRef::new(recycle, 1), PortRef::new(multiplier, 0)).unwrap();
-    fs.connect(PortRef::new(multiplier, 1), PortRef::new(cutter, 0)).unwrap();
-    let cutter_out = fs.connect(PortRef::new(cutter, 1), PortRef::new(splitter, 0)).unwrap();
-    let returned = fs.connect(PortRef::new(splitter, 1), PortRef::new(mixer, 1)).unwrap();
-    let exported = fs.connect(PortRef::new(splitter, 2), PortRef::new(product, 0)).unwrap();
+    fs.connect(PortRef::new(feed, 0), PortRef::new(mixer, 0))
+        .unwrap();
+    fs.connect(PortRef::new(mixer, 2), PortRef::new(recycle, 0))
+        .unwrap();
+    let tear = fs
+        .connect(PortRef::new(recycle, 1), PortRef::new(multiplier, 0))
+        .unwrap();
+    fs.connect(PortRef::new(multiplier, 1), PortRef::new(cutter, 0))
+        .unwrap();
+    let cutter_out = fs
+        .connect(PortRef::new(cutter, 1), PortRef::new(splitter, 0))
+        .unwrap();
+    let returned = fs
+        .connect(PortRef::new(splitter, 1), PortRef::new(mixer, 1))
+        .unwrap();
+    let exported = fs
+        .connect(PortRef::new(splitter, 2), PortRef::new(product, 0))
+        .unwrap();
     project.subflowsheets.push(Subflowsheet {
         units: vec![multiplier, cutter, splitter, product],
-        minimized: false, tag: 1, name: None, parent: None,
-        solve_as_block: None, package: Some(DESTINATION),
+        minimized: false,
+        tag: 1,
+        name: None,
+        parent: None,
+        solve_as_block: None,
+        package: Some(DESTINATION),
     });
 
     let prepared = project.package.prepare().unwrap();
@@ -399,9 +447,11 @@ fn recycle_tear_and_cutter_close_on_the_receiving_rosters() {
         assert_eq!(returned.package_id, None);
         let cut = &result.streams[&cutter_out];
         assert_eq!(cut.package_id, Some(bm));
-        for (stream, expected) in [(received, &[0.35, 0.65][..]),
-            (cut, &[0.65, 0.0, 0.35][..]), (returned, &[0.0, 0.65, 0.35][..])]
-        {
+        for (stream, expected) in [
+            (received, &[0.35, 0.65][..]),
+            (cut, &[0.65, 0.0, 0.35][..]),
+            (returned, &[0.0, 0.65, 0.35][..]),
+        ] {
             let state = stream.state.as_ref().unwrap();
             assert_eq!(state.mole_fractions.len(), expected.len());
             for (&actual, &expected) in state.mole_fractions.iter().zip(expected) {

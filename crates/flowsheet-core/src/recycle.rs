@@ -519,7 +519,10 @@ impl Flowsheet {
             composition.ok_or_else(|| error(format!("{id}: missing upstream feed composition")))?;
         let z = seed_fractions(
             id,
-            composition.entries().iter().map(|(component, x)| (component.as_str(), *x)),
+            composition
+                .entries()
+                .iter()
+                .map(|(component, x)| (component.as_str(), *x)),
             package,
         )?;
         if progress(SolveProgress {
@@ -1280,7 +1283,12 @@ impl Flowsheet {
                     .expect("validated stream cutter inlet");
                 // Recheck the converged loop on the outlet roster and
                 // enthalpy reference without reflashing the inlet.
-                match audit_cutter_closure(regions.for_stream(inlet), package, &inputs[0], &outputs[0]) {
+                match audit_cutter_closure(
+                    regions.for_stream(inlet),
+                    package,
+                    &inputs[0],
+                    &outputs[0],
+                ) {
                     Ok(balance) => unit.balance = Some(balance),
                     Err(e) => return Ok(Some(format!("{}: {e}", u.name))),
                 }

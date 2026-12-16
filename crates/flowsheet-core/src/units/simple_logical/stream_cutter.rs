@@ -5,10 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use property_packages::FlowsheetPackage;
 
 use super::{CalcContext, SimpleLogicalSpec};
-use crate::{
-    Flowsheet, MaterialStream, SolveError, StreamId, UnitId, UnitSpec,
-    engine::Balance,
-};
+use crate::{Flowsheet, MaterialStream, SolveError, StreamId, UnitId, UnitSpec, engine::Balance};
 
 mod contract;
 use contract::CutterContract;
@@ -121,9 +118,11 @@ fn unit_packages(
                 spec.destination
                     .map_or_else(|| base(unit.id), CutterDestination::package_id),
             ),
-            _ if incoming
-                .get(&unit.id)
-                .is_none_or(|inlets| inlets.iter().any(|s| !same_scope(assignments, s.from.unit, unit.id))) =>
+            _ if incoming.get(&unit.id).is_none_or(|inlets| {
+                inlets
+                    .iter()
+                    .any(|s| !same_scope(assignments, s.from.unit, unit.id))
+            }) =>
             {
                 Some(base(unit.id))
             }
