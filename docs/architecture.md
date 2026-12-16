@@ -35,6 +35,10 @@ The workspace (`crates/*`) contains the shared calculation libraries, the
   [Pure-Refrigerant](refrigerants-status.md) uses the pure Helmholtz
   terms for R744 or R717 with each fluid's original gas constant and
   caloric datum for saturation and TP, PH and PS calculations.
+  Experimental [Reactive-MEA](aqueous-amine-status.md#package-work) supplies
+  reactive TP/PH with true species in the liquid result. Experimental
+  [EOS-CG-2021-Water](eos-cg-water-status.md) supplies molecular TP/PH for
+  binary CO₂ and fresh water at knockout conditions.
   Cubic and NRTL-IG also provide the three-phase `vlle_tp`/`vlle_ph`
   operations; the others return `UnsupportedCapability`. The cubic packages also accept characterised petroleum
   pseudo-components (#229). Each retains model, interaction, data and caloric-reference

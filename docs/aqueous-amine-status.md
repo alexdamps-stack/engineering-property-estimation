@@ -211,6 +211,8 @@ The [lean solvent valve](../examples/reactive-mea-valve.flowsheet.json) tests
 component and energy closure and project reload. Apparent mole fractions
 remain the stream balance basis. The liquid result also stores true species
 amounts per apparent liquid mole, native log activities and CO₂ loading.
+The split solver uses a `2e-9` log-fugacity residual limit and the PH
+inverse uses a `1e-10` scaled energy residual limit.
 The [homogeneous liquid](../examples/reactive-mea-liquid.json) and
 [wet flue gas flash](../examples/reactive-mea-flue-gas-tp.json) run in the CLI.
 

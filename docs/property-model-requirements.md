@@ -83,18 +83,6 @@ unavailable for this package. [Amine scope and verification](mea-pressure-estima
 [KCl-Brine](kcl-brine-status.md) supplies TP and PH on a bounded binary
 liquid branch and a separate solid–liquid solubility operation.
 
-[Reactive-MEA](aqueous-amine-status.md#package-work) supplies bounded TP and
-PH with a speciated liquid and ideal vapor. Stream material balances use the
-apparent roster. Liquid phase results carry the true species amounts, native
-log activities and loading on an apparent liquid basis. The package supports
-homogeneous liquid and vapor fugacities within their respective bounds. PS,
-saturation, finite K-values for insoluble gases and transport are unavailable.
-
-[EOS-CG-2021-Water](eos-cg-water-status.md) supplies bounded binary TP and
-PH for CO₂ and fresh water, with homogeneous phase properties and fugacity
-coefficients for the documented gas and liquid branches. The package lacks
-PS, saturation searches, three-phase flash, formation properties and transport.
-
 ### 2.2 Returned states
 
 `EquilibriumState` and each `EquilibriumPhase` must carry:
@@ -155,6 +143,13 @@ engineering liquid density and pseudo-component characterisation are unsupported
 | KCl solid–liquid saturation mass fraction | Measured binary solubility interpolation within the package pressure and temperature bounds |
 | Dry crystalline KCl properties | Shomate sensible enthalpy and heat capacity with the same 298.15 K datum as the liquid |
 | Other operations listed above | Unsupported |
+
+| Operation | [Reactive-MEA](aqueous-amine-status.md#package-work) | [EOS-CG-2021-Water](eos-cg-water-status.md) |
+|---|---|---|
+| TP and PH | Speciated liquid and ideal vapor with insoluble N₂ and O₂ | Molecular vapor–liquid equilibrium of CO₂ and fresh water |
+| Homogeneous properties and ln φ | Bounded liquid and vapor branch evaluations | Bounded liquid and gas branch evaluations |
+| Speciation | True species amounts, log activities and loading per apparent liquid state | Unsupported |
+| PS, K-values, saturation searches, formation properties, three-phase flash, transport and independent engineering liquid density | Unsupported | Unsupported |
 
 Since #226 these operations are `FlowsheetPackage` methods (`ps`,
 `homogeneous`, `ln_fugacity_coefficients`, `k_values`,
