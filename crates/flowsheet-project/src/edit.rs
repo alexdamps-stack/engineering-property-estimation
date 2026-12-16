@@ -1,10 +1,14 @@
 //! Editable project inputs shared by flowsheet commands and their inverses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flowsheet_core::{Flowsheet, RecycleSolver, UnitClipboard, UnitId};
 
-use crate::{FeedFractions, InventoryControlStudy, PackageSelection, UtilityCatalog};
+use crate::project::free_window_tags;
+use crate::{
+    FeedFractions, InventoryControlStudy, PackageSelection, Subflowsheet, SubflowsheetTree,
+    UtilityCatalog,
+};
 
 /// The input portion of a project edited on the flowsheet. Each history
 /// snapshot is independent of the file, viewport, selection and solver.
@@ -32,7 +36,27 @@ pub struct ProjectClipboard {
 
 impl EditInputs {
     pub fn copy(&self, units: &[UnitId]) -> Option<ProjectClipboard> {
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let selected: BTreeSet<_> = units.iter().copied().collect();
+        let windows = (0..self.subflowsheets.len())
+            .filter(|&i| tree.units(i).all(|id| selected.contains(&id)));
+        self.copy_with_subflowsheets(units, windows)
+    }
+
+    /// Copies the chosen window subtrees along with the selected units.
+    pub fn copy_with_subflowsheets(
+        &self,
+        units: &[UnitId],
+        windows: impl IntoIterator<Item = usize>,
+    ) -> Option<ProjectClipboard> {
         let graph = UnitClipboard::copy(&self.flowsheet, units.iter().copied())?;
+        let selected: BTreeSet<_> = units.iter().copied().collect();
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let windows: BTreeSet<_> = windows
+            .into_iter()
+            .flat_map(|i| tree.subtree(i))
+            .filter(|&i| tree.units(i).all(|id| selected.contains(&id)))
+            .collect();
         let feeds = units
             .iter()
             .filter_map(|id| Some((*id, self.feeds.get(id)?.clone())))
@@ -49,11 +73,9 @@ impl EditInputs {
             graph,
             feeds,
             layout,
-            subflowsheets: self
-                .subflowsheets
-                .iter()
-                .filter(|w| w.units.iter().all(|id| units.contains(id)))
-                .cloned()
+            subflowsheets: windows
+                .into_iter()
+                .map(|i| self.subflowsheets[i].clone())
                 .collect(),
             module_layout,
         })
@@ -75,17 +97,53 @@ impl EditInputs {
                 self.module_layout.insert(new, module_layout.clone());
             }
         }
-        for w in &clipboard.subflowsheets {
-            self.subflowsheets.push(crate::Subflowsheet {
+        let used: BTreeSet<_> = self
+            .subflowsheets
+            .iter()
+            .chain(&clipboard.subflowsheets)
+            .map(|w| w.tag)
+            .collect();
+        let mut free = free_window_tags(&used);
+        let tags: BTreeMap<_, _> = clipboard
+            .subflowsheets
+            .iter()
+            .map(|w| (w.tag, free.next().unwrap()))
+            .collect();
+        self.subflowsheets
+            .extend(clipboard.subflowsheets.iter().map(|w| Subflowsheet {
                 units: w.units.iter().map(|id| units[id]).collect(),
                 minimized: w.minimized,
-                tag: crate::Subflowsheet::next_tag(
-                    self.subflowsheets.iter().chain(&clipboard.subflowsheets),
-                ),
+                tag: tags[&w.tag],
                 name: w.name.clone(),
-            });
-        }
+                parent: w.parent.and_then(|tag| tags.get(&tag).copied()),
+            }));
         Ok(units)
+    }
+
+    /// Dissolves windows left with fewer than two units after removal or reparenting.
+    pub fn prune_subflowsheets(&mut self) {
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let keep: Vec<_> = (0..self.subflowsheets.len())
+            .map(|i| tree.units(i).take(2).count() >= 2)
+            .collect();
+        let parents: Vec<_> = (0..self.subflowsheets.len())
+            .map(|i| tree.ancestors(i).find(|&parent| keep[parent]))
+            .collect();
+        let mut old = std::mem::take(&mut self.subflowsheets);
+        for (i, parent) in parents.into_iter().enumerate() {
+            old[i].parent = parent.map(|p| old[p].tag);
+            if !keep[i]
+                && let Some(parent) = parent
+            {
+                let units = std::mem::take(&mut old[i].units);
+                old[parent].units.extend(units);
+            }
+        }
+        self.subflowsheets = old
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(window, keep)| keep.then_some(window))
+            .collect();
     }
 }
 

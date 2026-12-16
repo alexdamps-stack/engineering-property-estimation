@@ -50,6 +50,7 @@ pub mod revision_export;
 pub mod revisions;
 mod spreadsheet_csv;
 pub mod study_run;
+mod subflowsheets;
 mod time;
 mod utility;
 mod utility_evaluation;
@@ -119,6 +120,7 @@ pub use spreadsheet_csv::{
     SpreadsheetCsvDialect, SpreadsheetCsvSource, export_spreadsheet_csv,
     export_spreadsheet_csv_with_dialect, parse_spreadsheet_csv, read_spreadsheet_csv,
 };
+pub use subflowsheets::{MAX_SUBFLOWSHEET_DEPTH, SubflowsheetTree};
 pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};
 pub use time::format_utc;
 pub use utility::{

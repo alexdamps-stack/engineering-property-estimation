@@ -9,6 +9,7 @@ impl Editor {
     pub fn select(&mut self, item: Option<Selection>) {
         self.selection = item;
         self.other_selected.clear();
+        self.selected_window_tags.clear();
     }
 
     pub(crate) fn selected(&self, item: Selection) -> bool {
@@ -42,6 +43,7 @@ impl Editor {
     }
 
     pub(crate) fn replace_selection(&mut self, items: impl IntoIterator<Item = Selection>) {
+        self.selected_window_tags.clear();
         self.other_selected = items.into_iter().collect();
         let primary = self
             .selection
@@ -68,6 +70,7 @@ impl Editor {
     }
 
     pub(super) fn retain_existing_selection(&mut self) {
+        let tags = std::mem::take(&mut self.selected_window_tags);
         let items: Vec<_> = self
             .selected_items()
             .filter(|item| match *item {
@@ -76,6 +79,10 @@ impl Editor {
             })
             .collect();
         self.replace_selection(items);
+        self.selected_window_tags = tags
+            .into_iter()
+            .filter(|tag| self.subflowsheets.iter().any(|w| w.tag == *tag))
+            .collect();
     }
 
     pub(crate) fn selection_kinds(&self) -> BTreeMap<&'static str, usize> {

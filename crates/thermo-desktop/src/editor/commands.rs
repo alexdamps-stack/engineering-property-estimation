@@ -404,7 +404,12 @@ impl Editor {
             }
             _ => format!("{} units", units.len()),
         };
-        Some((tag, self.edit_inputs().copy(&units)?))
+        let windows = self.window_selection().windows;
+        Some((
+            tag,
+            self.edit_inputs()
+                .copy_with_subflowsheets(&units, windows)?,
+        ))
     }
 
     fn insert_copy(
