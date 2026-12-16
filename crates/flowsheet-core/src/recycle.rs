@@ -3,7 +3,7 @@ use crate::engine::{
     BalanceReaction, PassInputs, RecyclePassCache, WarmStarts, empty, molar_thermal_scale,
     validate_empty_thermal_spec,
 };
-use crate::units::simple_logical::PackageRegions;
+use crate::units::simple_logical::{PackageRegions, check_cutter_mass_closure};
 use crate::{
     Calculation, Diagnostic, DiagnosticKind, ExchangerSpec, FeedCompositions, Flowsheet,
     MaterialStream, PortMedium, PortRef, SeparatorThermal, SolveError, SolveProgress, Stream,
@@ -892,7 +892,7 @@ impl NetworkRun<'_> {
             let previous_residual = last;
             last = closure;
             if last <= options.tolerance {
-                match fs.close_balances(&mut report, regions, scope.as_ref()) {
+                match fs.close_balances(&mut report, regions, scope.as_ref(), pass_tears) {
                     Ok(None) => {
                         let convergence = RecycleConvergence {
                             iterations: iteration,
@@ -1205,7 +1205,34 @@ impl Flowsheet {
         report: &mut Calculation,
         regions: &PackageRegions<'_>,
         scope: Option<&ScopedPass<'_>>,
+        tears: &TearStates,
     ) -> Result<Option<String>, SolveError> {
+        for (&id, inlet) in tears {
+            if !regions.transitions.contains_key(&id) {
+                continue;
+            }
+            let stream = self.stream(id).expect("tear stream");
+            let outlet = &report.streams[&id];
+            // Both states are on the receiving side. The producer's
+            // transition already checked conservation across the boundary.
+            let closure = check_cutter_mass_closure(inlet, outlet).and_then(|()| {
+                crate::engine::balance(
+                    std::slice::from_ref(inlet),
+                    std::slice::from_ref(outlet),
+                    0.0,
+                    0.0,
+                    None,
+                    regions.for_stream(stream).component_ids().len(),
+                    None,
+                )
+            });
+            if let Err(e) = closure {
+                return Ok(Some(format!(
+                    "{} package transition tear: {e}",
+                    stream.name
+                )));
+            }
+        }
         for u in self.units().filter(|u| {
             scope.is_none_or(|scope| scope.plan.units.contains(&u.id))
                 && !u.kind.is_boundary()
@@ -1239,6 +1266,11 @@ impl Flowsheet {
                         .unwrap_or_else(|| stream(s))
                 })
                 .collect();
+            if u.kind == UnitKind::StreamCutter
+                && let Err(e) = check_cutter_mass_closure(&inputs[0], &outputs[0])
+            {
+                return Ok(Some(format!("{}: {e}", u.name)));
+            }
             let unit = report.units.get_mut(&u.id).expect("calculated unit");
             let package = regions.for_unit(u.id);
             let terms = unit

@@ -513,6 +513,9 @@ fn show_canvas(
     if let Ok(transitions) = ed.package_transitions()
         && !transitions.is_empty()
     {
+        // The longer package badges need space around equipment tags,
+        // including tags beside a short run at a minimized window port.
+        taken.extend(unit_labels.iter().map(|(_, rect, _)| rect.expand(10.0)));
         let galley = painter.layout_no_wrap(
             "Package change".into(),
             FontId::proportional(11.0),

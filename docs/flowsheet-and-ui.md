@@ -40,7 +40,9 @@ Energy streams (#171, A17) carry a duty in W, positive in the stream direction, 
 
 Feeds use the package of their innermost scope. Explicit stream cutters and
 sub-flowsheet boundaries can switch between compatible packages using the
-same PH reflash. Recycles can solve within a package region.
+same PH reflash. Recycles can span compatible package regions, including
+across solve-block boundaries. A tear on a package boundary uses the receiving
+package.
 [Package transitions and closure checks](stream-cutter.md)
 
 ### 2.3 Unit operations and specifications — *implemented (A8)*

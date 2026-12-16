@@ -351,14 +351,6 @@ impl Flowsheet {
             PackageRegions::single(package)
         };
         let plan = self.block_plan(options.blocks)?;
-        if let Some(id) = plan
-            .all_tears()
-            .find(|id| regions.transitions.contains_key(id))
-        {
-            return Err(error(format!(
-                "Recycle tear {id} crosses a package boundary in the block solve sequence."
-            )));
-        }
         self.solve_outer(package, library, progress, |trial, progress| {
             trial.validate_inputs(&regions, feeds)?;
             let baseline = Self::new_calculation(self, &regions, feeds, plan.units.len());

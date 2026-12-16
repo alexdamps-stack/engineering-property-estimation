@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{CutterDestination, StreamCutterSpec};
-use flowsheet_core::{PortRef, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec};
+use flowsheet_core::{PortRef, RecycleSolver, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec};
 use flowsheet_project::{Currency, PackageChoice, PackageSelection, Project, solve_project};
 use property_packages::{CubicPackage, EquilibriumState, FlowsheetPackage};
 use serde::Deserialize;
@@ -344,7 +344,7 @@ fn rejects_mixed_inlets_packages_and_component_order() {
 }
 
 #[test]
-fn a_second_cutter_can_return_to_the_default_but_cycles_are_rejected() {
+fn two_cutters_can_switch_packages_around_a_recycle() {
     let case = &references().cases[0];
     let Network {
         mut project,
@@ -382,15 +382,41 @@ fn a_second_cutter_can_return_to_the_default_but_cycles_are_rejected() {
     fs.disconnect(outlet).unwrap();
     let mixer = fs.add_unit(UnitKind::Mixer);
     let splitter = fs.add_unit(UnitKind::Splitter);
+    assert!(fs.set_spec(
+        splitter,
+        UnitSpec::Splitter {
+            fraction_to_first: Some(0.25)
+        }
+    ));
     fs.connect(PortRef::new(feed, 0), PortRef::new(mixer, 0))
         .unwrap();
     fs.connect(PortRef::new(returning, 1), PortRef::new(splitter, 0))
         .unwrap();
-    fs.connect(PortRef::new(splitter, 1), PortRef::new(mixer, 1))
+    let returned = fs
+        .connect(PortRef::new(splitter, 1), PortRef::new(mixer, 1))
         .unwrap();
     fs.connect(PortRef::new(mixer, 2), PortRef::new(cutter, 0))
         .unwrap();
-    fs.connect(PortRef::new(splitter, 2), PortRef::new(product, 0))
+    let export = fs
+        .connect(PortRef::new(splitter, 2), PortRef::new(product, 0))
+        .unwrap();
+    for method in RecycleSolver::ALL {
+        project.recycle_solver = method;
+        let result = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+        let recycle = result.recycle.unwrap();
+        assert_eq!(recycle.requested, Some(method));
+        assert_eq!(recycle.tears[0].0, returned.0);
+        assert!(recycle.max_scaled_residual <= 1e-10);
+        assert!((result.streams[&export].molar_flow_mol_s - 10.0).abs() < 1e-8);
+        assert!((result.streams[&returned].molar_flow_mol_s - 10.0 / 3.0).abs() < 1e-8);
+        assert!(result.units[&heater].provenance.is_some());
+        assert!(result.streams[&returned].provenance.is_none());
+    }
+
+    // Without the return cutter, the mixer would join fresh PR and recycled PR-BM.
+    let fs = &mut project.flowsheet;
+    fs.remove_unit(returning).unwrap();
+    fs.connect(PortRef::new(heater, 1), PortRef::new(splitter, 0))
         .unwrap();
     let failure = solve_project(
         &project,
@@ -399,11 +425,21 @@ fn a_second_cutter_can_return_to_the_default_but_cycles_are_rejected() {
         0,
     )
     .unwrap_err();
-    assert_eq!(failure.unit, Some(cutter));
+    assert_eq!(failure.unit, Some(mixer));
     assert!(
         failure
             .message
-            .contains("recycle crosses a package boundary")
+            .contains("material inlets use different packages")
+    );
+    assert!(
+        failure
+            .message
+            .contains(CubicVariant::PengRobinsonBostonMathias.identifier())
+    );
+    assert!(
+        failure
+            .message
+            .contains(case.source.descriptor().display_name)
     );
 }
 
@@ -657,10 +693,128 @@ fn a_recycle_in_a_nondefault_scope_uses_its_package() {
     assert!((block.streams[&export].molar_flow_mol_s - 10.0).abs() < 1e-7);
 
     project.subflowsheets[0].units.retain(|&id| id != splitter);
-    let error = solve_project(&project, &package, |_| panic!("preflight only"), 0).unwrap_err();
-    assert!(error.message.contains("recycle crosses a package boundary"));
-    assert!(error.message.contains("SF-01"));
-    assert!(error.message.contains("Scope model"));
+    let result = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+    assert!(result.block_recycles[&1].tears.is_empty());
+    assert_eq!(result.recycle.unwrap().tears[0].0, returned.0);
+    assert_eq!(result.streams[&returned].package_id, Some(SCOPE_PACKAGE));
+    assert_eq!(
+        result.streams[&returned].upstream_package_id,
+        Some(flowsheet_project::PackageId::DEFAULT)
+    );
+    assert!((result.streams[&returned].molar_flow_mol_s - 10.0 / 3.0).abs() < 1e-8);
+}
+
+#[test]
+fn scope_boundary_tears_match_single_package_when_the_models_agree() {
+    let mut case = references().cases.remove(0);
+    // PR and PR-BM use the same alpha function below propane's critical T.
+    case.components = vec!["propane".into()];
+    case.composition = vec![1.0];
+    case.kij = vec![vec![0.0]];
+    case.inlet_t = 315.0;
+    case.downstream_t = 340.0;
+    case.p = 2e5;
+    let Network {
+        mut project,
+        feed,
+        cutter,
+        heater,
+        product,
+        downstream,
+        ..
+    } = network(&case);
+    let fs = &mut project.flowsheet;
+    fs.remove_unit(cutter).unwrap();
+    fs.disconnect(downstream).unwrap();
+    let mixer = fs.add_unit(UnitKind::Mixer);
+    let recycle_block = fs.add_unit(UnitKind::RecycleBlock);
+    let splitter = fs.add_unit(UnitKind::Splitter);
+    assert!(fs.set_spec(
+        splitter,
+        UnitSpec::Splitter {
+            fraction_to_first: Some(0.25)
+        }
+    ));
+    let connect = |fs: &mut flowsheet_core::Flowsheet, from, out, to, inlet| {
+        fs.connect(PortRef::new(from, out), PortRef::new(to, inlet))
+            .unwrap()
+    };
+    connect(fs, feed, 0, mixer, 0);
+    connect(fs, mixer, 2, recycle_block, 0);
+    // The logical recycle's outlet forces a tear into the alternate package.
+    // Unlike a mixer tear, it starts with a flowing TP state from the feed.
+    let entry = connect(fs, recycle_block, 1, heater, 0);
+    let heated = connect(fs, heater, 1, splitter, 0);
+    let returned = connect(fs, splitter, 1, mixer, 1);
+    let export = connect(fs, splitter, 2, product, 0);
+    let mut baseline = project.clone();
+    set_scope_package(&mut project, vec![heater, splitter]);
+    let package = project.package.prepare().unwrap();
+    for method in RecycleSolver::ALL {
+        baseline.recycle_solver = method;
+        project.recycle_solver = method;
+        let solve = |project: &Project| {
+            solve_project(project, &package, |_| ControlFlow::Continue(()), 0).unwrap()
+        };
+        let expected = solve(&baseline);
+        for block in [None, Some(flowsheet_project::BlockSolveSettings::default())] {
+            project.subflowsheets[0].solve_as_block = block;
+            let actual = solve(&project);
+            let recycle = actual.recycle.as_ref().unwrap();
+            assert_eq!(recycle.requested, Some(method));
+            assert!(!recycle.before_acceleration);
+            assert_eq!(recycle.tears[0].0, entry.0);
+            assert!(recycle.max_scaled_residual <= 1e-10);
+            if block.is_some() {
+                assert!(actual.block_recycles[&1].tears.is_empty());
+            }
+            assert_eq!(actual.streams[&entry].package_id, Some(SCOPE_PACKAGE));
+            assert_eq!(
+                actual.streams[&entry].upstream_package_id,
+                Some(flowsheet_project::PackageId::DEFAULT)
+            );
+            let outlet = &actual.streams[&returned];
+            assert_eq!(outlet.package_id, None);
+            assert_eq!(outlet.upstream_package_id, Some(SCOPE_PACKAGE));
+            for id in [entry, heated, returned, export] {
+                let expected = &expected.streams[&id];
+                let actual = &actual.streams[&id];
+                assert!((actual.molar_flow_mol_s - expected.molar_flow_mol_s).abs() < 1e-8);
+                assert!((actual.mass_flow_kg_s - expected.mass_flow_kg_s).abs() < 1e-9);
+                let expected = expected.state.as_ref().unwrap();
+                let actual = actual.state.as_ref().unwrap();
+                assert_eq!(actual.mole_fractions, expected.mole_fractions);
+                assert_eq!(actual.pressure_pa, expected.pressure_pa);
+                assert!((actual.temperature_k - expected.temperature_k).abs() < 2e-6);
+                assert!((actual.enthalpy_j_mol - expected.enthalpy_j_mol).abs() < 2e-5);
+            }
+        }
+    }
+
+    let continue_from = |project: &Project, seed| {
+        flowsheet_project::solve_project_with_recycle_seed(
+            project,
+            &package,
+            seed,
+            |_| ControlFlow::Continue(()),
+            0,
+        )
+    };
+    let (_, seed) = continue_from(&project, None).unwrap();
+    let seed = seed.as_ref().expect("converged boundary tear seed");
+    let (continued, _) = continue_from(&project, Some(seed)).unwrap();
+    assert_eq!(continued.recycle.unwrap().iterations, 1);
+    project
+        .package_library
+        .get_mut(&SCOPE_PACKAGE)
+        .unwrap()
+        .selection = baseline.package.clone();
+    let failure = continue_from(&project, Some(seed)).unwrap_err();
+    assert!(
+        failure
+            .message
+            .contains("seed uses a different property package")
+    );
 }
 
 #[test]

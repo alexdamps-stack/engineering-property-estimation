@@ -33,11 +33,11 @@ pub use module_assembly::ModuleAssemblySpec;
 pub(crate) use set::LinkPlan;
 pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use spreadsheet::*;
-pub(crate) use stream_cutter::PackageRegions;
 pub use stream_cutter::{
     CutterDestination, PackageAssignments, PackageId, PackageLibrary, PackageScope,
     PackageTransition, StreamCutterSpec,
 };
+pub(crate) use stream_cutter::{PackageRegions, check_mass_closure as check_cutter_mass_closure};
 pub use tank::{
     TankCylinderDimensions, TankGeometry, TankSizing, TankSizingSpec, TankSizingValues, TankSpec,
 };
