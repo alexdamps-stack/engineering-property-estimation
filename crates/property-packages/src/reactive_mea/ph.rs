@@ -136,7 +136,7 @@ impl ReactiveMeaPackage {
             let weight = (-lower.residual / (upper.residual - lower.residual)).clamp(0.1, 0.9);
             let t0 = lower.state.temperature_k;
             let t1 = upper.state.temperature_k;
-            let trial = evaluate(t0 + weight * (t1 - t0))?;
+            let trial = interior_sample(t0, t1, weight, &mut evaluate)?;
             if trial.converged() {
                 return Ok(trial.state);
             }
@@ -161,6 +161,33 @@ impl Sample {
     fn converged(&self) -> bool {
         self.residual.abs() <= ENERGY_TOLERANCE
     }
+}
+
+fn interior_sample(
+    lower: f64,
+    upper: f64,
+    weight: f64,
+    evaluate: &mut impl FnMut(f64) -> Result<Sample, Error>,
+) -> Result<Sample, Error> {
+    let preferred = lower + weight * (upper - lower);
+    let original_error = match evaluate(preferred) {
+        Err(error @ Error::NonConvergence(_)) => error,
+        result => return result,
+    };
+
+    // Both endpoints are converged TP states. An isolated failed phase
+    // partition should not discard that enthalpy bracket.
+    let midpoint = lower.midpoint(upper);
+    for temperature in [midpoint, lower.midpoint(midpoint), midpoint.midpoint(upper)] {
+        if temperature == preferred || temperature <= lower || temperature >= upper {
+            continue;
+        }
+        match evaluate(temperature) {
+            Err(Error::NonConvergence(_)) => continue,
+            result => return result,
+        }
+    }
+    Err(original_error)
 }
 
 fn seek_edge(
@@ -192,4 +219,34 @@ fn unbracketed() -> Error {
     Error::OutsideValidityDomain(
         "Reactive MEA enthalpy could not be bracketed on the supported TP branch at this pressure and composition".into(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FlowsheetPackage;
+
+    #[test]
+    fn retries_inside_the_bracket_after_a_failed_partition() {
+        let package = ReactiveMeaPackage::new(
+            ReactiveMeaPackage::COMPONENTS.map(String::from).to_vec(),
+            ReactiveMeaPackage::TEMPERATURE_RANGE_K,
+        )
+        .unwrap();
+        let mut temperatures = Vec::new();
+        let mut evaluate = |t| {
+            temperatures.push(t);
+            if t == 362.5 {
+                return Err(Error::NonConvergence("test partition".into()));
+            }
+            let state = package.tp(&[0.0, 0.0, 0.0, 1.0, 0.0], t, 100_000.0)?;
+            Ok(Sample {
+                state,
+                residual: 0.0,
+            })
+        };
+        let sample = interior_sample(350.0, 400.0, 0.25, &mut evaluate).unwrap();
+        assert_eq!(temperatures, [362.5, 375.0]);
+        assert_eq!(sample.state.temperature_k, 375.0);
+    }
 }
