@@ -1,6 +1,18 @@
 use eframe::egui::Ui;
 use flowsheet_core::UnitKind;
 
+/// Equipment loads omitted by solids methods, including methods without
+/// dedicated energy ports. Keep the inspector and scope totals in agreement.
+pub(crate) fn unavailable_loads(kind: UnitKind) -> (bool, bool) {
+    let heat = kind == UnitKind::Granulator;
+    let power = matches!(kind, UnitKind::Granulator | UnitKind::Baghouse)
+        || kind
+            .energy_ports()
+            .iter()
+            .any(|port| port.name == "power" && port.unavailable_reason.is_some());
+    (heat, power)
+}
+
 pub(super) fn show(ui: &mut Ui, kind: UnitKind) {
     use UnitKind::*;
 
@@ -20,13 +32,13 @@ pub(super) fn show(ui: &mut Ui, kind: UnitKind) {
         Crusher => (
             "The specified matrix applies to a matching dry mesh. Calibrated jaw gradation applies to the reference jaw and 16–25 mm Jaźwica dolomite at 5.9–8.5 mm closed-side settings.",
             "Matrix benchmarks check mass transfer. Held-out jaw tests check cumulative sieve passing.",
-            "The specified balance preserves material enthalpy. Crusher power is unavailable.",
+            "The specified balance preserves material enthalpy.",
             "docs/solids-size-change.md",
         ),
         Granulator => (
             "Dry single-constituent seeds in one occupied class at the calibration concentration.",
             "The size distribution matches the constant-kernel equation. The glass-bead holdout failed the physical prediction limits.",
-            "The balance preserves material enthalpy. Equipment heat and power are unavailable.",
+            "The balance preserves material enthalpy.",
             "docs/solids-size-change.md#constant-kernel-granulator",
         ),
         Cyclone => (
@@ -38,7 +50,7 @@ pub(super) fn show(ui: &mut Ui, kind: UnitKind) {
         Baghouse | ElectrostaticPrecipitator => (
             "Prescribed grade and pressure drop for one matched single-vapor and dry-dust operating point.",
             "Reacting cases verify dry-class, pressure and energy balances. Equipment rating requires matched grade and pressure data.",
-            "The gas pressure drop is isenthalpic. Collection power is unavailable.",
+            "The gas pressure drop is isenthalpic.",
             "docs/dry-particulate-collection.md#baghouse-and-esp-specifications",
         ),
         VenturiScrubber => (
@@ -70,7 +82,14 @@ pub(super) fn show(ui: &mut Ui, kind: UnitKind) {
     ui.collapsing("Method, evidence and duty basis", |ui| {
         ui.label(scope);
         ui.label(evidence);
-        ui.label(duty);
+        let suffix = match unavailable_loads(kind) {
+            (true,true) => " Equipment heat and power are unavailable.",
+            (_,true) if kind == Crusher => " Crusher power is unavailable.",
+            (_,true) if kind == Centrifuge => " Centrifuge power is unavailable.",
+            (_,true) => " Collection power is unavailable.",
+            _ => "",
+        };
+        ui.label(format!("{duty}{suffix}"));
         let link = ui.hyperlink_to(
             "Read the method guide",
             format!("https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/{guide}"),

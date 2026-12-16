@@ -510,9 +510,8 @@ fn show_canvas(
         }
     }
     let mut package_labels = Vec::new();
-    if let Ok(transitions) = ed.package_transitions()
-        && !transitions.is_empty()
-    {
+    let transitions = &ed.package_transitions().valid;
+    if !transitions.is_empty() {
         // The longer package badges need space around equipment tags,
         // including tags beside a short run at a minimized window port.
         taken.extend(unit_labels.iter().map(|(_, rect, _)| rect.expand(10.0)));
@@ -732,10 +731,7 @@ fn show_canvas(
             );
         }
         let n = route.len();
-        if ed
-            .package_transitions()
-            .is_ok_and(|items| items.contains_key(id))
-        {
+        if ed.package_transitions().valid.contains_key(id) {
             let stream = ed.fs.stream(*id).expect("routed stream");
             let at = windows
                 .boundary_anchors(ed, canvas, stream)
@@ -1737,9 +1733,10 @@ fn describe_canvas(
                 description.push_str(". ");
                 description.push_str(detail);
             }
-            if let Ok(transitions) = ed.package_transitions()
-                && let Some(transition) = transitions.get(&id)
-            {
+            if let Some(error) = ed.package_transitions().errors.get(&id) {
+                description.push_str(&format!(". {error}"));
+            }
+            if let Some(transition) = ed.package_transitions().valid.get(&id) {
                 description.push_str(&format!(
                     ". Package change from {} to {}",
                     ed.package_name(transition.source),

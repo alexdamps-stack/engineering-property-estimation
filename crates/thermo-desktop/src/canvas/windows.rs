@@ -647,7 +647,13 @@ fn draw_summary(
     theme: &Theme,
 ) {
     let (info, status) = summary_lines(ed, units, statuses, theme);
-    for (row, line) in info.into_iter().enumerate() {
+    for (row, mut line) in info.into_iter().take(4).enumerate() {
+        // Preserve both qualifiers and the value within the folded header.
+        if line.contains("(partial") || line.contains("(stale") {
+            line = line
+                .replace("Net heat duty", "Heat")
+                .replace("Net shaft power", "Power");
+        }
         let at = header.left_bottom() + vec2(10.0, 12.0 + row as f32 * 17.0);
         let galley = single_line(
             painter,
@@ -691,70 +697,119 @@ pub(crate) fn summary_lines(
         info.push(status_style(status, theme).1.into());
     }
 
-    let (mut heat, mut power, mut available) = (0.0, 0.0, 0);
-    let mut stale = false;
-    let mut missing_fan_power = false;
+    let mut heat = Balance::default();
+    let mut power = Balance::default();
+    let mut any = false;
     for &id in members {
-        let Some(&status) = statuses.get(&id) else {
+        let Some(unit) = ed.fs.unit(id) else { continue };
+        let status = statuses.get(&id).copied();
+        let Some(result) = status.and_then(|s| ed.unit_result_values(id, s)) else {
+            heat.missing.push(&unit.name);
+            power.missing.push(&unit.name);
             continue;
         };
-        let Some(result) = ed.unit_result_values(id, status) else {
-            continue;
-        };
-        let spec = ed.fs.unit(id).map(|unit| &unit.spec);
-        if matches!(spec, Some(UnitSpec::Rotating(_))) && result.rotating.is_none() {
-            // Older rotating results may have an energy balance without the shaft breakdown.
-            continue;
+        any = true;
+        let stale = status == Some(ItemStatus::Stale);
+        let (no_heat, no_power) = crate::panels::solids_method::unavailable_loads(unit.kind);
+        let shaft = result.rotating.as_ref().map(|m| m.power_w());
+        let missing_shaft = matches!(unit.spec, UnitSpec::Rotating(_)) && shaft.is_none();
+        if no_heat || missing_shaft {
+            heat.missing.push(&unit.name);
+        } else {
+            // The rotating result's shaft work is included in the unit balance.
+            heat.add(result.duty_w - shaft.unwrap_or_default(), stale);
         }
-        let shaft = result
-            .rotating
-            .as_ref()
-            .map_or(0.0, |machine| machine.power_w());
-        // The rotating result's shaft work is included in the unit energy balance.
-        heat += result.duty_w - shaft;
-        power += shaft;
-        if let Some(UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(spec))) = spec {
-            if status != ItemStatus::Stale
-                && let Ok(air) = spec.air_operating_point()
-            {
-                power += air.fan_power_w;
+        if no_power || missing_shaft {
+            power.missing.push(&unit.name);
+        } else if let Some(shaft) = shaft {
+            power.add(shaft, stale);
+        } else if let UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(spec)) = &unit.spec {
+            if !stale && let Ok(air) = spec.air_operating_point() {
+                power.add(air.fan_power_w, false);
             } else {
-                missing_fan_power = true;
+                power.missing.push(&unit.name);
             }
         }
-        stale |= status == ItemStatus::Stale;
-        available += 1;
     }
-    if available > 0 {
-        let units = ed.display();
-        let qualifier = if stale {
-            " (stale)"
-        } else if available < members.len() {
-            " (partial)"
-        } else {
-            ""
-        };
-        info.push(format!(
-            "Net heat duty{qualifier} · {}",
-            format_quantity(units, Quantity::Duty, heat)
-        ));
-        let power_qualifier = if missing_fan_power {
-            " (partial)"
-        } else {
-            qualifier
-        };
-        info.push(format!(
-            "Net shaft power{power_qualifier} · {}",
-            format_quantity(units, Quantity::Duty, power)
-        ));
+    if any {
+        for (label, balance) in [("Net heat duty", &heat), ("Net shaft power", &power)] {
+            info.push(balance.line(ed, label));
+        }
+        for (label, balance) in [("Heat", &heat), ("Power", &power)] {
+            if !balance.missing.is_empty() {
+                info.push(format!(
+                    "{label} omitted for {}",
+                    balance.missing.join(", ")
+                ));
+            }
+        }
     }
     (info, status)
+}
+
+#[derive(Default)]
+struct Balance<'a> {
+    subtotal: Option<f64>,
+    stale: bool,
+    missing: Vec<&'a str>,
+}
+
+impl Balance<'_> {
+    fn add(&mut self, value: f64, stale: bool) {
+        *self.subtotal.get_or_insert(0.0) += value;
+        self.stale |= stale;
+    }
+
+    fn line(&self, ed: &Editor, label: &str) -> String {
+        let partial = !self.missing.is_empty();
+        if partial && self.subtotal.is_none() {
+            return format!("{label} · Unavailable");
+        }
+        let qualifier = match (partial, self.stale) {
+            (true, true) => " (partial, stale)",
+            (true, false) => " (partial)",
+            (false, true) => " (stale)",
+            _ => "",
+        };
+        let value = format_quantity(
+            ed.display(),
+            Quantity::Duty,
+            self.subtotal.unwrap_or_default(),
+        );
+        format!("{label}{qualifier} · {value}")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use flowsheet_project::Project;
+
+    #[test]
+    fn scope_energy_preserves_partial_and_stale_together() {
+        let ed = Editor::default();
+        let mut power = Balance::default();
+        power.missing.push("Crusher");
+        assert_eq!(power.line(&ed, "Power"), "Power · Unavailable");
+        power.add(1500.0, true);
+        assert!(
+            power
+                .line(&ed, "Power")
+                .starts_with("Power (partial, stale) · ")
+        );
+        for kind in [
+            UnitKind::Crusher,
+            UnitKind::Centrifuge,
+            UnitKind::Baghouse,
+            UnitKind::ElectrostaticPrecipitator,
+            UnitKind::Granulator,
+        ] {
+            assert_eq!(
+                crate::panels::solids_method::unavailable_loads(kind),
+                (kind == UnitKind::Granulator, true)
+            );
+        }
+    }
 
     #[test]
     fn create_window_uses_the_shared_scope_of_selected_subtrees() {

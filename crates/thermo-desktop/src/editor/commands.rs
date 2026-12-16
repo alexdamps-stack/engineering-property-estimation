@@ -291,20 +291,14 @@ impl Editor {
     }
 
     fn restore_history(&mut self, inputs: EditInputs) {
-        let calculation_changed = !self.fs.same_calculation_inputs(&inputs.flowsheet)
-            || self.feeds != inputs.feeds
-            || self.package != inputs.package
-            || self.recycle_solver != inputs.recycle_solver;
-        let before = calculation_changed.then(|| {
-            let fps = self.fingerprints();
-            (self.fs.clone(), fps)
-        });
+        let old_fs = self.fs.clone();
+        let old_fps = self.fingerprints();
         self.apply_edit_inputs(inputs, true);
-        if let Some((old_fs, old_fps)) = before {
+        let fps = self.fingerprints();
+        if old_fps != fps {
             self.cancel_solve();
             self.last_attempt = None;
             self.failure = None;
-            let fps = self.fingerprints();
             if let Some(results) = &mut self.results {
                 results.discard_revalidated(&old_fs, &old_fps, &self.fs, &fps);
                 self.result_revision = self.result_revision.wrapping_add(1);

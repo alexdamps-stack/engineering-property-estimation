@@ -29,6 +29,7 @@ pub enum ReviewObject {
     Stream(u64),
     Reaction(u64),
     ReactionSet(u64),
+    Subflowsheet(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

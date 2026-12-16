@@ -1106,12 +1106,21 @@ fn anchor_label(anchor: &ReviewAnchor) -> String {
         ReviewAnchor::Change { object, field } => {
             let name = match object {
                 ReviewObject::Project => "Project".into(),
+                ReviewObject::Subflowsheet(tag) => format!("SF-{tag:02}"),
                 ReviewObject::Unit(id) => format!("Unit {id}"),
                 ReviewObject::Stream(id) => format!("Stream {id}"),
                 ReviewObject::Reaction(id) => format!("Reaction {id}"),
                 ReviewObject::ReactionSet(id) => format!("Reaction set {id}"),
             };
-            format!("{name} · {field}")
+            if matches!(object, ReviewObject::Subflowsheet(_)) || field == "/recycle_solver" {
+                let field = field
+                    .trim_start_matches('/')
+                    .replace('_', " ")
+                    .replace('/', " · ");
+                format!("{name} · {field}")
+            } else {
+                format!("{name} · {field}")
+            }
         }
         ReviewAnchor::Run { output, .. } => format!("Run output · {output}"),
     }

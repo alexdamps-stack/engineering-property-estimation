@@ -18,9 +18,9 @@ use flowsheet_project::study_run::RunCapture;
 use flowsheet_project::{
     ControlValveSizingBasis, CubicVariantChoice, Currency, EditInputs, EnergyStreamResult,
     FeedFractions, Fingerprint, Fingerprints, InputIssue, InventoryControlStudy, PackageSelection,
-    PreparedPackageLibrary, Project, ProjectClipboard, ProjectPackageLibrary, ResultSet,
-    SpreadsheetCsvDialect, StreamResult, Subflowsheet, SubflowsheetTree, UnitResult,
-    UtilityCatalog, export_spreadsheet_csv_with_dialect, write_atomically,
+    Project, ProjectClipboard, ProjectPackageLibrary, ResultSet, SpreadsheetCsvDialect,
+    StreamResult, Subflowsheet, SubflowsheetTree, UnitResult, UtilityCatalog,
+    export_spreadsheet_csv_with_dialect, write_atomically,
 };
 
 use crate::inventory_control::InventoryControlSession;
@@ -270,7 +270,13 @@ struct FingerprintCache {
     feeds: FeedFractions,
     subflowsheets: Vec<Subflowsheet>,
     fingerprints: Fingerprints,
-    package_transitions: Result<BTreeMap<StreamId, PackageTransition>, String>,
+    package_transitions: TransitionPreview,
+}
+
+#[derive(Default)]
+pub(crate) struct TransitionPreview {
+    pub valid: BTreeMap<StreamId, PackageTransition>,
+    pub errors: BTreeMap<StreamId, String>,
 }
 
 /// Groups model changes from a focused text editor or a pointer drag.
@@ -1247,21 +1253,7 @@ impl Editor {
         )
         .with_recycle_solver(self.recycle_solver)
         .with_solve_blocks(&self.subflowsheets);
-        let package_transitions = if self.subflowsheets.iter().any(|w| w.package.is_some())
-            && let Some(package) = package
-        {
-            PreparedPackageLibrary::prepare(package, &self.package_library, &self.fs)
-                .map_err(|error| error.to_string())
-                .and_then(|library| {
-                    let assignments = SubflowsheetTree::new(&self.subflowsheets)
-                        .package_assignments(package.selection(), &self.package_library);
-                    self.fs
-                        .package_transitions(package.package(), &library.models(), &assignments)
-                        .map_err(|error| error.message)
-                })
-        } else {
-            Ok(BTreeMap::new())
-        };
+        let package_transitions = self.preview_transitions();
         self.fingerprint_cache = Some(FingerprintCache {
             revision: self.fs.revision(),
             package: self.package.clone(),
@@ -1275,15 +1267,103 @@ impl Editor {
         fingerprints
     }
 
-    pub(crate) fn package_transitions(
-        &self,
-    ) -> Result<&BTreeMap<StreamId, PackageTransition>, &str> {
-        self.fingerprint_cache
+    /// Inspect individual scope crossings even while another branch is incomplete.
+    /// Solving still uses the engine's strict whole-graph assignment.
+    fn preview_transitions(&self) -> TransitionPreview {
+        let mut preview = TransitionPreview::default();
+        let Some(default) = &self.package else {
+            return preview;
+        };
+        if !self.subflowsheets.iter().any(|w| w.package.is_some()) {
+            return preview;
+        }
+        let tree = SubflowsheetTree::new(&self.subflowsheets);
+        let assignments = tree.package_assignments(default, &self.package_library);
+        let packages = self.fs.preview_unit_packages(&assignments);
+        let scope = |id| assignments.scopes.get(&id).map(|s| s.tag);
+        let path = |id| {
+            tree.innermost(id)
+                .map_or_else(|| "Project".into(), |i| tree.path(i))
+        };
+        let mut contracts = BTreeMap::new();
+        let check = |source, destination| {
+            let alternate = if source == PackageId::LEGACY_ALTERNATE {
+                Some(
+                    default
+                        .prepare()
+                        .and_then(|p| p.cutter_alternate().map(|a| a.selection().clone()))
+                        .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
+            let from = alternate
+                .as_ref()
+                .or_else(|| self.package_selection(source))
+                .ok_or("Missing source package")?;
+            let to = self
+                .package_selection(destination)
+                .ok_or("Missing destination package")?;
+            flowsheet_project::package_compatibility(from, to)
+        };
+        for stream in self.fs.material_streams() {
+            let (from, to) = (stream.from.unit, stream.to.unit);
+            if scope(from) == scope(to) {
+                continue;
+            }
+            let source = packages[&from];
+            let destination = tree.package_id_for_unit(to);
+            let unset = self.fs.unit(from).is_some_and(|u| {
+                u.kind == UnitKind::StreamCutter
+                    && flowsheet_project::cutter_destination(&u.spec).is_none()
+            });
+            let error = if unset {
+                Some("Choose a destination")
+            } else if source == destination {
+                continue;
+            } else {
+                contracts
+                    .entry((source, destination))
+                    .or_insert_with(|| check(source, destination))
+                    .as_ref()
+                    .err()
+                    .map(String::as_str)
+            };
+            if let Some(reason) = error {
+                let name = if unset {
+                    "Unset cutter"
+                } else {
+                    self.package_name(source)
+                };
+                preview.errors.insert(
+                    stream.id,
+                    format!(
+                        "{}: {} ({name}) to {} ({}): {reason}",
+                        stream.name,
+                        path(from),
+                        path(to),
+                        self.package_name(destination)
+                    ),
+                );
+            } else {
+                preview.valid.insert(
+                    stream.id,
+                    PackageTransition {
+                        source,
+                        destination,
+                    },
+                );
+            }
+        }
+        preview
+    }
+
+    pub(crate) fn package_transitions(&self) -> &TransitionPreview {
+        &self
+            .fingerprint_cache
             .as_ref()
             .expect("fingerprints initialized")
             .package_transitions
-            .as_ref()
-            .map_err(String::as_str)
     }
 
     pub(crate) fn package_name(&self, id: PackageId) -> &str {
@@ -2062,6 +2142,125 @@ mod tests {
             .unwrap()
             .id;
         assert_eq!(ed.unit_status(sep, &fps, &[]), ItemStatus::Stale);
+    }
+
+    #[test]
+    fn scope_preview_keeps_valid_links_and_names_incompatible_crossings() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        let default = ed.package.as_ref().unwrap();
+        let alternate = default
+            .prepare()
+            .unwrap()
+            .cutter_alternate()
+            .unwrap()
+            .selection()
+            .clone();
+        for (id, selection, name) in [(2, alternate, "Cold"), (3, default.clone(), "Other")] {
+            ed.package_library.insert(
+                PackageId(id),
+                flowsheet_project::LibraryPackage {
+                    name: Some(name.into()),
+                    selection,
+                },
+            );
+        }
+        let feeds: Vec<_> = ed
+            .fs
+            .units()
+            .filter(|u| u.kind == UnitKind::Feed)
+            .take(2)
+            .map(|u| u.id)
+            .collect();
+        for (index, &id) in feeds.iter().enumerate() {
+            ed.subflowsheets.push(Subflowsheet {
+                tag: index as u64 + 1,
+                units: vec![id],
+                name: None,
+                minimized: false,
+                parent: None,
+                package: Some(PackageId(index as u64 + 2)),
+                solve_as_block: None,
+            });
+        }
+        ed.fingerprints();
+        let preview = ed.package_transitions();
+        assert_eq!(preview.valid.len(), 1);
+        let stream = ed.fs.stream_at(PortRef::new(feeds[1], 0)).unwrap();
+        let message = &preview.errors[&stream.id];
+        for name in [
+            stream.name.as_str(),
+            "SF-02",
+            "Other",
+            "Project",
+            ed.package_name(PackageId::DEFAULT),
+        ] {
+            assert!(message.contains(name), "{message}");
+        }
+    }
+
+    #[test]
+    fn scope_history_cancels_obsolete_solves_and_preserves_presentation_edits() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        let ids: Vec<_> = ed.fs.units().map(|u| u.id).collect();
+        ed.replace_selection(ids.iter().copied().map(Selection::Unit));
+        ed.create_window();
+        ed.edit_infallible("Block".into(), None, |inputs| {
+            inputs.subflowsheets[0].solve_as_block = Some(Default::default())
+        });
+        ed.start_solve(None);
+        assert!(ed.is_solving());
+        assert!(ed.undo());
+        assert!(!ed.is_solving());
+        assert!(ed.redo());
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        ed.rename_window(1, "New");
+        ed.toggle_window(0);
+        ed.move_selection(egui::vec2(40.0, 10.0), None);
+        for _ in 0..3 {
+            assert!(ed.undo());
+            let fps = ed.fingerprints();
+            assert_eq!(ed.unit_status(ids[0], &fps, &[]), ItemStatus::Solved);
+        }
+        assert!(ed.undo());
+        assert!(ed.redo());
+        let fps = ed.fingerprints();
+        assert_eq!(ed.unit_status(ids[0], &fps, &[]), ItemStatus::Ready);
+    }
+
+    #[test]
+    fn scope_history_never_revives_block_method_or_membership_results() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        let ids: Vec<_> = ed.fs.units().map(|u| u.id).collect();
+        ed.replace_selection(ids.iter().copied().map(Selection::Unit));
+        ed.create_window();
+        ed.edit_infallible("Block".into(), None, |inputs| {
+            inputs.subflowsheets[0].solve_as_block = Some(Default::default())
+        });
+        for method in [true, false] {
+            ed.edit_infallible("Change block".into(), None, |inputs| {
+                let scope = &mut inputs.subflowsheets[0];
+                if method {
+                    scope.solve_as_block.as_mut().unwrap().method = RecycleSolver::Broyden;
+                } else {
+                    scope.units.pop();
+                }
+            });
+            ed.start_solve(None);
+            ed.wait_for_solve();
+            for expected in [ItemStatus::Solved, ItemStatus::Stale, ItemStatus::Ready] {
+                match expected {
+                    ItemStatus::Stale => assert!(ed.undo()),
+                    ItemStatus::Ready => assert!(ed.redo()),
+                    _ => {}
+                }
+                let fps = ed.fingerprints();
+                assert_eq!(ed.unit_status(ids[0], &fps, &[]), expected);
+            }
+        }
     }
 
     #[test]
