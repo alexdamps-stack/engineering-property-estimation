@@ -19,7 +19,7 @@ use crate::model_builder_visual;
 use crate::panels::{result_value, status_style};
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
-use crate::units::{Quantity, UnitDisplay, decimal_drag};
+use crate::units::{Quantity, UnitDisplay};
 
 mod canvas;
 mod source;
@@ -715,7 +715,9 @@ impl ModelBuilder {
                     .response
                     .accessible_name("Select a module");
                 if let Some(module) = module {
-                    self.instance_form(ui, assembly, module, catalog, ed.display(), edit);
+                    ui.push_id((self.unit, module.id), |ui| {
+                        self.instance_form(ui, assembly, module, catalog, ed.display(), edit);
+                    });
                 }
                 if !assembly.exposed_parameters.is_empty() {
                     ui.separator();
@@ -1390,8 +1392,7 @@ fn parameter_input(
     units: UnitDisplay,
 ) -> (egui::Response, bool) {
     let quantity = parameter_quantity(parameter);
-    let original = units.si_to_display(quantity, *value);
-    let mut shown = original;
+    let original = *value;
     let min = units.si_to_display(quantity, parameter.min);
     let max = units.si_to_display(quantity, parameter.max);
     let symbol = units.symbol(quantity);
@@ -1399,23 +1400,19 @@ fn parameter_input(
     let response = ui
         .horizontal_wrapped(|ui| {
             let label = ui.label(label);
-            let drag = decimal_drag(ui, &mut shown)
-                .range(min..=max)
-                .speed(units.drag_speed(quantity))
-                .max_decimals(6)
-                .clamp_existing_to_range(false)
-                .custom_parser(move |text| units.parse_quantity(quantity, text));
-            let response = ui.add(drag).labelled_by(label.id).on_hover_text(range);
+            let response = crate::panels::bounded_input(
+                ui,
+                label.id,
+                value,
+                units,
+                crate::panels::BoundedInput::Parameter(quantity, parameter.min, parameter.max),
+            )
+            .on_hover_text(range);
             ui.label(symbol);
             response
         })
         .inner;
-    let si = units.display_to_si(quantity, shown);
-    let changed = response.changed() && shown != original && si.is_finite();
-    if changed {
-        *value = si;
-    }
-    (response, changed)
+    (response, *value != original)
 }
 
 fn parameter_quantity(parameter: &ModuleParameterSpec) -> Quantity {

@@ -10,7 +10,6 @@ use flowsheet_project::{
 
 use crate::dialog_focus;
 use crate::editor::Editor;
-use crate::symbols::Theme;
 
 fn run_group() -> Id {
     Id::unique("PI inventory run")
@@ -106,16 +105,16 @@ impl InventoryControlSession {
         let scale = spec.full_scale_inventory_mol.mol();
         ui.horizontal(|ui| {
             let label = ui.label("Setpoint (mol)");
-            let field = ui
-                .add_enabled(
-                    !self.running,
-                    crate::units::decimal_drag(ui, &mut setpoint)
-                        .range(0.0..=scale)
-                        .speed(scale / 200.0),
+            ui.add_enabled_ui(!self.running, |ui| {
+                crate::panels::bounded_input(
+                    ui,
+                    label.id,
+                    &mut setpoint,
+                    editor.display(),
+                    crate::panels::BoundedInput::Inventory(scale),
                 )
-                .labelled_by(label.id)
                 .on_hover_text("Changing the setpoint resets the trajectory to time zero.");
-            Theme::for_ui(ui).focus_outline(ui, &field, -1.0);
+            });
         });
         if setpoint != spec.setpoint_mol.mol() {
             match InventoryMol::new(setpoint)

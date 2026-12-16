@@ -34,7 +34,59 @@ struct Field {
     composition_basis: Option<CompositionBasis>,
     compact_reading: bool,
     integer: Option<(u16, u16)>,
+    bounds: Option<BoundedInput>,
     role: ValueRole,
+}
+
+/// Parameter bounds are in SI. The inventory is always in mol.
+#[derive(Clone, Copy)]
+pub(crate) enum BoundedInput {
+    Parameter(Quantity, f64, f64),
+    Inventory(f64),
+}
+
+impl BoundedInput {
+    fn display_bounds(self, units: UnitDisplay) -> (f64, f64) {
+        match self {
+            Self::Parameter(q, min, max) => {
+                (units.si_to_display(q, min), units.si_to_display(q, max))
+            }
+            Self::Inventory(scale) => (0.0, scale),
+        }
+    }
+}
+
+pub(crate) fn bounded_input(
+    ui: &mut Ui,
+    label: Id,
+    value: &mut f64,
+    units: UnitDisplay,
+    input: BoundedInput,
+) -> Response {
+    let field = Field {
+        quantity: match input {
+            BoundedInput::Parameter(q, ..) => q,
+            BoundedInput::Inventory(_) => Quantity::Factor,
+        },
+        units,
+        composition_basis: None,
+        compact_reading: false,
+        integer: None,
+        bounds: Some(input),
+        role: ValueRole::Specified,
+    };
+    let mut numeric = Some(*value);
+    let control = field.show_control(ui, &mut numeric, *value, false, NUMBER_WIDTH);
+    *value = numeric.expect("bounded value is always present");
+    let response = control.response.labelled_by(label);
+    if let Some(message) = &control.error {
+        let notice = ui.colored_label(Theme::for_ui(ui).error, message);
+        ui.ctx()
+            .accesskit_node_builder(notice.id, |node| node.set_live(Live::Polite));
+    }
+    fields::describe(ui, &response, field.role, control.error.as_deref());
+    Theme::for_ui(ui).focus_outline(ui, &response, -1.0);
+    response
 }
 
 fn stacked_units(ui: &Ui) -> bool {
@@ -62,6 +114,7 @@ pub(super) fn stage(
         units: UnitDisplay::default(),
         composition_basis: None,
         compact_reading: false,
+        bounds: None,
         integer: Some((min, max)),
         role,
     };
@@ -115,6 +168,7 @@ pub(super) fn input_role(
         units,
         composition_basis: None,
         compact_reading: false,
+        bounds: None,
         integer: None,
         role,
     }
@@ -135,6 +189,7 @@ pub(in crate::panels) fn mole_fraction(
         units,
         composition_basis: Some(CompositionBasis::Mole),
         compact_reading,
+        bounds: None,
         integer: None,
         role,
     }
@@ -159,6 +214,7 @@ pub(crate) fn composition_fraction(
         units,
         composition_basis: Some(basis),
         compact_reading,
+        bounds: None,
         integer: None,
         role: if value.is_some() {
             ValueRole::Specified
@@ -357,6 +413,15 @@ impl Field {
     }
 
     fn parse_value(self, text: &str) -> Result<f64, String> {
+        if let Some(bounds) = self.bounds {
+            let (min, max) = bounds.display_bounds(self.units);
+            return self.units.validate_bounded(
+                self.quantity,
+                text,
+                min..=max,
+                matches!(bounds, BoundedInput::Inventory(_)).then_some("mol"),
+            );
+        }
         match self.composition_basis {
             Some(CompositionBasis::Mole) => self.units.validate_mole_fraction(text),
             Some(CompositionBasis::Mass) => self.units.validate_mass_fraction(text),
@@ -429,16 +494,28 @@ impl Field {
                 ui.spacing().interact_size,
             )
         } else {
-            let speed = self.units.drag_speed(self.quantity);
+            let (min, max) = self.bounds.map_or_else(
+                || {
+                    (
+                        self.units.display_min(self.quantity),
+                        self.units.display_max(self.quantity),
+                    )
+                },
+                |input| input.display_bounds(self.units),
+            );
+            let speed = match self.bounds {
+                Some(BoundedInput::Inventory(scale)) => scale / 200.0,
+                _ => self.units.drag_speed(self.quantity),
+            };
             (
-                self.units.display_min(self.quantity),
-                self.units.display_max(self.quantity),
+                min,
+                max,
                 speed,
                 speed,
                 vec2(width, ui.spacing().interact_size.y),
             )
         };
-        let setting_stage = self.integer.is_some()
+        let setting_value = (self.integer.is_some() || self.bounds.is_some())
             && ui.input(|input| {
                 [Action::SetValue, Action::Increment, Action::Decrement]
                     .into_iter()
@@ -447,24 +524,32 @@ impl Field {
         if let Some(si) = original
             && !focused
             && existing.is_none()
-            && !setting_stage
+            && !setting_value
         {
             // egui provides the bounded drag interaction. Focused edits
             // use our text draft and never reach DragValue's clamping parser.
             let mut shown = self.units.si_to_display(self.quantity, si);
             let drag = DragValue::new(&mut shown)
-                .min_size(size)
                 .speed(speed)
                 .range(min..=max)
-                .clamp_existing_to_range(false)
-                .custom_formatter(move |shown, _| {
+                .clamp_existing_to_range(false);
+            let response = if let Some(bounds) = self.bounds {
+                // Preserve the original compact reading and precision when idle.
+                if matches!(bounds, BoundedInput::Inventory(_)) {
+                    ui.add(drag)
+                } else {
+                    ui.add(drag.max_decimals(6))
+                }
+            } else {
+                let drag = drag.min_size(size).custom_formatter(move |shown, _| {
                     if self.compact_reading {
                         self.units.compact_value(shown)
                     } else {
                         self.display_text(shown)
                     }
                 });
-            let response = fields::field(ui, self.role, |ui| ui.add(drag));
+                fields::field(ui, self.role, |ui| ui.add(drag))
+            };
             if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
                 response.request_focus();
                 ui.request_repaint();

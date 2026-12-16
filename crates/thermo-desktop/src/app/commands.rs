@@ -1281,8 +1281,7 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
         canvas_only.execute(app, ctx, None);
     }
     let text_focused = ctx.text_edit_focused();
-    let quantity_committed =
-        app.workspace_tab == WorkspaceTab::Flowsheet && panels::committed_quantity_focused(ctx);
+    let quantity_committed = panels::committed_quantity_focused(ctx);
     let solve = Solve.command();
     if (app.workspace_tab == WorkspaceTab::Flowsheet || app.model_editor.is_none())
         && (!text_focused || quantity_committed)
