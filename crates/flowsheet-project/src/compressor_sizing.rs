@@ -99,22 +99,12 @@ pub fn solve_project_with_compressor_sizing(
         package,
         progress,
         solved_at_unix_s,
-        |calc, alternate| {
+        |calc, packages| {
             requests
                 .iter()
                 .map(|(&unit, &basis)| {
-                    let active_package = if calc.unit_uses_alternate_package(unit) {
-                        alternate
-                    } else {
-                        Some(package)
-                    };
-                    let report = active_package
-                        .ok_or(CompressorSizingError::MissingData(
-                            "The compressor's alternate property package is unavailable.",
-                        ))
-                        .and_then(|active| {
-                            screen(&project.flowsheet, calc, active.package(), unit, basis)
-                        });
+                    let active = packages.for_unit(calc, unit);
+                    let report = screen(&project.flowsheet, calc, active.package(), unit, basis);
                     (unit, report)
                 })
                 .collect()

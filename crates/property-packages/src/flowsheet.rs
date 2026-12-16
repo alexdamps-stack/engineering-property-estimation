@@ -110,10 +110,19 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         Err(unsupported("equilibrium CO₂ partial-pressure screening"))
     }
 
-    /// Opt-in to the PR/PR-BM stream cutter. The component IDs must refer to
-    /// the canonical embedded records, and TP/PH must use this caloric basis.
+    /// Basis available for a stream-cutter contract. The component IDs must
+    /// refer to canonical embedded records, and TP/PH must use this reference.
     fn stream_cutter_basis(&self) -> Option<(CubicVariant, CaloricReference)> {
         None
+    }
+
+    /// Ordered interaction matrix and its source for a cutter compatibility check.
+    fn stream_cutter_interactions(&self) -> Option<(&[Vec<f64>], &str)> {
+        None
+    }
+
+    fn stream_cutter_model_name(&self) -> &str {
+        std::any::type_name::<Self>().rsplit("::").next().unwrap()
     }
 
     /// Access for legacy unit models that depend on cubic-specific operations.
@@ -463,6 +472,14 @@ impl NrtlPackage {
 }
 
 impl FlowsheetPackage for NrtlPackage {
+    fn stream_cutter_model_name(&self) -> &str {
+        if self.model.is_aqueous_henry() {
+            "Aqueous Henry (NRTL)"
+        } else {
+            "NRTL ideal gas"
+        }
+    }
+
     fn supports_multiphase_flash(&self) -> bool {
         !self.model.is_aqueous_henry()
     }
@@ -837,6 +854,17 @@ impl NrtlPackage {
 }
 
 impl FlowsheetPackage for CubicPackage {
+    fn stream_cutter_interactions(&self) -> Option<(&[Vec<f64>], &str)> {
+        Some((
+            self.model().binary_interactions(),
+            self.model().binary_interaction_source(),
+        ))
+    }
+
+    fn stream_cutter_model_name(&self) -> &str {
+        self.model().variant().identifier()
+    }
+
     fn supports_engineering_liquid_density(&self) -> bool {
         self.liquid_density.is_some()
     }
@@ -854,12 +882,8 @@ impl FlowsheetPackage for CubicPackage {
     }
 
     fn stream_cutter_basis(&self) -> Option<(CubicVariant, CaloricReference)> {
-        let variant = self.model().variant();
-        (matches!(
-            variant,
-            CubicVariant::PengRobinson | CubicVariant::PengRobinsonBostonMathias
-        ) && !self.model().components().iter().any(Component::is_pseudo))
-        .then(|| (variant, CubicModel::caloric_reference()))
+        (!self.model().components().iter().any(Component::is_pseudo))
+            .then(|| (self.model().variant(), CubicModel::caloric_reference()))
     }
 
     fn temperature_interval(&self) -> [f64; 2] {

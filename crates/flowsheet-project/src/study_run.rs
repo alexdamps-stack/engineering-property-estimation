@@ -1,5 +1,6 @@
 //! Durable captures of explicitly started calculations in a revisioned project.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -10,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::revisions::{RevisionStore, sha256};
 use crate::{
-    ENGINE_REVISION, InventoryControlStudy, MAX_PROJECT_FILE_BYTES, PreparedPackage, Project,
-    Provenance, ResultSet, write_atomically,
+    ENGINE_REVISION, InventoryControlStudy, MAX_PROJECT_FILE_BYTES, PackageId, PreparedPackage,
+    Project, Provenance, ResultSet, write_atomically,
 };
 
 const SCHEMA: u32 = 1;
@@ -45,6 +46,8 @@ pub struct RunRecord {
     pub completed_at_unix_s: Option<u64>,
     pub package: Option<Provenance>,
     pub alternate_package: Option<Provenance>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub package_library: BTreeMap<PackageId, Provenance>,
     pub outcome: Option<RunOutcome>,
 }
 
@@ -68,6 +71,7 @@ impl RunRecord {
                 let alternate = alternate_provenance(baseline, &package)?;
                 if self.package.as_ref() != Some(package.provenance())
                     || self.alternate_package != alternate
+                    || self.package_library != library_provenance(baseline)?
                 {
                     return Err(RunError(
                         "The installed property model or data differ from the recorded run.".into(),
@@ -169,6 +173,10 @@ impl RunCapture {
                 completed_at_unix_s: None,
                 package,
                 alternate_package,
+                package_library: match kind {
+                    RunKind::Flowsheet => library_provenance(project).unwrap_or_default(),
+                    RunKind::InventoryStudy => BTreeMap::new(),
+                },
                 outcome: None,
             },
         };
@@ -237,10 +245,7 @@ fn alternate_provenance(
     project: &Project,
     package: &PreparedPackage,
 ) -> Result<Option<Provenance>, RunError> {
-    project
-        .flowsheet
-        .units()
-        .any(|unit| unit.kind == flowsheet_core::UnitKind::StreamCutter)
+    crate::package_library::uses_legacy_cutter_packages(&project.flowsheet)
         .then(|| {
             package
                 .cutter_alternate()
@@ -252,6 +257,17 @@ fn alternate_provenance(
                 "The alternate property package is unavailable: {error}"
             ))
         })
+}
+
+fn library_provenance(project: &Project) -> Result<BTreeMap<PackageId, Provenance>, RunError> {
+    crate::package_library::prepare_additional(&project.package_library)
+        .map(|library| {
+            library
+                .into_iter()
+                .map(|(id, package)| (id, package.provenance().clone()))
+                .collect()
+        })
+        .map_err(|error| RunError(error.to_string()))
 }
 
 /// Lists recorded attempts. A run without an outcome may still be in progress.

@@ -15,7 +15,7 @@ use flowsheet_core::{
     CalculationStatus, DefaultSpecField, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure,
     PressureSpec, SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
 };
-use flowsheet_project::PackageSelection;
+use flowsheet_project::{PackageSelection, ProjectPackageLibrary};
 
 use super::messages::MessageTarget;
 use crate::symbols::Theme;
@@ -158,6 +158,7 @@ pub(super) fn spec_form(
     spec: &mut UnitSpec,
     u: UnitDisplay,
     package: Option<&PackageSelection>,
+    library: &ProjectPackageLibrary,
     fs: &Flowsheet,
 ) {
     let components = package.map_or(&[][..], |p| p.components.as_slice());
@@ -214,7 +215,7 @@ pub(super) fn spec_form(
         }
         UnitSpec::Rotating(s) => rotating::form(ui, s, u),
         UnitSpec::HeatTransport(s) => heat_transport::form(ui, s, u),
-        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, package, fs),
+        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, package, library, fs),
         UnitSpec::ConversionReactor { .. }
         | UnitSpec::YieldReactor { .. }
         | UnitSpec::EquilibriumReactor { .. }

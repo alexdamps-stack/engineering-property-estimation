@@ -33,15 +33,11 @@ pub fn solve_project_with_multi_stream_exchanger_sizing(
         package,
         progress,
         solved_at_unix_s,
-        |calc, alternate| {
+        |calc, packages| {
             bases
                 .iter()
                 .map(|(&unit, &basis)| {
-                    let active = if calc.unit_uses_alternate_package(unit) {
-                        alternate.expect("an alternate-region unit has an alternate package")
-                    } else {
-                        package
-                    };
+                    let active = packages.for_unit(calc, unit);
                     (
                         unit,
                         calc.size_multi_stream_exchanger(unit, active.package(), basis),

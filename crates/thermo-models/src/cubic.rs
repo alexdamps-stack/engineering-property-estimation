@@ -556,6 +556,10 @@ impl CubicModel {
         &self.mixture.kij
     }
 
+    pub fn binary_interaction_source(&self) -> &str {
+        &self.mixture.interaction_source
+    }
+
     /// Mixture covolume b in m³/mol at the model fractions (temperature independent).
     pub fn covolume(&self) -> f64 {
         let (_, omega_b) = self.variant.constants();

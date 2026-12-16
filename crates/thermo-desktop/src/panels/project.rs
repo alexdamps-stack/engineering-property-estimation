@@ -4,7 +4,10 @@ use eframe::egui::{self, Button, Key, Modifiers, RichText, Ui, accesskit::Role, 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::CutterDestination;
 use flowsheet_core::{Flowsheet, UnitId, UnitSpec};
-use flowsheet_project::{PackageChoice, PackageSelection, PreparedPackage, Provenance};
+use flowsheet_project::{
+    LibraryPackage, PackageChoice, PackageId, PackageSelection, PreparedPackage,
+    ProjectPackageLibrary, Provenance, cutter_destination, package_is_used,
+};
 use property_packages::{ComponentRole, InteractionData, RosterRule};
 use thermo_data::{ComponentDatabase, LiquidDatabase};
 
@@ -379,9 +382,11 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
         )
     }) {
         project_section(ui, "Stream Cutter package assignments", |ui| {
-            cutter = cutter_assignments(ui, &ed.fs, prepared, package.variant);
+            cutter = cutter_assignments(ui, &ed.fs, prepared, package.variant, &ed.package_library);
         });
     }
+
+    package_library(ui, ed);
 
     if change.clicked() {
         Some(ProjectAction::SelectionCommand(
@@ -743,11 +748,108 @@ fn terminal_reference(ui: &mut Ui, record: &thermo_data::TerminalComponentRefere
     ui.label("Liquid and transport correlations · unavailable in this extract");
 }
 
+fn package_library(ui: &mut Ui, ed: &mut Editor) {
+    project_section(ui, "Package library", |ui| {
+        let default = ed.package.as_ref().expect("project has a package");
+        let choices =
+            PackageChoice::ALL.map(|model| (Some(model), default.model_change_refusal(model)));
+        let selected = crate::dropdown::standalone_dropdown(
+            ui,
+            "add_library_package",
+            "Add package",
+            None,
+            |model| model.map_or("Add package", |model| model.descriptor().display_name),
+            choices,
+        )
+        .flatten();
+        if let Some(model) = selected {
+            let highest = ed
+                .package_library
+                .keys()
+                .copied()
+                .chain(ed.fs.units().filter_map(|unit| {
+                    cutter_destination(&unit.spec).map(CutterDestination::package_id)
+                }))
+                .filter(|id| id.0 <= flowsheet_core::MAX_IDENTIFIER)
+                .max()
+                .unwrap_or(PackageId::LEGACY_ALTERNATE);
+            let id = PackageId(highest.0 + 1);
+            let selection = default.with_model(
+                model,
+                "Explicit zero-kij approximation selected in Add package.",
+            );
+            let checked = if id.0 > flowsheet_core::MAX_IDENTIFIER {
+                Err("Package IDs are exhausted.".into())
+            } else {
+                selection.prepare().map_err(|error| error.to_string())
+            };
+            match checked {
+                Ok(_) => ed.edit_infallible("Add package".into(), None, |inputs| {
+                    inputs.package_library.insert(
+                        id,
+                        LibraryPackage {
+                            name: None,
+                            selection,
+                        },
+                    );
+                }),
+                Err(error) => ed.status = Some(error),
+            }
+        }
+        let mut rename = None;
+        let mut remove = None;
+        for (&id, entry) in &ed.package_library {
+            ui.push_id(id.0, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let caption = ui.label(format!("Package {} name", id.0));
+                    let mut name = entry.name.clone().unwrap_or_default();
+                    let field = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text(entry.selection.variant.descriptor().display_name),
+                        )
+                        .labelled_by(caption.id);
+                    if field.changed() {
+                        rename = Some((id, (!name.trim().is_empty()).then_some(name), field.id));
+                    }
+                    if entry.name.is_some() {
+                        ui.label(entry.selection.variant.descriptor().display_name);
+                    }
+                    let used = package_is_used(&ed.fs, id);
+                    let button =
+                        ui.add_enabled(!used, Button::new(format!("Remove package {}", id.0)));
+                    if used {
+                        button
+                            .on_disabled_hover_text("This package is assigned to a stream cutter.");
+                    } else if button.clicked() {
+                        remove = Some(id);
+                    }
+                });
+            });
+        }
+        if let Some((id, name, field)) = rename {
+            ed.edit_infallible("Rename package".into(), Some(field), |inputs| {
+                inputs
+                    .package_library
+                    .get_mut(&id)
+                    .expect("listed package")
+                    .name = name;
+            });
+        }
+        if let Some(id) = remove {
+            ed.edit_infallible("Remove package".into(), None, |inputs| {
+                inputs.package_library.remove(&id);
+            });
+        }
+    });
+}
+
 fn cutter_assignments(
     ui: &mut Ui,
     fs: &Flowsheet,
     prepared: Option<&PreparedPackage>,
     variant: PackageChoice,
+    library: &ProjectPackageLibrary,
 ) -> Option<UnitId> {
     let alternate = prepared.and_then(|p| p.cutter_alternate().ok().map(|a| a.selection().variant));
     let mut selected = None;
@@ -756,6 +858,10 @@ fn cutter_assignments(
             continue;
         };
         let assignment = match (alternate, spec.destination) {
+            (_, Some(CutterDestination::Package(id))) => library.get(&id).map_or_else(
+                || format!("Package {} unavailable", id.0),
+                |entry| entry.display_name().into(),
+            ),
             (None, _) => "Package assignment unavailable".into(),
             (Some(_), None) => "Choose a destination".into(),
             (Some(_), Some(CutterDestination::Project)) => {

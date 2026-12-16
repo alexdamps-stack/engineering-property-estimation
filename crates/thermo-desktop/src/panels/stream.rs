@@ -227,6 +227,9 @@ pub(super) fn stream_properties(
                         ));
                     }
                 }
+                if let Some(id) = r.package_id {
+                    ui.label(format!("Library package {}", id.0));
+                }
                 ui.label(format!("Model {} ({})", p.model, p.model_version));
                 ui.label(format!("Data {} ({})", p.data, p.data_version));
                 if let Some(reference) = &p.caloric_reference {

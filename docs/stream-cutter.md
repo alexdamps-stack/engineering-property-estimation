@@ -1,12 +1,14 @@
 # Stream cutter (#175)
 
-The cutter has one material inlet and one material outlet. In an acyclic
-project, select a **Destination package** in its specification panel. For
-example, with PR as the project package, select **Alternate (PR-BM)**. The
-cutter uses the destination package to reflash the stream at the inlet's
-absolute pressure and molar enthalpy. A second cutter can select **Project
-(PR)** to return to the default package. Selecting the package already used
-by the inlet is a specification error.
+The cutter has one material inlet and one material outlet. Use **Properties →
+Property package → Package library** to add and name additional packages. In an
+acyclic flowsheet, choose a **Destination package** in the cutter's specification
+panel. For example, with PR as the default, add a PR-BM package and select it
+at the cutter. A second cutter can select the default PR package or another PR
+entry to switch back to that model. Selecting the inlet's package is a
+specification error. A package assigned to a cutter cannot be removed.
+
+The cutter reflashes at the inlet's absolute pressure and molar enthalpy.
 
 Feeds start in the project package. Ordinary units use the package carried by
 their material inlets and assign it to all their material outlets. Multiple
@@ -14,12 +16,16 @@ connected material inlets of the same unit, including an exchanger's two
 sides, must carry the same package. This rule also applies to streams with
 zero flow. Energy connections carry duty independently of package assignment.
 
-The two packages share the complete list of canonical embedded component IDs,
-in the same order, along with the configured interaction matrix, its source,
-and the PH search interval. The ideal caloric basis uses NASA7 heat-capacity
-integrals with pure ideal h and s zero at 298.15 K and 1 bar. The solver checks
-both package references before calculation and verifies the reference carried
-by each phase crossing the boundary. There is no caloric offset.
+Every boundary must match a row in the engine's compatibility contract table.
+
+| Source and destination (either direction) | Canonical component roster | Caloric basis | Binary interactions |
+| --- | --- | --- | --- |
+| PR ↔ PR-BM | Same embedded component IDs in the same order | NASA7 ideal heat capacities, with pure ideal enthalpy and entropy zero at 298.15 K and 1 bar | Same ordered interaction matrix and source |
+
+The solver checks the two packages before calculating and verifies the reference
+carried by each phase crossing the boundary. The PR ↔ PR-BM contract uses no
+caloric offset. A transition without a contract fails during specification
+validation and names both packages.
 
 The cutter carries total molar flow, every overall component flow, mass flow,
 pressure and enthalpy flow across the boundary. Its duty is zero. The engine
@@ -29,15 +35,22 @@ and other state properties. Empty streams propagate without a state. The
 configured PH bounds and the destination package's existing VLE flash domain
 apply. An inlet with multiple liquid phases is rejected.
 
-The format 4 cutter specification adds an optional `destination` field with
-the value `alternate` or `project`. An older cutter drawing loads with the
-destination unset and requires a selection before solving. Legacy
-single-package files use their original calculation path and fingerprints.
-Each cutter and its dependents include both packages' model and data identities
-in their result fingerprints. Units and streams in the alternate region store their own
-provenance. The desktop displays a material stream's package in **Diagnostics
-and provenance**. The existing cutter drawing uses the traced `s6-516-reducer`
-asset with separately defined material ports. [Asset attribution and license](design-reference/iso-10628/README.md#attribution-and-license)
+Format 7 stores explicit library entries by stable project-local IDs. A
+cutter's destination can reference one of these IDs. Formats 4–6 continue to
+read `project` as the default and `alternate` as the implicit matching PR
+variant with the default package's component and interaction inputs. A cutter
+with an unset destination requires a selection before solving.
+
+Each cutter and its dependents include the relevant package fingerprints in
+their result currency checks. Changes to package inputs make affected results
+stale. Renaming a package leaves its ID and fingerprints unchanged. Results in
+library regions store their package ID and model and data provenance. The
+desktop shows this information for material streams in **Diagnostics and
+provenance**. Legacy single-package files retain their calculation path and
+fingerprints.
+
+The existing cutter drawing uses the traced `s6-516-reducer` asset with
+separately defined material ports. [Asset attribution and license](design-reference/iso-10628/README.md#attribution-and-license)
 
 The independent cases cover a single-phase PR-to-PR-BM transition and a
 two-phase PR-BM-to-PR transition. The generator uses Clapeyron TP and PH on

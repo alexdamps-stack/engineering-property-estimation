@@ -82,8 +82,8 @@ impl Editor {
             .get(selection)
             .built
             .as_ref()
+            .cloned()
             .map_err(Clone::clone)?;
-        // Only PR / PR-BM projects can assign a different package with a cutter.
         default.package().a13_trace_components().map_err(|error| {
             format!("{} · {error}", selection.variant.descriptor().display_name)
         })?;
@@ -117,16 +117,23 @@ impl Editor {
             .state
             .as_ref()
             .ok_or("This stream has no thermodynamic state (absent phase).")?;
-        let alternate = result.provenance.is_some();
         let provenance = result.provenance.as_ref().unwrap_or(&results.provenance);
-        // The solver marks alternate-region streams explicitly. The source unit
-        // (including the cutter's own outlet) determines this assignment.
-        let package = if alternate {
+        let package = if let Some(id) = result.package_id {
+            let entry = self
+                .package_library
+                .get(&id)
+                .ok_or("Stream package is missing from the library.")?;
+            self.package_cache
+                .get(&entry.selection)
+                .built
+                .as_ref()
+                .map_err(Clone::clone)?
+        } else if result.provenance.is_some() {
             default
                 .cutter_alternate()
                 .map_err(|error| error.to_string())?
         } else {
-            default
+            &default
         };
         let key = SourceKey {
             stream: id,

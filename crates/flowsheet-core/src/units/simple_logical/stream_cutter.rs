@@ -1,19 +1,43 @@
 //! An adiabatic, isobaric boundary between PR and PR-BM regions.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use property_packages::FlowsheetPackage;
-use thermo_models::CubicVariant::{PengRobinson, PengRobinsonBostonMathias};
+use thermo_models::CubicVariant::{self, PengRobinson, PengRobinsonBostonMathias};
 use thermo_types::{CalculationError, Phase};
 
 use super::{CalcContext, SimpleLogicalSpec, UnitOutput};
 use crate::{Flowsheet, MaterialStream, SolveError, UnitId, UnitSpec, engine::empty};
+
+/// Stable identifier within a flowsheet's package library.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
+pub struct PackageId(pub u64);
+
+impl PackageId {
+    pub const DEFAULT: Self = Self(0);
+    /// Reserved for the implicit matching PR variant in older projects.
+    pub const LEGACY_ALTERNATE: Self = Self(1);
+}
 
 /// The package applied at the outlet and inherited by downstream units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CutterDestination {
     Project,
     Alternate,
+    Package(PackageId),
+}
+
+impl CutterDestination {
+    pub fn package_id(self) -> PackageId {
+        match self {
+            Self::Project => PackageId::DEFAULT,
+            Self::Alternate => PackageId::LEGACY_ALTERNATE,
+            Self::Package(id) => id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -21,19 +45,49 @@ pub struct StreamCutterSpec {
     pub destination: Option<CutterDestination>,
 }
 
+pub type PackageLibrary<'a> = BTreeMap<PackageId, &'a dyn FlowsheetPackage>;
+
+// The contract is symmetric and requires identical canonical component order,
+// caloric references, and ordered interactions (including their source).
+const CUTTER_CONTRACTS: &[(CubicVariant, CubicVariant)] =
+    &[(PengRobinson, PengRobinsonBostonMathias)];
+
+fn check_contract(
+    source: &dyn FlowsheetPackage,
+    target: &dyn FlowsheetPackage,
+) -> Result<(), &'static str> {
+    let unsupported = "missing stream cutter compatibility contract (requires PR and PR-BM with canonical database components)";
+    let (a, ar) = source.stream_cutter_basis().ok_or(unsupported)?;
+    let (b, br) = target.stream_cutter_basis().ok_or(unsupported)?;
+    if !CUTTER_CONTRACTS.contains(&(a, b)) && !CUTTER_CONTRACTS.contains(&(b, a)) {
+        return Err(unsupported);
+    }
+    if ar != br {
+        return Err("incompatible caloric references at stream cutter");
+    }
+    if source.component_ids() != target.component_ids() {
+        return Err("stream cutter packages require identical component identities and order");
+    }
+    let interactions = source.stream_cutter_interactions();
+    if interactions.is_none() || interactions != target.stream_cutter_interactions() {
+        return Err("stream cutter packages require identical interaction matrices and sources");
+    }
+    Ok(())
+}
+
 /// Solve-local package assignment. Only material connections carry a package.
 pub(crate) struct PackageRegions<'a> {
     pub(crate) project: &'a dyn FlowsheetPackage,
-    pub(crate) alternate: Option<&'a dyn FlowsheetPackage>,
-    pub(crate) alternate_units: BTreeSet<UnitId>,
+    pub(crate) library: PackageLibrary<'a>,
+    pub(crate) units: BTreeMap<UnitId, PackageId>,
 }
 
 impl<'a> PackageRegions<'a> {
     pub(crate) fn single(project: &'a dyn FlowsheetPackage) -> Self {
         Self {
             project,
-            alternate: None,
-            alternate_units: BTreeSet::new(),
+            library: BTreeMap::new(),
+            units: BTreeMap::new(),
         }
     }
 
@@ -41,12 +95,8 @@ impl<'a> PackageRegions<'a> {
         fs: &Flowsheet,
         order: &[UnitId],
         project: &'a dyn FlowsheetPackage,
-        alternate: &'a dyn FlowsheetPackage,
+        library: &PackageLibrary<'a>,
     ) -> Result<Self, SolveError> {
-        let first_cutter = fs.units().find(|u| u.kind == crate::UnitKind::StreamCutter);
-        let Some(cutter) = first_cutter else {
-            return Ok(Self::single(project));
-        };
         let fail = |id, message: &str| SolveError {
             unit: Some(id),
             message: format!("{}: {message}", fs.unit(id).expect("known unit").name),
@@ -54,38 +104,8 @@ impl<'a> PackageRegions<'a> {
             recycle: None,
             cancelled: false,
         };
-        let unsupported = || {
-            fail(
-                cutter.id,
-                "stream cutters require PR and PR-BM packages with canonical database components",
-            )
-        };
-        let (source_variant, source_reference) =
-            project.stream_cutter_basis().ok_or_else(unsupported)?;
-        let (target_variant, target_reference) =
-            alternate.stream_cutter_basis().ok_or_else(unsupported)?;
-        if !matches!(
-            (source_variant, target_variant),
-            (PengRobinson, PengRobinsonBostonMathias) | (PengRobinsonBostonMathias, PengRobinson)
-        ) || std::sync::Arc::ptr_eq(project.identity(), alternate.identity())
-        {
-            return Err(unsupported());
-        }
-        if source_reference != target_reference {
-            return Err(fail(
-                cutter.id,
-                "incompatible caloric references at stream cutter",
-            ));
-        }
-        if project.component_ids() != alternate.component_ids() {
-            return Err(fail(
-                cutter.id,
-                "stream cutter packages require identical component identities and order",
-            ));
-        }
-
         let mut regions = Self {
-            alternate: Some(alternate),
+            library: library.clone(),
             ..Self::single(project)
         };
         for &id in order {
@@ -93,9 +113,9 @@ impl<'a> PackageRegions<'a> {
             let ports = fs.unit_ports(unit);
             let mut inlets = ports.material_inlets.iter().flatten().map(|&stream| {
                 let source = fs.stream(stream).expect("connected inlet").from.unit;
-                regions.alternate_units.contains(&source)
+                regions.unit_package_id(source)
             });
-            let incoming = inlets.next().unwrap_or(false);
+            let incoming = inlets.next().unwrap_or(PackageId::DEFAULT);
             if inlets.any(|other| other != incoming) {
                 return Err(fail(
                     id,
@@ -104,33 +124,64 @@ impl<'a> PackageRegions<'a> {
             }
             let outgoing = match &unit.spec {
                 UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(spec)) => {
-                    let destination = spec
+                    let outgoing = spec
                         .destination
-                        .ok_or_else(|| fail(id, "choose a destination package"))?;
-                    let outgoing = destination == CutterDestination::Alternate;
+                        .ok_or_else(|| fail(id, "missing destination package"))?
+                        .package_id();
                     if outgoing == incoming {
                         return Err(fail(
                             id,
                             "the destination package is already used by the inlet",
                         ));
                     }
+                    let source = regions.package(incoming).expect("assigned inlet package");
+                    let target = regions.package(outgoing).ok_or_else(|| {
+                        fail(
+                            id,
+                            &format!(
+                                "destination package {} is missing from the library",
+                                outgoing.0
+                            ),
+                        )
+                    })?;
+                    check_contract(source, target).map_err(|reason| {
+                        fail(
+                            id,
+                            &format!(
+                                "{} (package {}) to {} (package {}): {reason}",
+                                source.stream_cutter_model_name(),
+                                incoming.0,
+                                target.stream_cutter_model_name(),
+                                outgoing.0,
+                            ),
+                        )
+                    })?;
                     outgoing
                 }
                 _ => incoming,
             };
-            if outgoing {
-                regions.alternate_units.insert(id);
+            if outgoing != PackageId::DEFAULT {
+                regions.units.insert(id, outgoing);
             }
         }
         Ok(regions)
     }
 
-    pub(crate) fn for_unit(&self, id: UnitId) -> &'a dyn FlowsheetPackage {
-        if self.alternate_units.contains(&id) {
-            self.alternate.expect("alternate region has a package")
+    fn unit_package_id(&self, id: UnitId) -> PackageId {
+        self.units.get(&id).copied().unwrap_or(PackageId::DEFAULT)
+    }
+
+    fn package(&self, id: PackageId) -> Option<&'a dyn FlowsheetPackage> {
+        if id == PackageId::DEFAULT {
+            Some(self.project)
         } else {
-            self.project
+            self.library.get(&id).copied()
         }
+    }
+
+    pub(crate) fn for_unit(&self, id: UnitId) -> &'a dyn FlowsheetPackage {
+        self.package(self.unit_package_id(id))
+            .expect("assigned package")
     }
 }
 

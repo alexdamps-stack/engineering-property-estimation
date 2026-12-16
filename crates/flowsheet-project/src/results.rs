@@ -23,7 +23,9 @@ use property_packages::FlowsheetPackage;
 use serde::{Deserialize, Serialize};
 use thermo_types::{DiagnosticSeverity, Phase, ValidityStatus};
 
-use crate::{Fingerprint, Fingerprints, PreparedPackage, Provenance};
+use crate::{
+    Fingerprint, Fingerprints, PackageId, PreparedPackage, PreparedPackageLibrary, Provenance,
+};
 
 /// Whether a stored result belongs to the current inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +236,9 @@ pub struct StreamResult {
     /// Alternate package provenance, if this stream was produced in its region.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<Provenance>,
+    /// Explicit package library entry used for this result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_id: Option<PackageId>,
     /// Free carrier molar flow, mol/s.
     pub molar_flow_mol_s: f64,
     /// Total mass flow, kg/s.
@@ -384,6 +389,9 @@ pub struct UnitResult {
     /// Alternate package provenance. For a cutter, this is the destination package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<Provenance>,
+    /// Explicit package library entry used for this result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_id: Option<PackageId>,
     /// External duty, W, positive into the unit. It enters the energy
     /// balance and is zero for heat exchangers.
     pub duty_w: f64,
@@ -1642,6 +1650,7 @@ impl ResultSet {
                     *id,
                     UnitResult {
                         provenance: None,
+                        package_id: None,
                         fingerprint: *fingerprints.units.get(id)?,
                         duty_w: u.duty_w,
                         transferred_duty_w: u.transferred_duty_w,
@@ -1844,44 +1853,42 @@ impl ResultSet {
     pub(crate) fn attach_cutter_results(
         &mut self,
         calc: &Calculation,
-        fs: &Flowsheet,
-        project: &PreparedPackage,
-        alternate: &PreparedPackage,
+        packages: &PreparedPackageLibrary<'_>,
     ) {
         let reference_id =
             |p: &PreparedPackage| p.package().stream_cutter_basis().map(|(_, r)| r.identifier);
-        self.provenance.caloric_reference = reference_id(project);
-        let mut provenance = alternate.provenance().clone();
-        provenance.caloric_reference = reference_id(alternate);
-        for (id, unit) in &mut self.units {
-            if calc.unit_uses_alternate_package(*id) {
-                unit.provenance = Some(provenance.clone());
-            }
-        }
-        let is_alternate = |id| {
-            fs.stream(id)
-                .is_some_and(|s| calc.unit_uses_alternate_package(s.from.unit))
+        self.provenance.caloric_reference = reference_id(packages.default);
+        let provenance = |package: &PreparedPackage| {
+            let mut provenance = package.provenance().clone();
+            provenance.caloric_reference = reference_id(package);
+            provenance
         };
-        for (id, stream) in &mut self.streams {
-            if is_alternate(*id) {
-                stream.provenance = Some(provenance.clone());
+        for (id, unit) in &mut self.units {
+            if let Some(package) = calc
+                .unit_package(*id)
+                .filter(|id| *id != PackageId::DEFAULT)
+            {
+                unit.provenance = Some(provenance(packages.for_unit(calc, *id)));
+                unit.package_id = (package != PackageId::LEGACY_ALTERNATE).then_some(package);
             }
         }
-        self.attach_liquid_densities(calc, |id| {
-            if is_alternate(id) {
-                alternate.package()
-            } else {
-                project.package()
+        for (id, stream) in &mut self.streams {
+            if let Some(package) = calc
+                .stream_package(*id)
+                .filter(|id| *id != PackageId::DEFAULT)
+            {
+                stream.provenance = Some(provenance(packages.for_stream(calc, *id)));
+                stream.package_id = (package != PackageId::LEGACY_ALTERNATE).then_some(package);
             }
-        });
+        }
+        self.attach_liquid_densities(calc, |id| packages.for_stream(calc, id).package());
     }
 
     pub(crate) fn attach_conversion_reactor_sizing(
         &mut self,
         calc: &Calculation,
         fs: &Flowsheet,
-        project: &PreparedPackage,
-        alternate: Option<&PreparedPackage>,
+        packages: &PreparedPackageLibrary<'_>,
     ) {
         for unit in fs.units() {
             let UnitSpec::ConversionReactor {
@@ -1897,11 +1904,7 @@ impl ResultSet {
             let stream = fs
                 .stream_at(PortRef::new(unit.id, sizing.reference.port()))
                 .and_then(|stream| calc.streams.get(&stream.id));
-            let package = if calc.unit_uses_alternate_package(unit.id) {
-                alternate.expect("an alternate package was used in the solve")
-            } else {
-                project
-            };
+            let package = packages.for_unit(calc, unit.id);
             result.conversion_reactor_sizing = Some(sizing.estimate(stream, package.package()));
         }
     }
@@ -2406,6 +2409,7 @@ fn stream_result(s: &MaterialStream, fingerprint: Fingerprint) -> StreamResult {
     StreamResult {
         fingerprint,
         provenance: None,
+        package_id: None,
         molar_flow_mol_s: s.molar_flow_mol_s,
         mass_flow_kg_s: s.mass_flow_kg_s(),
         engineering_liquid_volume_flow_m3_s: None,

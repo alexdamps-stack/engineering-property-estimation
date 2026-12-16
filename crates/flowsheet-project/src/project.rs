@@ -20,15 +20,15 @@ use thermo_types::{
 use crate::reactor_records::{LegacyReactorSpec, ReactionLibraryRecord, check_reactor_identifiers};
 use crate::records::{KindRecord, SpecRecord};
 use crate::{
-    Fingerprints, InventoryControlStudy, PackageSelection, PreparedPackage, ProjectError,
-    ResultSet, UtilityCatalog,
+    Fingerprints, InventoryControlStudy, PackageSelection, PreparedPackage, PreparedPackageLibrary,
+    ProjectError, ProjectPackageLibrary, ResultSet, UtilityCatalog,
 };
 
 /// Latest project file format version supported by this program.
 ///
-/// Version 7 adds nested sub-flowsheet windows. Version 6 stores flat windows.
-/// Projects without windows still write version 5 for compatibility. Older
-/// version 5 files can also contain flat windows.
+/// Version 7 adds nested sub-flowsheet windows and explicit property package
+/// libraries. Other projects write version 6 with flat windows and version 5
+/// without windows. Older version 5 files can also contain flat windows.
 ///
 /// Version 5 moves reactor chemistry into a project reaction library. Optional
 /// allocation floors preserve IDs through deletion and reopening.
@@ -109,6 +109,8 @@ pub struct Project {
     pub flowsheet: Flowsheet,
     /// Default property package and component roster for the project.
     pub package: PackageSelection,
+    /// Additional packages indexed by their stable project IDs.
+    pub package_library: ProjectPackageLibrary,
     /// Method used to close material recycles.
     pub recycle_solver: RecycleSolver,
     /// Feed mole fractions in package order.
@@ -294,6 +296,8 @@ struct ProjectFile {
     format_version: u64,
     generator: String,
     package: PackageSelection,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    package_library: ProjectPackageLibrary,
     #[serde(default, skip_serializing_if = "RecycleSolver::is_default")]
     recycle_solver: RecycleSolver,
     #[serde(default, skip_serializing_if = "ReactionLibraryRecord::is_empty")]
@@ -322,6 +326,7 @@ impl Project {
         Self {
             flowsheet: Flowsheet::new(),
             package,
+            package_library: BTreeMap::new(),
             recycle_solver: RecycleSolver::default(),
             feeds: FeedFractions::new(),
             layout: BTreeMap::new(),
@@ -371,24 +376,38 @@ impl Project {
             unit: p.unit.0,
             port: p.port,
         };
+        let format_version = if !self.package_library.is_empty()
+            || self.subflowsheets.iter().any(|w| w.parent.is_some())
+        {
+            FORMAT_VERSION
+        } else if self.subflowsheets.is_empty() {
+            FORMAT_WITHOUT_SUBFLOWSHEETS
+        } else {
+            FORMAT_WITH_FLAT_SUBFLOWSHEETS
+        };
         let results = results.cloned().map(|mut r| {
             r.retain_existing(fs);
             r.provenance.update_identifiers();
+            if format_version < 7 {
+                // Older formats have no explicit ID field. Retain the model
+                // provenance of stale results after the last package is removed.
+                for unit in r.units.values_mut() {
+                    unit.package_id = None;
+                }
+                for stream in r.streams.values_mut() {
+                    stream.package_id = None;
+                }
+            }
             r
         });
         if let Some(what) = results.as_ref().and_then(ResultSet::first_non_finite) {
             return Err(non_finite(&what));
         }
         let file = ProjectFile {
-            format_version: if self.subflowsheets.iter().any(|w| w.parent.is_some()) {
-                FORMAT_VERSION
-            } else if self.subflowsheets.is_empty() {
-                FORMAT_WITHOUT_SUBFLOWSHEETS
-            } else {
-                FORMAT_WITH_FLAT_SUBFLOWSHEETS
-            },
+            format_version,
             generator: concat!("thermo-desktop ", env!("CARGO_PKG_VERSION")).into(),
             package: self.package.clone(),
+            package_library: self.package_library.clone(),
             recycle_solver: self.recycle_solver,
             reaction_library,
             allocation_floors: AllocationFloors::for_flowsheet(fs),
@@ -490,12 +509,15 @@ impl Project {
         if let Some(study) = self.inventory_control {
             study.resume().map_err(invalid_inventory_control)?;
         }
-        let p = &self.package;
-        if p.kij.iter().flatten().any(|v| !v.is_finite()) {
-            return Err(non_finite("package interaction matrix"));
-        }
-        if !p.ph_minimum_temperature_k.is_finite() || !p.ph_maximum_temperature_k.is_finite() {
-            return Err(non_finite("package PH search interval"));
+        for p in std::iter::once(&self.package)
+            .chain(self.package_library.values().map(|entry| &entry.selection))
+        {
+            if p.kij.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(non_finite("package interaction matrix"));
+            }
+            if !p.ph_minimum_temperature_k.is_finite() || !p.ph_maximum_temperature_k.is_finite() {
+                return Err(non_finite("package PH search interval"));
+            }
         }
         reaction_library
             .check_identifiers()
@@ -582,6 +604,12 @@ impl Project {
         // Fails clearly for, e.g., an empty component list or a kij matrix
         // of the wrong size, which the editor would otherwise index.
         file.package.build()?;
+        if version < 7 && !file.package_library.is_empty() {
+            return Err(ProjectError::Invalid(
+                "Package libraries require project format version 7.".into(),
+            ));
+        }
+        crate::package_library::prepare_additional(&file.package_library)?;
         if let Some(problem) = file
             .results
             .as_ref()
@@ -763,6 +791,7 @@ impl Project {
         Ok(Self {
             flowsheet,
             package: file.package,
+            package_library: file.package_library,
             recycle_solver: file.recycle_solver,
             feeds,
             layout,
@@ -808,8 +837,17 @@ impl Project {
 
     /// Current input fingerprints.
     pub fn fingerprints(&self) -> Fingerprints {
-        Fingerprints::compute(&self.flowsheet, &self.feeds, &self.package)
-            .with_recycle_solver(self.recycle_solver)
+        self.fingerprints_prepared(self.package.prepare().ok().as_ref())
+    }
+
+    pub fn fingerprints_prepared(&self, package: Option<&PreparedPackage>) -> Fingerprints {
+        Fingerprints::compute_with_library(
+            &self.flowsheet,
+            &self.feeds,
+            package,
+            &self.package_library,
+        )
+        .with_recycle_solver(self.recycle_solver)
     }
 
     /// Input problems that depend on the selected package.
@@ -861,6 +899,8 @@ pub(crate) fn module_assembly(fs: &Flowsheet, unit: UnitId) -> Option<&ModuleAss
 ///   ports), and the new energy and group records did not exist before.
 /// - 5 → 6: no structural change. Older window records remain readable,
 ///   and the reader assigns missing tags in window order.
+/// - 6 → 7: window parent tags and property package libraries are optional
+///   additions. Older files use flat windows and the legacy package selections.
 pub(crate) fn migrate(
     mut value: serde_json::Value,
     version: u64,
@@ -1106,7 +1146,7 @@ pub(crate) fn solve_with_postprocessing<T>(
     package: &PreparedPackage,
     progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     solved_at_unix_s: u64,
-    postprocess: impl FnOnce(&Calculation, Option<&PreparedPackage>) -> T,
+    postprocess: impl FnOnce(&Calculation, &PreparedPackageLibrary<'_>) -> T,
 ) -> Result<(ResultSet, T), SolveFailure> {
     solve_with_seed_and_postprocessing(
         project,
@@ -1124,7 +1164,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
     seed: Option<&crate::RecycleStudySeed>,
     mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     solved_at_unix_s: u64,
-    postprocess: impl FnOnce(&Calculation, Option<&PreparedPackage>) -> T,
+    postprocess: impl FnOnce(&Calculation, &PreparedPackageLibrary<'_>) -> T,
 ) -> Result<(ResultSet, T), SolveFailure> {
     if package.selection() != &project.package {
         return Err(SolveFailure {
@@ -1165,29 +1205,37 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
         .flowsheet
         .units()
         .find(|u| u.kind == UnitKind::StreamCutter);
-    let alternate = cutter
-        .map(|u| {
-            package.cutter_alternate().map_err(|e| SolveFailure {
-                unit: Some(u.id),
+    let packages =
+        PreparedPackageLibrary::prepare(package, &project.package_library, &project.flowsheet)
+            .map_err(|error| SolveFailure {
+                unit: cutter.map(|u| u.id),
                 field: None,
                 module_target: None,
-                message: format!("{}: {e}", u.name),
+                message: cutter
+                    .map_or_else(|| error.to_string(), |u| format!("{}: {error}", u.name)),
                 recycle: None,
                 cancelled: false,
-            })
-        })
-        .transpose()?;
-    let fingerprints =
-        Fingerprints::compute_prepared(&project.flowsheet, &project.feeds, Some(package))
-            .with_recycle_solver(project.recycle_solver);
+            })?;
+    let package_fingerprints = packages
+        .additional
+        .iter()
+        .map(|(id, package)| (*id, package.fingerprint()))
+        .collect();
+    let fingerprints = Fingerprints::compute_with_package_fingerprints(
+        &project.flowsheet,
+        &project.feeds,
+        Some(package),
+        &package_fingerprints,
+    )
+    .with_recycle_solver(project.recycle_solver);
     let recycle_options = RecycleOptions {
         method: project.recycle_solver.method(),
         ..RecycleOptions::default()
     };
-    let calc = match (alternate, seed) {
-        (Some(alternate), _) => project.flowsheet.solve_with_stream_cutters(
+    let calc = match (cutter, seed) {
+        (Some(_), _) => project.flowsheet.solve_with_package_library(
             package.package(),
-            alternate.package(),
+            &packages.models(),
             &feeds,
             &mut progress,
         ),
@@ -1234,8 +1282,8 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
         package.provenance().clone(),
         solved_at_unix_s,
     );
-    if let Some(alternate) = alternate {
-        results.attach_cutter_results(&calc, &project.flowsheet, package, alternate);
+    if cutter.is_some() {
+        results.attach_cutter_results(&calc, &packages);
     } else {
         results.attach_engineering_liquid_densities(&calc, package.package());
     }
@@ -1254,11 +1302,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
             let stream = project.flowsheet.stream_at(PortRef::new(unit.id, port))?;
             calc.streams.get(&stream.id)
         };
-        let outlet_package = if calc.unit_uses_alternate_package(unit.id) {
-            alternate.unwrap_or(package)
-        } else {
-            package
-        };
+        let outlet_package = packages.for_unit(&calc, unit.id);
         result.separator_sizing =
             Some(basis.evaluate(outlet(1), outlet(2), outlet_package.package()));
     }
@@ -1285,11 +1329,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
                     cancelled: true,
                 });
             }
-            let unit_package = if calc.unit_uses_alternate_package(unit.id) {
-                alternate.expect("solved alternate package region")
-            } else {
-                package
-            };
+            let unit_package = packages.for_unit(&calc, unit.id);
             if let Some(result) = results.units.get_mut(&unit.id) {
                 result.heat_exchanger_sizing = Some(size_heat_exchanger(
                     &project.flowsheet,
@@ -1301,8 +1341,8 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
             }
         }
     }
-    crate::control_valve::attach_results(&mut results, project, &calc, package, alternate);
-    results.attach_conversion_reactor_sizing(&calc, &project.flowsheet, package, alternate);
+    crate::control_valve::attach_results(&mut results, project, &calc, &packages);
+    results.attach_conversion_reactor_sizing(&calc, &project.flowsheet, &packages);
     for unit in project.flowsheet.units() {
         let UnitSpec::YieldReactor {
             sizing: Some(sizing),
@@ -1318,11 +1358,9 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
             let stream = project.flowsheet.stream_at(PortRef::new(unit.id, port))?;
             calc.streams.get(&stream.id)
         };
-        let effective_package = alternate
-            .filter(|_| calc.unit_uses_alternate_package(unit.id))
-            .unwrap_or(package);
+        let effective_package = packages.for_unit(&calc, unit.id);
         result.yield_reactor_sizing =
             Some(sizing.evaluate(stream(0), stream(1), effective_package.package()));
     }
-    Ok((results, postprocess(&calc, alternate)))
+    Ok((results, postprocess(&calc, &packages)))
 }

@@ -155,6 +155,10 @@ impl FlowsheetPackage for CountingPackage {
         self.inner.stream_cutter_basis()
     }
 
+    fn stream_cutter_interactions(&self) -> Option<(&[Vec<f64>], &str)> {
+        self.inner.stream_cutter_interactions()
+    }
+
     fn transport(&self, phase: &EquilibriumPhase) -> Result<TransportProperties, CalculationError> {
         self.transport_calls.fetch_add(1, Ordering::Relaxed);
         self.inner.transport(phase)
@@ -414,7 +418,9 @@ fn deferred_transport_uses_the_package_on_each_side_of_a_cutter() {
     for (id, stream) in &report.streams {
         let Some(state) = &stream.state else { continue };
         let source = fs.stream(*id).unwrap().from.unit;
-        count[usize::from(report.unit_uses_alternate_package(source))] += state.phases.len();
+        count[usize::from(
+            report.unit_package(source) == Some(flowsheet_core::PackageId::LEGACY_ALTERNATE),
+        )] += state.phases.len();
         assert!(state.phases.iter().all(|p| p.state.transport.is_some()));
     }
     assert!(count[0] > 1 && count[1] == 1);

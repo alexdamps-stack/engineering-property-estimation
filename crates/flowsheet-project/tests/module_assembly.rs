@@ -221,6 +221,7 @@ fn copying_an_assembled_unit_copies_its_internal_positions() {
     let mut inputs = EditInputs {
         flowsheet: project.flowsheet,
         package: Some(project.package),
+        package_library: Default::default(),
         recycle_solver: project.recycle_solver,
         feeds: project.feeds,
         layout: [(heater.unit, [10.0, 20.0])].into(),

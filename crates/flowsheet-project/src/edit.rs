@@ -16,6 +16,7 @@ use crate::{
 pub struct EditInputs {
     pub flowsheet: Flowsheet,
     pub package: Option<PackageSelection>,
+    pub package_library: crate::ProjectPackageLibrary,
     pub recycle_solver: RecycleSolver,
     pub feeds: FeedFractions,
     pub layout: BTreeMap<UnitId, [f32; 2]>,
@@ -168,6 +169,7 @@ mod tests {
         let mut inputs = EditInputs {
             flowsheet: Flowsheet::new(),
             package: None,
+            package_library: BTreeMap::new(),
             recycle_solver: RecycleSolver::default(),
             feeds: BTreeMap::new(),
             layout: BTreeMap::new(),

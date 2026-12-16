@@ -16,6 +16,7 @@ use crate::{
     SeparatorThermal, SpecIssue, SpecProblem, Stream, StreamId, ThermalSpec, Unit, UnitId,
     UnitKind, UnitSpec,
 };
+use crate::{PackageId, PackageLibrary};
 use property_packages::{EquilibriumState, FlowsheetPackage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -230,8 +231,8 @@ pub struct Calculation {
     saved_topology: Flowsheet,
     feeds: FeedCompositions,
     package_identity: std::sync::Arc<()>,
-    alternate_package_identity: Option<std::sync::Arc<()>>,
-    alternate_units: BTreeSet<UnitId>,
+    library_identities: BTreeMap<PackageId, std::sync::Arc<()>>,
+    unit_packages: BTreeMap<UnitId, PackageId>,
     linked_units: BTreeMap<UnitId, Unit>,
     pub order: Vec<UnitId>,
     pub streams: BTreeMap<StreamId, MaterialStream>,
@@ -259,15 +260,30 @@ impl Calculation {
 
     /// The package used for this unit's calculation and material outlets.
     /// At a cutter, this identifies the destination package.
-    pub fn unit_uses_alternate_package(&self, id: UnitId) -> bool {
-        self.alternate_units.contains(&id)
+    pub fn unit_package(&self, id: UnitId) -> Option<PackageId> {
+        self.units
+            .contains_key(&id)
+            .then(|| self.assigned_package(id))
+    }
+
+    /// The package carried by a solved material stream.
+    pub fn stream_package(&self, id: StreamId) -> Option<PackageId> {
+        self.streams.get(&id)?;
+        Some(self.assigned_package(self.saved_topology.stream(id)?.from.unit))
+    }
+
+    fn assigned_package(&self, id: UnitId) -> PackageId {
+        self.unit_packages
+            .get(&id)
+            .copied()
+            .unwrap_or(PackageId::DEFAULT)
     }
 
     pub(crate) fn matches_unit_package(&self, id: UnitId, package: &dyn FlowsheetPackage) -> bool {
-        let identity = if self.unit_uses_alternate_package(id) {
-            self.alternate_package_identity.as_ref()
-        } else {
-            Some(&self.package_identity)
+        let identity = match self.unit_package(id) {
+            Some(PackageId::DEFAULT) => Some(&self.package_identity),
+            Some(id) => self.library_identities.get(&id),
+            None => None,
         };
         identity.is_some_and(|identity| std::sync::Arc::ptr_eq(identity, package.identity()))
     }
@@ -297,25 +313,25 @@ impl Calculation {
         feeds: &FeedCompositions,
         package: &dyn FlowsheetPackage,
     ) -> bool {
-        self.is_current_with_packages(flowsheet, feeds, package, None)
+        self.is_current_with_packages(flowsheet, feeds, package, &PackageLibrary::new())
     }
 
-    /// Currency check including the alternate package for a cutter solve.
+    /// Currency check including the additional packages used by this solve.
     pub fn is_current_with_packages(
         &self,
         flowsheet: &Flowsheet,
         feeds: &FeedCompositions,
         package: &dyn FlowsheetPackage,
-        alternate: Option<&dyn FlowsheetPackage>,
+        library: &PackageLibrary<'_>,
     ) -> bool {
         self.saved_topology.same_calculation_inputs(flowsheet)
             && self.feeds == *feeds
             && std::sync::Arc::ptr_eq(&self.package_identity, package.identity())
-            && match (&self.alternate_package_identity, alternate) {
-                (None, None) => true,
-                (Some(id), Some(alternate)) => std::sync::Arc::ptr_eq(id, alternate.identity()),
-                _ => false,
-            }
+            && self.library_identities.iter().all(|(id, identity)| {
+                library
+                    .get(id)
+                    .is_some_and(|package| std::sync::Arc::ptr_eq(identity, package.identity()))
+            })
     }
 }
 
@@ -515,15 +531,18 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        self.solve_outer(package, None, progress, |trial, progress| {
-            trial.solve_acyclic(self, package, feeds, progress)
-        })
+        self.solve_outer(
+            package,
+            &PackageLibrary::new(),
+            progress,
+            |trial, progress| trial.solve_acyclic(self, package, feeds, progress),
+        )
     }
 
     pub(crate) fn solve_outer(
         &self,
         project: &dyn FlowsheetPackage,
-        alternate: Option<&dyn FlowsheetPackage>,
+        library: &PackageLibrary<'_>,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
         mut solve: impl FnMut(
             &Flowsheet,
@@ -532,9 +551,6 @@ impl Flowsheet {
     ) -> Result<Calculation, SolveError> {
         let (report, performance) =
             crate::performance::measure_solve(|| -> Result<_, SolveError> {
-                if alternate.is_some() {
-                    self.check_cutter_cycle()?;
-                }
                 let mut progress =
                     |step| thermo_types::performance::without_work(|| progress(step));
                 let mut report = if let Some(unit) = self.outer_units().next() {
@@ -556,11 +572,10 @@ impl Flowsheet {
                         continue;
                     };
                     let source = self.stream(id).expect("reported material stream").from.unit;
-                    let package = if report.alternate_units.contains(&source) {
-                        alternate.expect("alternate region has a package")
-                    } else {
-                        project
-                    };
+                    let package = report
+                        .unit_packages
+                        .get(&source)
+                        .map_or(project, |id| library[id]);
                     property_packages::annotate_transport(package, state);
                 }
                 Ok(report)
@@ -597,9 +612,26 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        self.solve_outer(project, Some(alternate), progress, |trial, progress| {
+        self.solve_with_package_library(
+            project,
+            &BTreeMap::from([(PackageId::LEGACY_ALTERNATE, alternate)]),
+            feeds,
+            progress,
+        )
+    }
+
+    /// Solves an acyclic network with explicit package assignments at stream cutters.
+    pub fn solve_with_package_library(
+        &self,
+        project: &dyn FlowsheetPackage,
+        library: &PackageLibrary<'_>,
+        feeds: &FeedCompositions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        self.check_cutter_cycle()?;
+        self.solve_outer(project, library, progress, |trial, progress| {
             let order = trial.calculation_order()?;
-            let regions = PackageRegions::assign(trial, &order, project, alternate)?;
+            let regions = PackageRegions::assign(trial, &order, project, library)?;
             trial.solve_order(self, &regions, feeds, order, progress)
         })
     }
@@ -624,11 +656,11 @@ impl Flowsheet {
     pub fn check_stream_cutter_configuration(
         &self,
         project: &dyn FlowsheetPackage,
-        alternate: &dyn FlowsheetPackage,
+        library: &PackageLibrary<'_>,
     ) -> Result<(), SolveError> {
         self.check_cutter_cycle()?;
         let order = self.calculation_order()?;
-        PackageRegions::assign(self, &order, project, alternate)?;
+        PackageRegions::assign(self, &order, project, library)?;
         Ok(())
     }
 
@@ -672,10 +704,10 @@ impl Flowsheet {
         };
         // Complete preflight before invoking any property calculation.
         for u in self.units() {
-            if u.kind == UnitKind::StreamCutter && regions.alternate.is_none() {
+            if u.kind == UnitKind::StreamCutter && regions.library.is_empty() {
                 return Err(fail(
                     u.id,
-                    "stream cutters require an acyclic solve with both property packages".into(),
+                    "stream cutters require an acyclic solve with a package library".into(),
                 ));
             }
             let package = regions.for_unit(u.id);
@@ -742,8 +774,12 @@ impl Flowsheet {
             saved_topology: saved.clone(),
             feeds: feeds.clone(),
             package_identity: regions.project.identity().clone(),
-            alternate_package_identity: regions.alternate.map(|p| p.identity().clone()),
-            alternate_units: regions.alternate_units.clone(),
+            library_identities: regions
+                .units
+                .values()
+                .map(|id| (*id, regions.library[id].identity().clone()))
+                .collect(),
+            unit_packages: regions.units.clone(),
             linked_units: BTreeMap::new(),
             order: Vec::with_capacity(order.len()),
             streams: BTreeMap::new(),

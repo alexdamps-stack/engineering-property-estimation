@@ -18,8 +18,9 @@ use flowsheet_project::study_run::RunCapture;
 use flowsheet_project::{
     ControlValveSizingBasis, CubicVariantChoice, Currency, EditInputs, EnergyStreamResult,
     FeedFractions, Fingerprint, Fingerprints, InputIssue, InventoryControlStudy, PackageSelection,
-    Project, ProjectClipboard, ResultSet, SpreadsheetCsvDialect, StreamResult, UnitResult,
-    UtilityCatalog, export_spreadsheet_csv_with_dialect, write_atomically,
+    Project, ProjectClipboard, ProjectPackageLibrary, ResultSet, SpreadsheetCsvDialect,
+    StreamResult, UnitResult, UtilityCatalog, export_spreadsheet_csv_with_dialect,
+    write_atomically,
 };
 
 use crate::inventory_control::InventoryControlSession;
@@ -192,6 +193,7 @@ pub(crate) enum SolveActivity {
 struct ModifiedCache {
     revision: u64,
     package: Option<PackageSelection>,
+    package_library: ProjectPackageLibrary,
     recycle_solver: RecycleSolver,
     feeds: FeedFractions,
     layout: HashMap<UnitId, Pos2>,
@@ -211,6 +213,7 @@ impl ModifiedCache {
         self.revision == ed.fs.revision()
             && self.units == ed.units
             && self.package == ed.package
+            && self.package_library == ed.package_library
             && self.recycle_solver == ed.recycle_solver
             && self.feeds == ed.feeds
             && self.layout == ed.layout
@@ -227,6 +230,7 @@ impl ModifiedCache {
 struct FingerprintCache {
     revision: u64,
     package: Option<PackageSelection>,
+    package_library: ProjectPackageLibrary,
     recycle_solver: RecycleSolver,
     feeds: FeedFractions,
     fingerprints: Fingerprints,
@@ -249,6 +253,7 @@ pub struct Editor {
     pub fs: Flowsheet,
     /// Property package of the project; `None` until a project is created.
     pub package: Option<PackageSelection>,
+    pub(crate) package_library: ProjectPackageLibrary,
     /// Project method used to close material recycles.
     pub recycle_solver: RecycleSolver,
     /// Feed mole fractions in package component order.
@@ -323,6 +328,7 @@ impl Default for Editor {
             project_generation: 0,
             fs: Flowsheet::new(),
             package: None,
+            package_library: ProjectPackageLibrary::new(),
             recycle_solver: RecycleSolver::default(),
             feeds: FeedFractions::new(),
             results: None,
@@ -870,6 +876,7 @@ impl Editor {
         self.subflowsheets = project.subflowsheets;
         self.module_layout = project.module_layout;
         self.package = Some(project.package);
+        self.package_library = project.package_library;
         self.recycle_solver = project.recycle_solver;
         self.feeds = project.feeds;
         self.results = project.results;
@@ -892,6 +899,7 @@ impl Editor {
         Some(Project {
             flowsheet: self.fs.clone(),
             package: self.package.clone()?,
+            package_library: self.package_library.clone(),
             recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             layout: self
@@ -1143,6 +1151,7 @@ impl Editor {
         *self.modified_cache.borrow_mut() = Some(ModifiedCache {
             revision: self.fs.revision(),
             package: self.package.clone(),
+            package_library: self.package_library.clone(),
             recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             layout: self.layout.clone(),
@@ -1181,6 +1190,7 @@ impl Editor {
         if let Some(c) = &self.fingerprint_cache
             && c.revision == self.fs.revision()
             && c.package == self.package
+            && c.package_library == self.package_library
             && c.recycle_solver == self.recycle_solver
             && c.feeds == self.feeds
         {
@@ -1190,11 +1200,17 @@ impl Editor {
             Some(p) => self.package_cache.get(p).built.as_ref().ok(),
             None => None,
         };
-        let fingerprints = Fingerprints::compute_prepared(&self.fs, &self.feeds, package)
-            .with_recycle_solver(self.recycle_solver);
+        let fingerprints = Fingerprints::compute_with_library(
+            &self.fs,
+            &self.feeds,
+            package,
+            &self.package_library,
+        )
+        .with_recycle_solver(self.recycle_solver);
         self.fingerprint_cache = Some(FingerprintCache {
             revision: self.fs.revision(),
             package: self.package.clone(),
+            package_library: self.package_library.clone(),
             recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             fingerprints: fingerprints.clone(),
