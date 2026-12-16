@@ -62,7 +62,9 @@ fn absorber(
     };
     let total_gas: f64 = gas.iter().sum();
     let mut rising_gas = gas;
-    for _ in 0..80 {
+    // The Wagner common-offset trial closes Mongstad on iteration 83.
+    // Allow slower solvent variants to reach the same gas-transfer tolerance.
+    for _ in 0..160 {
         let top = model.tp_stage(mix(lean, rising_gas), temperatures[0], pressure)?;
         let bottom = model.tp_stage(mix(top.liquid_moles, gas), temperatures[1], pressure)?;
         let residual = rising_gas

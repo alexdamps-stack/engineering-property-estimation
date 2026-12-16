@@ -57,6 +57,13 @@ pub struct ReactivePoint {
     pub verification: ReactiveVerification,
 }
 
+/// Incipient ideal vapor at the specified apparent liquid composition.
+pub struct ReactiveBubblePoint {
+    pub pressure_pa: f64,
+    /// Molecular partial pressures in project component order.
+    pub partial_pressures_pa: Vec<f64>,
+}
+
 pub struct ReactiveVerification {
     pub mass_action: Option<f64>,
     /// Largest apparent component material balance residual, mol per mol of feed.
@@ -124,7 +131,7 @@ impl ReactiveAnalysis {
                     Backend::Mea([water, amine, carbon], Box::new(MeaCaptureScreen::new()?)),
                     ModelMetadata {
                         identifier: "reduced-mea-capture-screen".into(),
-                        implementation_version: "1".into(),
+                        implementation_version: "2".into(),
                         formulation: "Six-species Chen–Song eNRTL with water-only PDH and ideal vapor".into(),
                     },
                     vec![
@@ -145,6 +152,33 @@ impl ReactiveAnalysis {
             backend,
             model,
             data,
+        })
+    }
+
+    /// Standalone bubble calculation at fixed temperature and liquid loading.
+    /// Input fractions and output partial pressures both follow project order.
+    pub fn bubble_pressure(
+        &self,
+        liquid_fractions: &[f64],
+        temperature_k: f64,
+    ) -> Result<ReactiveBubblePoint, CalculationError> {
+        let Backend::Mea(indices, screen) = &self.backend else {
+            return Err(CalculationError::UnsupportedCapability(
+                "Reactive bubble pressure for this model".into(),
+            ));
+        };
+        validate_fractions(liquid_fractions, indices.len())?;
+        let bubble = screen.bubble_pressure(
+            indices.map(|i| liquid_fractions[i]),
+            Temperature::new(temperature_k)?,
+        )?;
+        let mut partial_pressures_pa = vec![0.0; indices.len()];
+        for (&index, partial) in indices.iter().zip(bubble.partial_pressures_pa) {
+            partial_pressures_pa[index] = partial;
+        }
+        Ok(ReactiveBubblePoint {
+            pressure_pa: bubble.pressure.value(),
+            partial_pressures_pa,
         })
     }
 

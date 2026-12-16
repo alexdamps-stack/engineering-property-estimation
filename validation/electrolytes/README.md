@@ -6,6 +6,36 @@ equilibrium problem. `observed_nacl` assesses agreement with experimental
 series. The checked-in inputs fix the sources, recipes and budgets before
 comparison. This evidence covers a single aqueous phase at 298.15 K.
 
+## Standalone reactive MEA screen
+
+The [bubble pressure comparison](../../docs/mixed-enrtl-status.md#measured-pressure-holdout)
+uses all 19 preselected Moioli rows. Seven pass the experimental budget,
+four fall below it and eight are outside the total pressure range.
+The Rust tests separately check numerical agreement with the Python
+calculation, material and energy balances, and phase appearance.
+
+```sh
+python3 validation/electrolytes/check-reduced-mea-capture.py
+python3 validation/electrolytes/audit-mea-heat-species.py
+cargo test --locked -p thermo-solvers --test mea_capture_screen -p property-packages --test reactive_analysis
+```
+
+Use Python 3.10 or later. The [Wagner pressure study](mea-wagner.md)
+and [heat and species comparisons](mea-heat-species.md) give the
+external data sources, input checks and commands for the full replay.
+The fitted reaction constants are confined to the offline comparisons.
+
+For a longer numerical check, reconstruct feeds by adding zero to 15 mol
+of equilibrium vapor to the liquid obtained from one kg of unloaded
+solvent. The sweep covers 15, 30 and 40 wt% MEA at four temperatures
+from 323.15 to 393.15 K. It checks all 561 cases with a supported bubble
+point and at most one mole of total CO₂ per mole of MEA. This tests
+solver consistency independently of the experimental comparisons.
+
+```sh
+cargo test --release --locked -p thermo-solvers --test mea_capture_screen carrier_free_split_sweep -- --ignored
+```
+
 ## Reactive CO₂–water TP reference
 
 The standalone Decimal generator solves charge and apparent-inventory

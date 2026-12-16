@@ -2,8 +2,8 @@
 """Screen a six-species reduction of the documented DWSIM Plus eNRTL model.
 
 Run from the repository root. This independent calculation uses the manual's
-equations with numerical composition derivatives. It compares CO2 fugacity
-with reported partial pressure using the ideal-gas approximation.
+equations with numerical composition derivatives. It checks both the original
+uncorrected CO2 fugacity proxy and pressure-corrected ideal vapor bubble points.
 """
 
 import json
@@ -124,11 +124,12 @@ def speciate_ideal(feed, ln_k):
             bound, carbamate, bicarbonate]
 
 
-def co2_fugacity(t, loading, mea_weight):
+def liquid_state(t, loading, mea_weight, ln_k_shift=(0.0, 0.0)):
+    """True mole fractions and molecular activities in water, MEA, CO2 order first."""
     amine = mea_weight / 0.061083
     feed = [(1 - mea_weight) / M_WATER, amine, amine * loading]
     feed = [n / sum(feed) for n in feed]
-    ln_k = thermochemistry(t)
+    ln_k = [term + shift for term, shift in zip(thermochemistry(t), ln_k_shift, strict=True)]
     effective = ln_k[:]
     for _ in range(100):
         amounts = speciate_ideal(feed, effective)
@@ -136,32 +137,83 @@ def co2_fugacity(t, loading, mea_weight):
         revised = [ln_k[0] - meah - carbamate + 2 * amine + co2,
                    ln_k[1] - meah - bicarbonate + water + amine + co2]
         if max(abs(x - y) for x, y in zip(revised, effective)) < 1e-6:
-            henry = math.exp(-6.8346 + 1.2817e4 / t - 3.7668e6 / t**2 + 2.997e8 / t**3) * 1e6
-            return henry * amounts[2] / sum(amounts) * math.exp(co2)
+            fractions = [n / sum(amounts) for n in amounts]
+            activities = [x * math.exp(ln_gamma)
+                          for x, ln_gamma in zip(fractions, (water, amine, co2))]
+            return fractions, activities
         effective = [0.5 * (x + y) for x, y in zip(effective, revised)]
     raise ArithmeticError("activity iteration")
 
 
+def volatility(t, water_pv):
+    henry = math.exp(-6.8346 + 1.2817e4 / t - 3.7668e6 / t**2 + 2.997e8 / t**3) * 1e6
+    tc = water_pv["reducing_temperature_K"]
+    series = sum(n * (1 - t / tc)**e for n, e in zip(water_pv["n"], water_pv["t"]))
+    psat = water_pv["reducing_value"] * math.exp(tc / t * series)
+    mea_sat = 133.322 * 10**(7.44237 - 1560.9667 / (t - 273.15 + 171.2))
+    return psat, mea_sat, henry
+
+
+def pressures(t, loading, mea_weight, water_pv, ln_k_shift=(0.0, 0.0)):
+    _, (water, amine, co2) = liquid_state(t, loading, mea_weight, ln_k_shift)
+    psat, mea_sat, henry = volatility(t, water_pv)
+    proxy = henry * co2
+    solvent = water * psat + amine * mea_sat
+
+    def corrected(p):
+        return proxy * math.exp(34e-6 * (p - psat) / (8.31446261815324 * t))
+
+    def residual(p):
+        return p - solvent - corrected(p)
+
+    low, high = 7000, 210000
+    if residual(low) > 0 or residual(high) < 0:
+        return proxy, None
+    p = bisect(low, high, residual)
+    return proxy, (p, corrected(p))
+
+
+def water_vapor_pressure_data():
+    data = json.loads(Path("data/source-extracts/liquid-nrtl.provisional.json").read_bytes())
+    return next(x["vapor_pressure"] for x in data["pure_liquid"] if x["id"] == "water")
+
+
+def moioli_fixture():
+    return json.loads(Path("validation/fixtures/aqueous-mea-moioli-v1.json").read_bytes())
+
+
 def main():
+    water_pv = water_vapor_pressure_data()
     print("DWSIM Plus public comparison at 313.15 K and 30 wt% unloaded MEA")
     for loading, expected in [(0.2, 7.91), (0.4, 169.0), (0.5, 3330.0)]:
-        predicted = co2_fugacity(313.15, loading, 0.3)
+        predicted, _ = pressures(313.15, loading, 0.3, water_pv)
         print(f"loading {loading:.2f}  model {predicted:.4f} Pa  DWSIM {expected:g} Pa")
     print("Moioli held-out comparison")
-    fixture = json.loads(Path("validation/fixtures/aqueous-mea-moioli-v1.json").read_text())
+    fixture = moioli_fixture()
     within_budget = 0
     compared = 0
+    bubbles = passed = 0
+    atol, rtol = fixture["tolerances"]["co2_partial_pressure_pa"]
+    wt = fixture["basis"]["unloaded_mea_mass_fraction"]
     for series in fixture["series"]:
         table = series["source_table"]
         row_min, row_max = fixture["comparison"]["source_rows"][str(table)]
         for row, loading, _, measured in series["rows"]:
             if row_min <= row <= row_max:
-                predicted = co2_fugacity(series["temperature_k"], loading, 0.3)
-                error = (predicted - measured) / (2000 + 0.30 * measured)
+                predicted, bubble = pressures(series["temperature_k"], loading, wt, water_pv)
+                allowance = atol + rtol * measured
+                error = (predicted - measured) / allowance
                 within_budget += abs(error) <= 1
                 compared += 1
-                print(f"table {table} row {row:2d}  {predicted:8.1f} Pa  observed {measured:6d} Pa  budget {error:+.3f}")
-    print(f"{within_budget}/{compared} within the predeclared engineering budget")
+                result = "bubble outside pressure range"
+                if bubble is not None:
+                    total, partial = bubble
+                    bubbles += 1
+                    passed += abs(partial - measured) <= allowance
+                    result = f"total {total:.5f} Pa  pCO2 {partial:.5f} Pa  budget {(partial-measured)/allowance:+.3f}"
+                print(f"table {table} row {row:2d}  proxy {predicted:8.1f} Pa  observed {measured:6d} Pa  {result}")
+    print(f"Proxy: {within_budget}/{compared} within the predeclared engineering budget")
+    print(f"Bubble: {passed}/{bubbles} within budget, {compared-bubbles}/{compared} outside pressure range")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ mod amine;
 mod mea_capture;
 mod reduced_mea;
 use amine::AmineNetwork;
-pub use mea_capture::{MeaCaptureScreen, MeaCaptureStage};
+pub use mea_capture::{MeaCaptureBubble, MeaCaptureScreen, MeaCaptureStage};
 pub use reduced_mea::{
     MeaEquilibriumConstants, MeaLiquidPhase, MeaLiquidStandards, MeaReducedLiquid,
     MeaVolatilityStandard, REDUCED_MEA_SPECIES_IDS, ReducedMeaEnrtl,
