@@ -326,8 +326,8 @@ fn show_canvas(
     }
 
     let fps = ed.fingerprints();
-    let issues = ed.input_issues();
-    let statuses: HashMap<UnitId, ItemStatus> = ed.unit_statuses(&fps, &issues).collect();
+    let checks = ed.unit_checks(ed.package.as_ref());
+    let statuses: HashMap<UnitId, ItemStatus> = ed.unit_statuses(&fps, &checks).collect();
 
     let z = ed.viewport.zoom;
     let scale = z.clamp(0.6, 1.6);
@@ -642,7 +642,7 @@ fn show_canvas(
         } else if let Some(unit) = unit {
             response.clone().on_hover_ui_at_pointer(|ui| {
                 ui.strong(&unit.name);
-                if let Some(reason) = ed.unit_package_warning(unit) {
+                if let Some(reason) = checks.warnings.get(&unit.id) {
                     let (glyph, label, color) = status_style(ItemStatus::Warning, &theme);
                     ui.colored_label(color, format!("{glyph} {label}"));
                     ui.label(reason);
@@ -1016,7 +1016,15 @@ fn show_canvas(
     if let Some(minimap) = minimap {
         minimap.draw(ui, ed, canvas, &routes, &theme);
     }
-    describe_canvas(ui, &response, ed, &fps, &theme, dialog_open, overlay);
+    describe_canvas(
+        ui,
+        &response,
+        ed,
+        (&fps, &checks),
+        &theme,
+        dialog_open,
+        overlay,
+    );
     (response, menu, connection_error)
 }
 
@@ -1698,7 +1706,7 @@ fn describe_canvas(
     ui: &Ui,
     response: &Response,
     ed: &Editor,
-    fps: &Fingerprints,
+    (fps, checks): (&Fingerprints, &crate::unit_availability::UnitChecks),
     theme: &Theme,
     dialog_open: bool,
     overlay: Option<&OverlayData>,
@@ -1756,7 +1764,7 @@ fn describe_canvas(
                 match ed.selection {
                     Some(Selection::Unit(id)) => ed.fs.unit(id).map(|unit| {
                         let mut label = format!("{} ({})", unit.name, unit.kind.label());
-                        if let Some(reason) = ed.unit_package_warning(unit) {
+                        if let Some(reason) = checks.warnings.get(&unit.id) {
                             label.push_str(&format!(". Warning. {reason}"));
                         }
                         label

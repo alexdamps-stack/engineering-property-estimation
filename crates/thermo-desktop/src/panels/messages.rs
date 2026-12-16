@@ -477,8 +477,9 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             text: blocker.reason(),
         });
     }
+    let checks = ed.unit_checks(ed.package.as_ref());
     for unit in ed.fs.units() {
-        if let Some(reason) = ed.unit_package_warning(unit) {
+        if let Some(reason) = checks.warnings.get(&unit.id) {
             out.push(Message {
                 unit: Some(unit.id),
                 target: None,
@@ -595,7 +596,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             });
         }
     }
-    for i in ed.input_issues() {
+    for i in checks.issues {
         out.push(Message {
             unit: Some(i.unit),
             target: (i.target == InputTarget::FeedComposition)

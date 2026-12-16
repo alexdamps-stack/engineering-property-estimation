@@ -73,20 +73,6 @@ impl Editor {
     }
 
     fn stream_phase_source(&mut self, id: StreamId, fps: &Fingerprints) -> Result<Source, String> {
-        let selection = self
-            .package
-            .as_ref()
-            .ok_or("Choose a property package first.")?;
-        let default = self
-            .package_cache
-            .get(selection)
-            .built
-            .as_ref()
-            .cloned()
-            .map_err(Clone::clone)?;
-        default.package().a13_trace_components().map_err(|error| {
-            format!("{} · {error}", selection.variant.descriptor().display_name)
-        })?;
         if self
             .failure
             .as_ref()
@@ -118,22 +104,29 @@ impl Editor {
             .as_ref()
             .ok_or("This stream has no thermodynamic state (absent phase).")?;
         let provenance = result.provenance.as_ref().unwrap_or(&results.provenance);
-        let package = if let Some(id) = result.package_id {
-            let entry = self
+        let selection = if let Some(id) = result.package_id {
+            &self
                 .package_library
                 .get(&id)
-                .ok_or("Stream package is missing from the library.")?;
-            self.package_cache
-                .get(&entry.selection)
-                .built
+                .ok_or("Stream package is missing from the library.")?
+                .selection
+        } else {
+            self.package
                 .as_ref()
-                .map_err(Clone::clone)?
-        } else if result.provenance.is_some() {
-            default
+                .ok_or("Choose a property package first.")?
+        };
+        let package = self
+            .package_cache
+            .get(selection)
+            .built
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let package = if result.package_id.is_none() && result.provenance.is_some() {
+            package
                 .cutter_alternate()
                 .map_err(|error| error.to_string())?
         } else {
-            &default
+            package
         };
         let key = SourceKey {
             stream: id,

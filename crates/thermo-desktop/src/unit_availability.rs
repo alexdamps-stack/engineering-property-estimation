@@ -6,8 +6,10 @@ use flowsheet_core::units::{
     simple_logical::SimpleLogicalSpec,
 };
 use flowsheet_core::{BatchThermal, ExchangerSpec, PlugFlowThermal, SeparatorThermal, ThermalSpec};
-use flowsheet_core::{Unit, UnitKind, UnitSpec};
+use flowsheet_core::{PackageId, UnitId, UnitKind, UnitSpec};
+use flowsheet_project::{InputIssue, PackageSelection, SubflowsheetTree, input_issues_for};
 use property_packages::{PackageCapabilities, PackageDescriptor};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::editor::Editor;
 
@@ -16,6 +18,7 @@ pub(crate) enum Requirement {
     Tp,
     Ph,
     Ps,
+    Saturation,
     Vlle,
     Liquid,
     Transport,
@@ -26,6 +29,7 @@ impl Requirement {
         let operation = match self {
             Self::Tp => "temperature–pressure (TP) flashes",
             Self::Ph => "pressure–enthalpy (PH) flashes",
+            Self::Saturation => "bubble/dew temperatures",
             Self::Ps => "pressure–entropy (PS) flashes",
             Self::Vlle => "vapor–liquid–liquid equilibrium (VLLE) flashes",
             Self::Liquid => "liquid states",
@@ -38,6 +42,13 @@ impl Requirement {
     }
 }
 
+pub(crate) fn requires_saturation(kind: UnitKind) -> bool {
+    matches!(
+        kind,
+        UnitKind::ShortcutColumn | UnitKind::DistillationColumn | UnitKind::PetroleumFractionator
+    )
+}
+
 /// Check the unit's normal calculation path. For a palette row, use the same
 /// default specification as placement. The solver still validates individual
 /// states, mixtures and requirements that the descriptor does not describe.
@@ -48,6 +59,9 @@ pub(crate) fn missing_capability(
 ) -> Option<Requirement> {
     use UnitKind::*;
 
+    if !capabilities.saturation && requires_saturation(kind) {
+        return Some(Requirement::Saturation);
+    }
     match kind {
         Pump | Compressor | Expander | MultistageCompressor if !capabilities.ps => {
             return Some(Requirement::Ps);
@@ -170,16 +184,70 @@ fn flash_requirements(kind: UnitKind, spec: &UnitSpec) -> (bool, bool) {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct UnitChecks {
+    pub assigned: BTreeMap<UnitId, PackageId>,
+    pub issues: Vec<InputIssue>,
+    pub warnings: HashMap<UnitId, String>,
+}
+
 impl Editor {
-    pub(crate) fn unit_package_warning(&self, unit: &Unit) -> Option<String> {
-        let package = self.package.as_ref()?.variant.descriptor();
-        // Screening-only projects already have a project-wide notice. Units
-        // without an implemented calculation already have their own message.
-        if !package.capabilities.flowsheet_solve || !unit.kind.calculation_planned() {
-            return None;
+    /// Resolve scope inheritance and cutter propagation once for this view.
+    pub(crate) fn unit_checks(&self, default: Option<&PackageSelection>) -> UnitChecks {
+        let Some(default) = default else {
+            return UnitChecks::default();
+        };
+        let assignments = SubflowsheetTree::new(&self.subflowsheets)
+            .package_assignments(default, &self.package_library);
+        let assigned = self.fs.preview_unit_packages(&assignments);
+        let selection = |id| {
+            self.package_library
+                .get(&assigned[&id])
+                .map_or(default, |p| &p.selection)
+        };
+
+        let issues = input_issues_for(&self.fs, &self.feeds, selection);
+        let mut warnings = HashMap::new();
+        for unit in self.fs.units().filter(|u| u.kind.calculation_planned()) {
+            let id = assigned[&unit.id];
+            let choice = if id == PackageId::LEGACY_ALTERNATE {
+                default.cutter_alternate_choice()
+            } else if id == PackageId::DEFAULT {
+                Some(default.variant)
+            } else {
+                self.package_library.get(&id).map(|p| p.selection.variant)
+            };
+            let Some(descriptor) = choice.map(|c| c.descriptor()) else {
+                continue;
+            };
+            let reason = if !descriptor.capabilities.flowsheet_solve {
+                // A screening default already has a project-wide notice.
+                if id == PackageId::DEFAULT {
+                    continue;
+                }
+                descriptor.limitations.to_owned()
+            } else if let Some(need) =
+                missing_capability(descriptor.capabilities, unit.kind, Some(&unit.spec))
+            {
+                need.reason(descriptor)
+            } else {
+                continue;
+            };
+            let reason = match self
+                .package_library
+                .get(&id)
+                .and_then(|entry| entry.name.as_ref())
+            {
+                Some(name) => format!("{name} · {reason}"),
+                None => reason,
+            };
+            warnings.insert(unit.id, reason);
         }
-        missing_capability(package.capabilities, unit.kind, Some(&unit.spec))
-            .map(|requirement| requirement.reason(package))
+        UnitChecks {
+            assigned,
+            issues,
+            warnings,
+        }
     }
 }
 
@@ -187,6 +255,70 @@ impl Editor {
 mod tests {
     use super::*;
     use property_packages::PackageChoice;
+
+    #[test]
+    fn scoped_column_and_compressor_warnings_track_reassignment_and_undo() {
+        use crate::editor::ItemStatus;
+        use flowsheet_project::{LibraryPackage, Subflowsheet};
+        let mut ed = Editor::default();
+        let package = |choice| {
+            PackageSelection::default_for(
+                choice,
+                vec!["carbon-dioxide".into(), "water".into()],
+                "Test",
+            )
+        };
+        let pr = package(PackageChoice::PengRobinson);
+        let knockout = package(PackageChoice::EosCg2021Water);
+        ed.new_project(pr.clone());
+        let compressor = ed.add_unit_at(UnitKind::Compressor, eframe::egui::Pos2::ZERO);
+        let column = ed.add_unit_at(UnitKind::ShortcutColumn, eframe::egui::Pos2::ZERO);
+        ed.package_library.insert(
+            PackageId(2),
+            LibraryPackage {
+                name: Some("Wet gas".into()),
+                selection: knockout.clone(),
+            },
+        );
+        ed.subflowsheets.push(Subflowsheet {
+            units: vec![compressor, column],
+            minimized: false,
+            tag: 1,
+            name: None,
+            parent: None,
+            solve_as_block: None,
+            package: Some(PackageId(2)),
+        });
+        let check = |ed: &mut Editor, expected| {
+            let messages = crate::panels::messages_of(ed);
+            let checks = ed.unit_checks(ed.package.as_ref());
+            let fps = ed.fingerprints();
+            for (id, status) in ed.unit_statuses(&fps, &checks) {
+                assert_eq!(status == ItemStatus::Warning, expected);
+                let operation = if id == column { "bubble/dew" } else { "(PS)" };
+                assert_eq!(
+                    messages
+                        .iter()
+                        .any(|m| m.unit == Some(id) && m.text.contains(operation)),
+                    expected
+                );
+                if expected {
+                    let warning = &checks.warnings[&id];
+                    assert!(warning.contains("Wet gas") && warning.contains(operation));
+                }
+            }
+        };
+        check(&mut ed, true);
+        ed.edit_infallible("Inherit".into(), None, |inputs| {
+            inputs.subflowsheets[0].package = None
+        });
+        check(&mut ed, false);
+        assert!(ed.undo());
+        check(&mut ed, true);
+        ed.package_library.get_mut(&PackageId(2)).unwrap().selection = pr;
+        ed.package = Some(knockout);
+        check(&mut ed, false);
+    }
 
     #[test]
     fn maps_rotating_and_multiphase_units_to_their_flash_requirements() {

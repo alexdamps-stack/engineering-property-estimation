@@ -46,6 +46,8 @@ pub struct PackageCapabilities {
     pub tp: bool,
     pub ph: bool,
     pub ps: bool,
+    /// Bubble and dew temperature calculations for column initialization.
+    pub saturation: bool,
     pub vlle: bool,
     pub transport: bool,
     pub speciation: bool,
@@ -268,6 +270,7 @@ const FLASH: PackageCapabilities = PackageCapabilities {
     tp: true,
     ph: true,
     ps: true,
+    saturation: true,
     vlle: false,
     transport: true,
     speciation: false,
@@ -372,6 +375,7 @@ impl PackageChoice {
                 maturity: Experimental,
                 capabilities: PackageCapabilities {
                     gas_branch_only: true,
+                    saturation: false,
                     ..FLASH
                 },
                 envelope: PackageEnvelope {
@@ -396,6 +400,7 @@ impl PackageChoice {
                 family: ReferenceEos,
                 maturity: Experimental,
                 capabilities: PackageCapabilities {
+                    saturation: false,
                     ps: false,
                     transport: false,
                     ..FLASH
@@ -478,6 +483,7 @@ impl PackageChoice {
                 family: Electrolyte,
                 maturity: Qualified,
                 capabilities: PackageCapabilities {
+                    saturation: false,
                     ps: false,
                     transport: false,
                     ..FLASH
@@ -510,6 +516,7 @@ impl PackageChoice {
                 family: Electrolyte,
                 maturity: Experimental,
                 capabilities: PackageCapabilities {
+                    saturation: false,
                     ps: false,
                     transport: false,
                     speciation: true,
@@ -547,6 +554,7 @@ impl PackageChoice {
                     ph: false,
                     ps: false,
                     vlle: false,
+                    saturation: false,
                     transport: false,
                     speciation: false,
                     flowsheet_solve: false,
